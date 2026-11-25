@@ -9,7 +9,26 @@ import { feishuConnectionStatus, connectionReadinessIssue, connectionTestText, o
 
 export const FEISHU_CONNECTION = '/tacit/connections/feishu'
 const hidden = (name: string, value: unknown) => '<input type="hidden" name="' + name + '" value="' + e(value) + '">'
-export function feishuConnectionPage(runtime: Runtime, token: string, owner: string, params: URLSearchParams, error = '', notice = '', current?: WorkCase) {
+/** Case cards and the connection guide edit the same installation-level group rules. */
+export function groupReception(runtime: Runtime, token: string, caseId: string, step?: string) {
+  const source = runtime.store.settings().sources.feishu
+  const config = source?.config as { otherChats?: string; chats?: { chatId: string; listen: string }[] } | undefined
+  const groups = runtime.store.get(KV.sources.labels('feishu')) ?? {}
+  const revision = runtime.store.blockRevision('source:feishu')
+  return (chatId: string, name: string) => {
+    const existing = config?.chats?.find(chat => chat.chatId === chatId)
+    if (!groups[chatId] && !existing) return ''
+    const choices = { default: config?.otherChats === 'mentions' ? '默认（仅 @）' : '不接收', mentions: '仅 @', all: '全部消息' }
+    const current = existing?.listen ?? 'default'
+    const disabled = !token || !source?.enabled
+    return '<form class="fc-reception" data-group-reception method="post" action="' + FEISHU_CONNECTION + '/reception" aria-label="' + e(name) + '的群接收方式">' +
+      hidden('case', caseId) + hidden('chat', chatId) + hidden('revision', revision) + hidden('token', token) + (step ? hidden('step', step) : '') +
+      '<span>群消息</span><div role="group" aria-label="接收方式">' + Object.entries(choices).map(([value, label]) =>
+        '<button type="submit" name="listen" value="' + value + '" aria-pressed="' + (current === value) + '"' + (disabled ? ' disabled' : '') + '>' + label + '</button>').join('') +
+      '</div>' + (!source?.enabled ? '<small>飞书来源已关闭</small>' : '') + '</form>'
+  }
+}
+export function feishuConnectionPage(runtime: Runtime, token: string, owner: string, params: URLSearchParams, error = '', notice = '', current?: WorkCase, canManageGroups = true) {
   const state = feishuConnectionStatus(runtime), step = ['1', '2', '3'].includes(params.get('step') ?? '') ? params.get('step')! : '1'
   const caseId = params.get('case') ?? '', mode = params.get('mode') === 'group' ? 'group' : 'private', chatId = params.get('chat') ?? ''
   const path = (next: string, extra: Record<string, string> = {}) => FEISHU_CONNECTION + '?' + new URLSearchParams({ ...(caseId ? { case: caseId } : {}), step: next, mode, ...(chatId ? { chat: chatId } : {}), ...extra })
@@ -39,13 +58,13 @@ export function feishuConnectionPage(runtime: Runtime, token: string, owner: str
         form('check', '<button type="submit" class="secondary">检查官方认证</button>') + '</div><details' + (error && params.has('appId') ? ' open' : '') + '><summary>更换应用或更新密钥</summary>' + configure + '</details>' :
         '<p>准备好企业自建应用的两项凭据，即可在这里连接。还没有应用？<a href="https://open.feishu.cn/app" target="_blank" rel="noreferrer">前往飞书开放平台创建 →</a></p>' + configure) +
       '<details' + (!state.configured ? ' open' : '') + '><summary>在飞书开放平台完成这 3 项设置</summary><ol><li><b>启用机器人</b>：在应用能力中添加机器人，并设置可见范围，让使用者能在飞书找到应用。</li><li><b>申请消息权限并发布</b>：私聊需接收单聊消息（<code>im:message.p2p_msg:readonly</code>）；消息补读和附件还需相应的消息读取及资源权限（<code>im:message:readonly</code>、<code>im:resource</code>）。读取群历史需申请 <code>im:message.group_msg</code>；仅有 @ 消息权限不能读取群历史。群消息按实际用途申请 @ 或全群权限。以开放平台当前权限说明及企业审批为准。</li><li><b>订阅消息事件</b>：在“事件与回调”选择长连接，添加 <code>im.message.receive_v1</code>，发布版本并完成审批。若平台要求先建立连接，可先在此保存凭据，再返回平台完成订阅。</li></ol><p>官方认证只验证应用身份；实际可接收的消息，以及图片、附件读取能力，分别以收件和资源读取测试为准。</p></details>' +
-      '<details><summary>高级：现有命令与接收策略</summary><a class="button secondary" data-tacit-source-settings href="' + e(path('1')) + '">管理高级设置</a></details>'
+      '<p><a data-tacit-source-settings href="' + e(path('2')) + '">机器人与其他接收设置 →</a></p>'
   } else if (step === '2') {
     const labels = runtime.store.get(KV.sources.labels('feishu')) ?? {}
     body = '<h2>选择从哪里接收消息</h2><p>私聊不需要消息 ID。业务群只列出应用实际可见的群，选择后仍须通过收件测试。</p>' +
       form('scope', hidden('revision', state.revision) + '<label class="fc-choice"><input type="radio" name="mode" value="private"' + (mode === 'private' ? ' checked' : '') + '> 接收发给应用的私聊</label><p>在飞书搜索“' + e(state.name) + '”，打开应用，直接发送或转发业务知识。</p>' +
         '<label class="fc-choice"><input type="radio" name="mode" value="group"' + (mode === 'group' ? ' checked' : '') + '> 连接业务群</label><label>机器人已加入的群<select name="chat"><option value="">请选择业务群</option>' + Object.entries(labels).map(([id, name]) => '<option value="' + e(id) + '"' + (id === chatId ? ' selected' : '') + '>' + e(name) + '</option>').join('') + '</select></label>' +
-        '<p>如果列表为空，先把机器人加入群，再刷新。此处新增群默认只接收 @ 机器人的消息；持续接收全群讨论需在应用连接设置中明确选择“全部消息”并取得相应权限。</p><button type="submit">保存范围，开始收件测试 →</button>') +
+        '<p>如果列表为空，先把机器人加入群，再刷新。此处新增群默认只接收 @ 机器人的消息；要接收普通群消息，请在上方选择“全部消息”，并确认机器人拥有全群消息权限。</p><button type="submit">保存范围，开始收件测试 →</button>') +
       form('refresh', '<button type="submit" class="secondary">刷新可见群</button>') + '<p><a href="' + e(path('1')) + '">← 上一步</a></p>'
   } else {
     let test
@@ -64,9 +83,14 @@ export function feishuConnectionPage(runtime: Runtime, token: string, owner: str
     body += '<p><a href="' + e(path('2')) + '">← 调整接收范围</a></p>'
   }
   const labels = runtime.store.get(KV.sources.labels('feishu')) ?? {}
+  const renderReception = groupReception(runtime, canManageGroups ? token : '', caseId, step)
+  const groupNames = new Map(state.chats.map(chat => [chat.chatId, chat.name || chat.chatId]))
+  for (const [id, name] of Object.entries(labels)) groupNames.set(id, name)
+  const reception = state.configured && step !== '3' && groupNames.size ? '<section class="fc-groups"><h2>群消息接收方式</h2><p>群消息仅作资料收集，@ 机器人也不会触发回复或工单。接收方式对使用该机器人的所有事项生效。</p>' +
+    [...groupNames].map(([id, name]) => '<div class="fc-group"><strong>' + e(name) + '</strong>' + renderReception(id, name) + '</div>').join('') + '</section>' : ''
   const ready = current && !params.get('test') ? verifiedConnections(runtime, owner) : []
   const existing = ready.length ? '<section class="fc-success"><h2>添加已验证的飞书会话</h2><p>加入事项：' + e(current!.title) + '</p>'
     + ready.map(test => '<section><h3>' + e(test.mode === 'group' ? labels[test.received!.chatId] ?? '已验证业务群' : '已验证飞书私聊') + '</h3>' + bindForm(test.id) + '</section>').join('') + '</section>' : ''
-  return workbenchDocument('DeepTacit · 连接飞书', '<section class="fc-page"><header><a data-tacit-connection-close href="/tacit/workbench' + (caseId ? '?' + e(new URLSearchParams({ case: caseId, view: 'materials' })) : '') + '">← 返回工作台</a><span>信息来源 / 飞书</span></header><h1>连接飞书</h1><nav aria-label="飞书接入步骤">' + ['应用连接', '接收范围', '收件测试'].map((name, index) => '<a href="' + e(path(String(index + 1))) + '"' + (step === String(index + 1) ? ' aria-current="step"' : '') + '><span>' + (index + 1) + '</span>' + name + '</a>').join('') + '</nav>' + (notice ? '<div class="fc-success" role="status">' + e(notice) + '<p><a class="button secondary" href="' + e(path('1')) + '">刷新连接状态</a></p></div>' : '') + (error ? '<p role="alert" class="notice">' + e(error) + '</p>' : '') + existing + '<article>' + body + '</article></section>')
+  return workbenchDocument('DeepTacit · 连接飞书', '<section class="fc-page"><header><a data-tacit-connection-close href="/tacit/workbench' + (caseId ? '?' + e(new URLSearchParams({ case: caseId, view: 'materials' })) : '') + '">← 返回工作台</a><span>信息来源 / 飞书</span></header><h1>连接飞书</h1><nav aria-label="飞书接入步骤">' + ['应用连接', '接收范围', '收件测试'].map((name, index) => '<a href="' + e(path(String(index + 1))) + '"' + (step === String(index + 1) ? ' aria-current="step"' : '') + '><span>' + (index + 1) + '</span>' + name + '</a>').join('') + '</nav>' + (notice ? '<div class="fc-success" role="status">' + e(notice) + '<p><a class="button secondary" href="' + e(path('1')) + '">刷新连接状态</a></p></div>' : '') + (error ? '<p role="alert" class="notice">' + e(error) + '</p>' : '') + reception + existing + '<article>' + body + '</article></section>')
     .replace('<html lang="zh-CN">', '<html lang="zh-CN" data-tacit-surface>')
 }

@@ -2,8 +2,16 @@
 export const TACIT_PANEL = 'deeptacit'
 export const WORKBENCH = '/tacit/workbench'
 const paths = new Set([WORKBENCH, WORKBENCH + '/', WORKBENCH + '/investigation', '/tacit/history', '/tacit/history/investigation', '/tacit/legacy', '/tacit/connections/feishu'])
+export const sourceCategories = { local: '本地目录', links: '链接', feishu: '飞书', other: '其他信息源' } as const
+export type SourceCategory = keyof typeof sourceCategories
+export function validSourceCategory(params: URLSearchParams): boolean {
+  const category = params.get('sourceCategory')
+  const chat = params.get('sourceChat')
+  if (chat !== null && (category !== 'feishu' || !/^(?:oc_[a-zA-Z0-9_-]{1,197}|unassigned)$/.test(chat))) return false
+  return category === null || params.get('view') === 'materials' && Object.hasOwn(sourceCategories, category)
+}
 const queryKeys = new Set(['case', 'result', 'run', 'database', 'project', 'kind', 'status', 'task', 'q', 'view', 'source', 'region', 'page',
-  'trace', 'asOf', 'graphView', 'selected', 'scale', 'recheck', 'candidate', 'package', 'file', 'skillScope', 'panel', 'connection'])
+  'trace', 'asOf', 'graphView', 'selected', 'scale', 'recheck', 'candidate', 'package', 'file', 'skillScope', 'panel', 'connection', 'sourceCategory', 'sourceChat'])
 export function workspaceTarget(value: string): string | undefined {
   try {
     const url = new URL(value, 'http://deeptacit.local')
@@ -12,6 +20,7 @@ export function workspaceTarget(value: string): string | undefined {
     if ([...url.searchParams.keys()].some(key => !allowed.has(key) || url.searchParams.getAll(key).length !== 1)) return
     if (url.searchParams.has('connection') && (url.pathname !== WORKBENCH || !/^[a-f0-9]{24}$/.test(url.searchParams.get('connection')!))) return
     if (url.searchParams.has('panel') && (url.pathname !== WORKBENCH || url.searchParams.get('panel') !== '1' || !url.searchParams.get('case') || !['materials', 'progress', 'results', 'questions', 'work', 'skills', 'advanced'].includes(url.searchParams.get('view') ?? ''))) return
+    if (!validSourceCategory(url.searchParams)) return
     if (url.searchParams.has('skillScope') && (url.searchParams.get('view') !== 'skills' || !['all', 'single'].includes(url.searchParams.get('skillScope')!))) return
     return url.pathname + url.search + url.hash
   } catch { return }

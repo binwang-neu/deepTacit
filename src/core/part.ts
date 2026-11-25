@@ -1,4 +1,5 @@
 /** Shared base class and configuration for Engine domain parts. */
+import type { ReceiveResult } from './intake.ts'
 import { UserError } from './errors.ts'
 import { followupOwners, reached, threadKey } from './model.ts'
 import type { Thread, ThreadRef, Ticket, Trigger } from './model.ts'
@@ -9,6 +10,8 @@ export interface EngineOptions {
   policy: () => Policy
   /** Decides whether a Source listens to a trigger; one it does not listen to is stored with a `filtered` disposition. */
   scope: SourceScope
+  /** Source material handled before ticket fan-out, including on replay. */
+  collection?: { matches(trigger: Trigger): boolean; receive(trigger: Trigger): ReceiveResult }
   assessor: Assessor
   executor: Executor
   outbox: Outbox
@@ -29,6 +32,9 @@ export abstract class EnginePart {
   protected policy(): Policy { return this.options.policy() }
   /** The tickets whose worker decides a person's follow-up: see `followupOwners`. */
   protected owners(trigger: Trigger): string[] { return followupOwners(trigger, this.repo) }
+  protected requireRoutable(trigger: Trigger): void {
+    if (this.options.collection?.matches(trigger)) throw new UserError('notAdmissible', { reason: 'collectionOnly' })
+  }
   /** Refuse a main-Session routing of a follow-up a ticket's worker still decides. */
   protected leftToWorkers(trigger: Trigger): void {
     const owners = this.owners(trigger)
@@ -56,6 +62,7 @@ export abstract class EnginePart {
   }
   /** Queue a Trigger on its primary Thread for the next Eval, unless it waits there already or an Eval holds it. */
   protected queueForEval(trigger: Trigger): boolean {
+    if (this.options.collection?.matches(trigger)) return false
     const primary = this.thread(trigger.threads[0]!)
     if (primary.pending.includes(trigger.id) || primary.evaluating?.triggerIds.includes(trigger.id)) return false
     primary.pending.push(trigger.id)

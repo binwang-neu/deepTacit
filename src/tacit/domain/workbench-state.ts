@@ -59,7 +59,7 @@ export function workbenchState(runtime: Runtime, repository: DomainRepository, l
   const interrupted = !coordinator?.running && coordinator?.phase === 'ended'
     && ['interrupted', 'aborted', 'error', 'blocked'].includes(coordinator.endReason ?? '')
     && coordinator.inputEventIds?.some(id => repository.event(id)?.caseId === caseId)
-  const routingBlocker = sharedCalls.length && delegation ? { code: 'shared_coordinator_unknown', reason: '共享主 Agent 有 ' + sharedCalls.length + ' 笔其他来源的调用结果与费用待核对，阻塞了任务衔接。请在“恢复主 Agent”核对所列记录；普通继续不会解除保护。' } : routingBlockers[0] ?? (interrupted ? { code: 'session_interrupted',
+  const routingBlocker = sharedCalls.length && delegation ? { code: 'shared_coordinator_unknown', reason: '共享主 Agent 有 ' + sharedCalls.length + ' 笔其他来源的调用结果与费用待核对，阻塞了任务衔接。可在当前工作的“继续工作”中核对记录并授权。' } : routingBlockers[0] ?? (interrupted ? { code: 'session_interrupted',
     reason: '主 Agent 已中断，本轮没有继续执行。消息及已有成果已保存；点击继续可重新核对当前状态，衔接未完成步骤。' } : undefined)
   const skillRepairs = skillTaskRepairs(runtime, repository, ledger, caseId)
   const taskContinuations = blockedTaskContinuations(runtime, repository, ledger, caseId)

@@ -343,3 +343,15 @@ test('changed access configuration recovers a failed link while preserving both 
     read.mockRestore(); f.close()
   }
 })
+
+test('batch reading serves the exact pages counted, and case navigation cannot replace independent verification', async () => {
+  const f = fixture()
+  try {
+    const investigator = f.worker(), verifier = f.worker(['source'], 'verifier')
+    const batch = await investigator.run('tacit_read', { sourceId: 'source', regionId: 'p1', count: 32 })
+    expect(batch).toMatchObject({ units: [{ offset: 0 }, { offset: 8000 }], nextRead: null })
+    expect(investigationCoverage(f.repository, 'case').summary).toMatchObject({ readUnits: 2, extractedTextRead: 1 })
+    await expect(verifier.run('tacit_coverage', { kind: 'materials', basis: 'case' })).rejects.toThrow(/investigator/)
+    expect(await verifier.run('tacit_coverage', { kind: 'materials' })).toMatchObject({ items: [{ readPages: 0 }] })
+  } finally { f.close() }
+})

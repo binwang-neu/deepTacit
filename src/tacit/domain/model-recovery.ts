@@ -150,7 +150,7 @@ function sharedCoordinatorRecoverySection(runtime: Runtime, repository: DomainRe
       + ' · ' + e(call.reason) + '<br><small>' + e(call.callId) + ' · ' + e(call.at) + '</small></li>').join('') + '</ul></details>'
     + (plan.blocked ? '<p role="status">' + e(plan.blocked) + '</p>' : !access.roles.some(role => ['approver', 'admin'].includes(role)) ? '<p>需要有恢复授权权限的账号确认。</p>'
       : '<form method="post" action="/tacit/recovery/shared-coordinator">' + hidden('token', token) + hidden('key', randomUUID()) + hidden('caseId', caseId) + hidden('expectedDigest', plan.digest)
-        + '<label class="wb-check"><input type="checkbox" required name="confirmation" value="retain-shared-coordinator-unknown-and-continue"><span>保留上列全部未知结果与费用记录，允许原主 Agent 继续当前事项一次并产生模型费用；不恢复其他事项，不授权后续故障自动续接。</span></label><button type="submit">确认并继续当前工作</button></form>') + '</section>'
+        + '<label class="wb-check"><input type="checkbox" required name="confirmation" value="retain-shared-coordinator-unknown-and-continue"><span>保留上列全部未知结果与费用记录，允许原主 Agent 继续当前事项一次并产生模型费用；不恢复其他事项，不授权后续故障自动续接。</span></label><button type="submit">授权并继续</button></form>') + '</section>'
 }
 
 export function recoverModelTask(runtime: Runtime, repository: DomainRepository, ledger: BudgetLedger, raw: unknown, access: AccessPolicy) {

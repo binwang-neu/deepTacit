@@ -28,18 +28,6 @@ function renderVerificationProgress(item: WorkbenchActivity): string {
     '<p>规则 ' + p.rules.saved + '/' + p.rules.total + (p.gaps.total ? ' · 缺口 ' + p.gaps.saved + '/' + p.gaps.total : '') + '</p>' +
     '<p class="dt-verification-note">' + note + '</p></div>'
 }
-function recoveryLink(status: WorkbenchStatus, compact = false): string {
-  if (status.caseControl && status.caseControl.phase !== 'active') return ''
-  if (!status.callHistory || status.callHistory.unknownCount <= status.callHistory.authorizedUnknownCount) return ''
-  const pending = status.callHistory.recoveryTasks
-  if (pending && !pending.length) return '' // Closed historical calls are not recoverable tasks.
-  const href = escape(WORKBENCH + '?' + new URLSearchParams({ case: status.caseId, view: 'progress' }) + '#model-recovery')
-  const mainOnly = pending?.length === 1 && pending[0]!.sessionId === status.callHistory.coordinatorSessionId
-  if (compact && status.tone === 'running') return '<p class="dt-work-meta">' + (mainOnly ? '主 Agent 尚待恢复；当前任务继续进行。' : '另有工作等待恢复；当前任务继续进行。')
-    + '<a data-tacit-drawer="待恢复工作" href="' + href + '">查看待恢复工作 →</a></p>'
-  const label = mainOnly ? '恢复主 Agent' : pending?.length === 1 ? '恢复：' + pending[0]!.title : '恢复任务'
-  return '<p class="wb-actions"><a class="button" data-tacit-drawer="恢复任务" href="' + href + '">' + escape(label) + ' →</a></p>'
-}
 /** Opens a current server-validated form. Read-only status polling never resumes execution. */
 function continuationLink(status: WorkbenchStatus): string {
   if (!status.canContinue) return ''
@@ -72,7 +60,7 @@ export function renderWorkbenchStatus(status: WorkbenchStatus, now = Date.now())
     (status.hasSkills ? '<p class="wb-skill-assurance">Skill 核验与发布单独记录，任务完成不代表验收通过。<a href="' + e(WORKBENCH + '?' + new URLSearchParams({ case: status.caseId, view: 'advanced' }) + '#business-skills') + '">查看 Skill 核验与发布状态 →</a></p>' : '') +
     (status.needsRevalidation ? '<div class="wb-actions"><a class="button secondary" href="' + e(url) + '">查看受影响结果并复核' + (status.revalidationCount ? ' · ' + status.revalidationCount + ' 项' : '') + ' →</a></div>' : '') +
     (!status.configured ? '<p>模型服务尚未配置。可以先保存事项和准备材料；AI 处理需管理员在运行管理中配置模型引用。</p>' : '') +
-    recoveryLink(status) + continuationLink(status) + '<p class="meta wb-status-check">状态检查：' + e(formatTime(now)) + '（北京时间） · 每 10 秒只读检查，不会调用 AI</p></section>'
+    continuationLink(status) + '<p class="meta wb-status-check">状态检查：' + e(formatTime(now)) + '（北京时间） · 每 10 秒只读检查，不会调用 AI</p></section>'
 }
 /** Validate the small same-origin status contract before using it in the embedded document. */
 export function isWorkbenchStatus(value: unknown): value is WorkbenchStatus {
@@ -133,19 +121,23 @@ export function renderCurrentWorkStatus(status: WorkbenchStatus, now = Date.now(
   const label = p?.procedure.total ? '规程核验' : '规则核验'
   const pending = status.callHistory?.recoveryTasks
   const recoverable = (!status.caseControl || status.caseControl.phase === 'active') && !!status.callHistory && status.callHistory.unknownCount > status.callHistory.authorizedUnknownCount && (!pending || !!pending.length)
-  const recoveryNote = recoverable && status.tone === 'running' ? '<a class="dt-work-recovery-note" data-tacit-drawer="待恢复工作" href="' + escape(url + '#model-recovery') + '" title="' + (pending?.length === 1 && pending[0]!.sessionId === status.callHistory?.coordinatorSessionId ? '主 Agent 尚待恢复；当前任务继续进行' : '另有工作等待恢复；当前任务继续进行') + '">另有待恢复</a>' : ''
+  const running = status.tone === 'running'
+  const recoveryHint = running ? (pending?.length === 1 && pending[0]!.sessionId === status.callHistory?.coordinatorSessionId
+    ? '主 Agent 尚待恢复；当前任务继续进行' : '另有工作等待恢复；当前任务继续进行') : '核对要继续的工作和费用授权'
+  const recovery = recoverable ? '<a class="' + (running ? 'dt-work-recovery-note' : 'button secondary') + '" data-tacit-drawer="当前工作" href="' +
+    escape(url + '#model-recovery') + '" title="' + recoveryHint + '">查看待恢复工作 →</a>' : ''
   const title = status.tone === 'running' && active ? active.title : status.title
   const c = status.caseControl
   const control = c ? '<button type="button" class="dt-case-control" title="' + caseControlLabel(c.phase) + '" aria-label="' + caseControlLabel(c.phase) + '" data-tacit-case-action="' + (c.phase === 'stopped' ? 'resume' : 'stop') + '" data-case-id="' + escape(status.caseId) + '" data-control-digest="' + escape(c.digest) + '" data-control-revision="' + c.revision + '" data-control-phase="' + c.phase + '" data-unknown-count="' + c.pendingUnknown + '"' + (!c.canControl || c.phase === 'stopping' || c.phase === 'active' && c.canStop === false ? ' disabled' : '') + '>' + renderCaseControlContent(c.phase) + '</button>' : ''
   return '<section class="dt-work-card dt-work-strip ' + escape(status.tone) + '" aria-label="当前处理状态" data-tacit-live-status data-tacit-compact-status>' +
     '<div class="dt-work-strip-heading"><div class="dt-work-heading"><span class="dt-work-dot" aria-hidden="true">' + renderCurrentWorkIcon(status) + '</span><h2>当前工作</h2><strong title="' + escape(title) + '">' + escape(title) + '</strong></div>' +
-    '<div class="dt-work-strip-nav">' + recoveryNote + '<a class="dt-work-detail" data-tacit-drawer="当前工作" href="' + escape(url) + '" title="查看工作记录' + (latest ? ' · 最近活动：' + escape(formatTime(latest)) : '') + '">详情 ↗</a>' + control + '</div></div>' +
+    '<div class="dt-work-strip-nav">' + (running ? recovery : '') + '<a class="dt-work-detail" data-tacit-drawer="当前工作" href="' + escape(url) + '" title="查看工作记录' + (latest ? ' · 最近活动：' + escape(formatTime(latest)) : '') + '">详情 ↗</a>' + control + '</div></div>' +
     '<p class="dt-work-description" title="' + escape(description) + '">' + escape(description) + '</p>' +
     (p && count ? '<div class="dt-work-progress-inline" data-tacit-verification-progress="' + escape(verification!.ticketId ?? verification!.sessionId ?? '') + '">' +
       '<span>' + label + ' <b>' + count.saved + '/' + count.total + '</b></span>' +
       (count.total ? '<progress max="' + count.total + '" value="' + count.saved + '" aria-label="' + label + '已保存" aria-valuetext="' + count.saved + '/' + count.total + ' 项已保存"></progress>' : '') +
       '<span class="dt-work-progress-state" title="规则 ' + p.rules.saved + '/' + p.rules.total + ' · 缺口 ' + p.gaps.saved + '/' + p.gaps.total + '">' + (p.submitted ? '完整核验已提交' : ['failed', 'stopped', 'ended'].includes(verification!.state) ? '进度保留 · 尚未最终提交' : '已保存 · 尚未最终提交') + '</span></div>' : '') +
-    (status.canContinue || recoverable && status.tone !== 'running' ? '<div class="dt-work-strip-actions">' +
-      (recoverable && status.tone !== 'running' ? recoveryLink(status) : '') + continuationLink(status) + '</div>' : '') +
+    (status.canContinue || recovery && !running ? '<div class="dt-work-strip-actions">' +
+      (!running ? recovery : '') + continuationLink(status) + '</div>' : '') +
     '</section>'
 }

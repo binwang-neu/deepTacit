@@ -272,3 +272,66 @@ test('sidebar workspace action uses the exact reference gear button rather than 
   expect(gear.hasAttribute('data-tacit-drawer')).toBe(false)
   expect(page.querySelector('a.side-settings')).toBeNull()
 })
+
+test('source categories follow saved provenance, including inherited attachments and historical references', () => {
+  const store = localStore(), repo = new DomainRepository(store, { enqueue() {} })
+  try {
+    const items = [
+      { id: 'file', paths: ['/docs/plan.docx'], links: [{ url: 'https://example.org/', locator: 'P1' }] },
+      { id: 'image', parents: [{ sourceId: 'file' }] },
+      { id: 'message', remote: { provider: 'feishu' }, paths: ['/cache/message.json'] },
+      { id: 'web', paths: ['https://example.org/'], parents: [{ sourceId: 'message' }] },
+      { id: 'web-reference', regions: [{ id: 'L1', locator: 'url-reference', text: 'https://example.org/' }] },
+      { id: 'note' }, { id: 'orphan', parents: [{ sourceId: 'orphan' }] },
+    ]
+    for (const item of items) repo.write({ key: item.id, caseId: 'case', objectId: item.id, kind: 'material',
+      expectedRevision: 0, inputSnapshot: 'fixture', actor: 'human', origin: 'user', value: { title: item.id, kind: 'txt', regions: [], ...item } })
+    const render = (query: string) => doc(savedMaterials(repo, 'case', new URLSearchParams(query)))
+    const index = render('')
+    expect(index.querySelectorAll('.wb-material-row')).toHaveLength(0)
+    expect([...index.querySelectorAll('.wb-source-count')].map(node => node.textContent)).toEqual(['2 份材料', '2 份材料', '1 份材料', '2 份材料'])
+    const linkPage = render('sourceCategory=links&q=web-reference')
+    expect(linkPage.querySelectorAll('.wb-material-row')).toHaveLength(1)
+    expect(linkPage.querySelector('.wb-source-origins')?.textContent).toContain('https://example.org/')
+    expect(linkPage.querySelector('.wb-material-row a')?.getAttribute('href')).toContain('sourceCategory=links')
+    expect(render('source=image').querySelector('.wb-source-heading h2')?.textContent).toBe('本地目录')
+    expect(render('source=message').querySelector('.wb-source-heading h2')?.textContent).toBe('来源会话待确认')
+  } finally { store.close() }
+})
+
+test('Feishu group navigation keeps receipts, original revisions and searches scoped to the selected chat', () => {
+  const store = localStore(), repo = new DomainRepository(store, { enqueue() {} })
+  try {
+    const save = (id: string, title: string, provenance: object, previous = 0, caseId = 'case') => repo.write({
+      key: [caseId, id, previous].join('/'), caseId, objectId: id, kind: 'material', expectedRevision: previous,
+      inputSnapshot: 'fixture', actor: 'human', origin: 'user', value: { id, title, kind: 'txt', regions: [], ...provenance },
+    })
+    const a = { remote: { provider: 'feishu', chatId: 'oc_first' } }
+    const b = { paths: ['feishu://oc_second/om_message'] }
+    const first = save('shared', '附件甲', a)
+    const second = save('shared', '附件乙', b, 1)
+    save('shared', '本地文件名', { paths: ['/docs/shared.txt'] }, 2)
+    save('child', '子附件', { parents: [{ sourceId: 'shared' }] })
+    save('second-only', '独立消息', b)
+    save('foreign', '另一个事项', a, 0, 'different-case')
+    for (let i = 0; i < 20; i++) save('first-' + i, '群内消息 ' + i, a)
+    const render = (params: Record<string, string>) => doc(savedMaterials(repo, 'case', new URLSearchParams({ sourceCategory: 'feishu', ...params })))
+    const groups = render({})
+    expect([...groups.querySelectorAll('.wb-source-count')].map(node => node.textContent)).toEqual(['22 份材料', '3 份材料'])
+    expect(groups.querySelector('#saved-materials')).toBeNull()
+    for (const [chat, title, revision] of [['oc_first', '附件甲', first.id], ['oc_second', '附件乙', second.id]] as const) {
+      const page = render({ sourceChat: chat, source: 'shared' })
+      expect(page.querySelector('#material-preview h2')?.textContent).toBe(title)
+      expect(page.querySelector('#material-preview a')?.getAttribute('href')).toContain(revision)
+      expect(page.querySelector('input[name=sourceChat]')?.getAttribute('value')).toBe(chat)
+    }
+    const page = render({ sourceChat: 'oc_first', q: '消息' })
+    expect(page.querySelector('.wb-material-row a')?.getAttribute('href')).toContain('sourceChat=oc_first')
+    expect(render({ sourceChat: 'oc_first' }).querySelector('.wb-actions a')?.getAttribute('href')).toContain('sourceChat=oc_first')
+    expect(render({ sourceChat: 'oc_first', page: '1' }).querySelectorAll('.wb-material-row')).toHaveLength(2)
+    expect(render({ sourceChat: 'oc_first', q: '独立消息' }).querySelectorAll('.wb-material-row')).toHaveLength(0)
+    expect(render({ sourceChat: 'oc_first', source: 'second-only' }).querySelector('#material-preview')).toBeNull()
+    expect(render({ sourceChat: 'oc_missing' }).querySelector('[role=alert]')?.textContent).toContain('没有这个飞书会话')
+    expect(render({ sourceCategory: 'local', source: 'shared' }).querySelector('#material-preview h2')?.textContent).toBe('本地文件名')
+  } finally { store.close() }
+})

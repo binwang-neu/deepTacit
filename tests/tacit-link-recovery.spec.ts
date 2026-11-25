@@ -201,3 +201,14 @@ test('connection-header deadline advances to another pinned address without abor
   await new Promise(resolve=>setTimeout(resolve,20))
   expect(connectedSignal!.aborted).toBe(false)
 })
+
+test('public article acquisition extracts body text without collaboration credentials or navigation chrome', async () => {
+  const body = 'Evidence preserved in a public research abstract. '.repeat(5)
+  const transport = vi.fn(async () => new Response('<nav>Menu only</nav><article><p>' + body + '</p><script>hidden script</script></article>', { headers: { 'content-type': 'text/html' } }))
+  const result = await readLink('https://arxiv.org/abs/1234.5678', { profile: '/unused', token: 'fixture', addresses, transport }, signal())
+  expect(result).toMatchObject({ method: 'public-document', coverage: 'partial', regions: [{ text: body.trim() }] })
+  expect(JSON.stringify(transport.mock.calls)).not.toMatch(/fixture|authorization|cookie/i)
+  const challenge = await readLink('https://mp.weixin.qq.com/s/test', { profile: '/unused', addresses,
+    transport: async () => new Response('<p>环境异常。' + '验证后继续访问。'.repeat(20) + '</p>', { headers: { 'content-type': 'text/html' } }) }, signal())
+  expect(challenge).toMatchObject({ coverage: 'permission_required', regions: [] })
+})

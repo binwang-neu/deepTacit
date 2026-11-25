@@ -27,7 +27,7 @@ import { feishuKind } from '../src/sources/feishu.ts'
 import { githubKind, pollRound } from '../src/sources/github.ts'
 import { CliError, Commands } from '../src/infra/commands.ts'
 import { UserError, key, runningAssignment, said, threadKey, waitsForPerson, type Trigger } from '../src/core/index.ts'
-import { feishuTrigger } from '../src/sources/feishu.ts'
+import { feishuTrigger, historyEvent } from '../src/sources/feishu.ts'
 import { feishuChannel } from '../src/sources/feishu-trigger.ts'
 import { commentTrigger, githubChannel } from '../src/sources/github-trigger.ts'
 import { IM_WORDS } from '../src/infra/text.ts'
@@ -1914,7 +1914,7 @@ it('keeps the Policy the main Session judges by in its prompt, after admission a
   expect(policy()).toContain('The accept mode and the rules decide proactive candidates only')
 })
 
-it('runs DeepTacit through Feishu direct replies and the shared investigation runtime without GitHub or shell tools', async () => {
+async function startTacitRuntime() {
   await runtime.stop()
   subprocess.spawn.mockClear()
   const ctx = new Context()
@@ -1926,6 +1926,70 @@ it('runs DeepTacit through Feishu direct replies and the shared investigation ru
   runtime = new Runtime(ctx, testMachine({ stateDir: directory }), restarts, bindings)
   await runtime.ready
   await vi.waitFor(() => expect(runtime.health.feishu).toBeDefined())
+  return bindings
+}
+
+it('collects Feishu groups by receive mode and retires legacy group requests before dispatch', async () => {
+  const legacy = feishu('legacy', '请建立工单')
+  const queued = feishu('queued', '请停止工单', { root_id: 'om_legacy' })
+  const direct = feishu('private', '你好', { chat_id: 'oc_private', chat_type: 'p2p', mentions: [] })
+  await receive(legacy)
+  await receive(queued)
+  await receive(direct)
+  const legacyThread = threadKey(legacy.threads[0]!)
+  expect(runtime.store.threads.get(legacyThread)).toMatchObject({ evaluating: { triggerIds: [legacy.id] }, pending: [queued.id] })
+  const directEval = runtime.engine.candidate(direct.id)!.evalId
+  const settings = runtime.store.settings()
+  const config = { ...settings.sources.feishu!.config, chats: [{ chatId: CHAT, listen: 'mentions' }, { chatId: 'oc_all', listen: 'all' }], otherChats: 'none' }
+  runtime.store.saveSettings({ ...settings, sources: { ...settings.sources, feishu: { enabled: true, config } } })
+  const bindings = await startTacitRuntime()
+  expect(runtime.engine.candidate(direct.id)?.evalId).toBe(directEval)
+  expect(runtime.store.threads.get(legacyThread)).toMatchObject({ pending: [] })
+  expect(runtime.engine.candidate(legacy.id)).toBeUndefined()
+  expect(bindings.admitRelay(JSON.stringify({ kind: 'candidate', trigger_id: legacy.id }))).toBe(false)
+  expect(runtime.sessions.pendingRelayTriggers(runtime.masterId)).not.toContain(legacy.id)
+  runtime.engine.retireCollected()
+  expect(runtime.store.decisions.byThread(legacyThread)).toHaveLength(2)
+  for (const trigger of [legacy, queued]) {
+    expect(runtime.store.triggers.get(trigger.id)).toEqual(trigger)
+    expect(runtime.store.decisions.byThread(legacyThread)).toContainEqual(expect.objectContaining({
+      kind: 'ignore', triggerIds: [trigger.id], reason: [{ code: 'collectionOnly' }] }))
+  }
+  deliveries.mockClear()
+  const mention = feishu('test', '请回复并启动任务', { root_id: 'om_legacy' })
+  const ordinary = feishu('plain', '普通消息', { chat_id: 'oc_all', mentions: [] })
+  const allMention = feishu('allMention', '@DeepTacit 测试', { chat_id: 'oc_all' })
+  for (const trigger of [mention, ordinary, allMention]) {
+    expect(await receive(trigger)).toBe('stored')
+    expect(await receive(trigger)).toBe('duplicate')
+    expect(runtime.store.triggers.get(trigger.id)).toEqual(trigger)
+    expect(runtime.engine.candidate(trigger.id)).toBeUndefined()
+    expect(runtime.engine.reevaluate(trigger.id)).toBe(false)
+    expect(() => runtime.engine.decide(trigger.id, { kind: 'stop', ticketId: 'old', reason: 'stop' })).toThrow('collectionOnly')
+    expect(() => runtime.engine.attach('old', trigger.id)).toThrow('collectionOnly')
+    expect(() => runtime.engine.reply({ purpose: 'answer', triggerId: trigger.id, text: '收到' })).toThrow('collectionOnly')
+  }
+  for (const trigger of [feishu('name', '@DeepTacit', { mentions: [] }), feishu('other', '请回复', { chat_id: 'oc_off' })]) {
+    expect(await receive(trigger)).toBe('filtered')
+    expect(runtime.store.triggers.get(trigger.id)).toBeUndefined()
+  }
+  const recovered = { message_id: 'om_recovered', chat_id: CHAT, create_time: '1790000000000',
+    body: { content: '{"text":"@DeepTacit"}' }, sender: { id: MEMBER, sender_type: 'user' } }
+  const fromHistory = (mentions: { id: string }[]) => feishuTrigger(historyEvent({ ...recovered, mentions }, CHAT, false), 'ou_bot', 'cli_bot')!
+  expect(await receive(fromHistory([{ id: 'ou_other' }]))).toBe('filtered')
+  expect(await receive(fromHistory([{ id: 'ou_bot' }]))).toBe('stored')
+  expect(await receive(fromHistory([{ id: 'ou_bot' }]))).toBe('duplicate')
+  expect(relays(runtime.masterId)).toEqual([])
+  expect(runtime.store.tickets.list()).toHaveLength(0)
+  expect(runtime.sources.channelAllowed(mention.channel!)).toBe(false)
+  runtime.outbox.send({ id: 'old-group-reply', channel: mention.channel!, text: '旧回复', kind: 'reply' })
+  await runtime.sendReplies()
+  expect(runtime.store.receipts.get('old-group-reply')?.status).toBe('dropped')
+  expect(vi.mocked(Commands.prototype.lark).mock.calls.flatMap(([args]) => args)).not.toContain('+messages-send')
+})
+
+it('runs DeepTacit through Feishu direct replies and the shared investigation runtime without GitHub or shell tools', async () => {
+  const bindings = await startTacitRuntime()
   expect(runtime.configured()).toBe(true)
   expect(runtime.deployment.github).toBeUndefined()
   expect(runtime.deployment.repository).toBeUndefined()
@@ -1998,6 +2062,11 @@ it('runs DeepTacit through Feishu direct replies and the shared investigation ru
   await report.execute({ state: 'ready', summary: '已提交候选，等待独立核验' }, { signal: new AbortController().signal, concludeTurn })
   expect(concludeTurn).toHaveBeenCalledTimes(1)
   expect(runtime.store.tickets.get(ticketId)?.ended?.outcome).toBe('completed')
+  const groupFollowup = feishu('related', '停止这个事项')
+  subscribe(ticket.id, groupFollowup.threads[0]!)
+  const beforeGroupMessage = runtime.store.tickets.get(ticket.id)!
+  expect(await receive(groupFollowup)).toBe('stored')
+  expect(runtime.store.tickets.get(ticket.id)).toEqual(beforeGroupMessage)
   await runtime.idle()
   // Domain ready reports must reach the waking relay inbox, not only the
   // ticket-ended notice. Otherwise an idle coordinator never advances the work.

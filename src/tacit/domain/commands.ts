@@ -206,13 +206,16 @@ export class DomainCommands {
           expectedRevision: old.revision, inputSnapshot: source.hash, actor: input.actor, origin: 'user',
           value: { ...source, historical: true, supersededBy: [...new Set([...(source.supersededBy ?? []), ...replacementIds])].sort() } })
       }
+      const changedSourceIds: string[] = []
       for (const material of parsed) {
         const old = this.repository.latest(input.caseId, material.id)
+        const prior = old?.value as Material | undefined
+        if (!prior || prior.supersededBy?.length || domainDigest(prior.regions) !== domainDigest(material.regions) || prior.coverage !== material.coverage) changedSourceIds.push(material.id)
         const value = { ...material, importedAt: old ? (old.value as { importedAt: string }).importedAt : material.importedAt }
         this.repository.write({ key: input.key + ':' + material.id, caseId: input.caseId, objectId: material.id, kind: 'material',
           expectedRevision: old?.revision ?? 0, inputSnapshot: material.hash, actor: input.actor, origin: 'user', value })
       }
-      if (options.materialUpdate && oldCase?.inputSnapshot === materialSnapshot(this.repository, input.caseId)) {
+      if (options.materialUpdate && !changedSourceIds.length && oldCase?.inputSnapshot === materialSnapshot(this.repository, input.caseId)) {
         const result = { caseId: input.caseId, mandateId: (oldCase.value as { mandateId: string }).mandateId, revisionId: oldCase.id,
           revision: oldCase.revision, materialCount: parsed.length, unchanged: true }
         this.runtime.store.db.prepare('INSERT INTO tacit_investigation_command VALUES(?,?,?,?)').run(input.caseId, input.key, request, JSON.stringify(result))
@@ -229,6 +232,7 @@ export class DomainCommands {
       const revision = this.repository.write({ key: input.key, caseId: input.caseId, objectId: input.caseId, kind: 'case',
         expectedRevision: input.expectedRevision, inputSnapshot: materialSnapshot(this.repository, input.caseId), actor: input.actor, origin: 'user',
         value: { ...(oldCase?.value as object ?? {}), title: input.title, objective: input.objective, scope: input.scope, mandateId, ...(input.purpose ? { purpose: input.purpose } : {}),
+          ...(options.materialUpdate ? { changedSourceIds, workRequest: undefined } : {}),
           ...(feishuImport ? { feishuImport: { anchor: feishuImport.report.anchor, sourceId: feishuImport.report.sourceId, sourceHash: feishuImport.report.sourceHash } } : {}),
           ...(mediaImport ? { mediaImport: { url: mediaImport.url, bvid: mediaImport.bvid, page: mediaImport.page } } : {}) },
         event: { mandateId, kind: options.materialUpdate ? 'material.changed' : 'investigation.requested', source: options.materialUpdate ? 'material' : 'user',

@@ -8,6 +8,7 @@ import { Store } from '../src/app/store.ts'
 import { DomainRepository, domainDigest } from '../src/tacit/domain/repository.ts'
 import { DomainCommands } from '../src/tacit/domain/commands.ts'
 import { BudgetLedger } from '../src/tacit/domain/budget.ts'
+import { collectFeishuGroup } from '../src/tacit/domain/feishu-collection.ts'
 import { captureSubscribedTrigger, connectReadObservation, observationProgress, reconcileObservedInbox, sourceSubscriptionStatus, observations, recordObservedTrigger, observationCapability } from '../src/tacit/domain/observations.ts'
 import { observationRevisionImpact } from '../src/tacit/domain/impact.ts'
 import type { Trigger } from '../src/core/index.ts'
@@ -26,7 +27,7 @@ beforeEach(() => {
   configured = true; allowed = true; direct = true
   directory = mkdtempSync(join(tmpdir(), 'tacit-observation-')); mkdirSync(join(directory, 'inputs'))
   store = new Store(join(directory, 'orchestrator.sqlite')); repo = new DomainRepository(store, { enqueue: vi.fn() })
-  runtime = { store, machine: { stateDir: directory }, sources: { instance: () => configured ? { enabled: true, config: config() } : undefined, scope: () => ({ listened: allowed }) },
+  runtime = { store, machine: { stateDir: directory }, sources: { instance: () => configured ? { enabled: true, config: config() } : undefined, scope: () => ({ listened: allowed, observed: !direct }) },
     deployment: { feishu: { name: '合成接收器', appId: 'synthetic-app' } }, context: () => ({ state: { get: () => ({ oc_fixture: direct }) } }),
     health: { feishu: { state: 'ready' } }, lifetime: new AbortController().signal } as unknown as Runtime
   commands = new DomainCommands(runtime, repo, new BudgetLedger(store), join(directory, 'inputs'))
@@ -80,7 +81,13 @@ test('unlisted sources, source disablement, pause and disconnect stop new observ
 
 test('group observation requires the actual all-message Source scope and a ready event connection', () => {
   direct = false; connect(); expect(observationCapability(runtime, 'oc_fixture').ready).toBe(true)
-  recordObservedTrigger(runtime, repo, incoming()); expect(repo.revisions(caseId).filter(item => item.kind === 'source_observation_message')).toHaveLength(1)
+  const group = incoming()
+  expect(collectFeishuGroup(runtime, repo, group)).toBe('stored')
+  expect(collectFeishuGroup(runtime, repo, group)).toBe('duplicate')
+  const receipts = repo.revisions(caseId, 'source_observation_message')
+  expect(receipts).toHaveLength(1)
+  expect(receipts[0]!.value).toMatchObject({ triggerId: group.id, evidenceOnly: true })
+  expect(repo.event('evt-' + domainDigest([receipts[0]!.id, 'source.observed']))).toMatchObject({ caseId, kind: 'source.observed' })
   ;(runtime.health.feishu as { state: string }).state = 'error'
   expect(observationCapability(runtime, 'oc_fixture').ready).toBe(false)
   recordObservedTrigger(runtime, repo, incoming({ id: 'later', meta: { chatId: 'oc_fixture', messageId: 'om_later', direct: false } }))

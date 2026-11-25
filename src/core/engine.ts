@@ -64,6 +64,9 @@ export class Engine {
     this.repo.atomic(() => { this.tickets.threadClosed(thread, outcome, isoTime(at)) })
   }
 
+  /** Retire queued assessments for sources now used only to collect material. */
+  retireCollected(): void { this.repo.atomic(() => this.evals.retireCollected()) }
+
   // The clock
 
   /**

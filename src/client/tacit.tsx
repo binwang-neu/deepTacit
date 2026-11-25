@@ -178,7 +178,9 @@ export function TacitPanel({ t, openSession, pickDirectory }: { t: T; openSessio
       const next = workspaceTarget(target)
       if (next) { current = next; window.history.replaceState(window.history.state, '', platformLink(next)) }
     })
-    const workspace = attachConversationWorkspace(document, !!picker.current, { notice: text => setControlNotice({ text, at: Date.now() }), onSent: () => { void checkStatus?.() } })
+    const workspace = attachConversationWorkspace(document, !!picker.current, { notice: text => setControlNotice({ text, at: Date.now() }), onSent: () => { void checkStatus?.() } },
+      detail => window.history.replaceState(window.history.state, '', platformLink(detail)))
+    if (document.querySelector('main[data-tacit-initial-detail]')) current = workspaceTarget(child.location.pathname + child.location.search)
     let alive = true, picking = false, pickerUnavailable = false, polling = false
     let flight: AbortController | undefined, interval: ReturnType<typeof setInterval> | undefined
     const pickerButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[type="button"][data-tacit-directory-picker]'))

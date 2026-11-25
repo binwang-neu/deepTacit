@@ -60,7 +60,7 @@ export function investigationCoverage(repository: DomainRepository, caseId: stri
     if (!complete) gaps.push({ id: 'material:' + source.id, sourceId: source.id, title: safeText(source.title), kind: 'material', state,
       reason: ({ stale_context: '该材料的业务上下文已有变更', image_fixture: '只有测试传输记录，没有真实模型接收图片的记录', image_opened: '原图已打开为附件，尚无成功模型调用的送入记录',
         image_unread: '尚未核读原图，OCR文字不能代替原图', permission_required: '材料需要授权', unreadable: '未取得可读内容', unsupported: '当前解析方式不支持该材料',
-        no_text: '没有可供核读的正文区域', partly_read: '部分正文页尚未读取', unread: '尚未读取正文', partial_parse: '已读完提取内容，但原件解析仍不完整' } as Record<string, string>)[state]!,
+        no_text: '没有可供核读的正文区域', partly_read: '已核读部分文本单元', unread: '尚未读取正文', partial_parse: '已读完已提取文本，原件覆盖有限' } as Record<string, string>)[state]!,
       nextAction: stale ? 'revalidate_context' : image ? ['png', 'jpg', 'jpeg', 'webp'].includes(source.kind) ? originalReads.length ? 'continue_model_with_image' : 'read_original_image' : 'supply_supported_image'
         : missing.length ? 'read_next_page' : 'supply_or_reparse_material' })
     return { id: 'material:' + source.id, sourceId: source.id, revisionId, title: safeText(source.title), kind: source.kind, parsingCoverage: source.coverage,
@@ -83,7 +83,7 @@ export function investigationCoverage(repository: DomainRepository, caseId: stri
       : access.coverage !== 'complete' ? 'partial_fetch' : 'content_read'
     const id = 'link:' + domainDigest([source.id, source.hash, link.url, link.locator])
     if (state !== 'content_read') gaps.push({ id, sourceId: source.id, title: safeText(source.title), kind: 'link', state,
-      reason: ({ unattempted: '只发现了链接，尚未获取内容', result_unknown: '已有读取尝试但结果未知，不能自动重复请求', permission_required: '链接需要登录或授权',
+      reason: ({ unattempted: '只发现了链接，尚未获取内容', result_unknown: '已有读取尝试但结果未知，不能自动重复请求', permission_required: access?.diagnostics?.some(item => item.category === 'document_verification_required') ? '网站要求人工验证，尚未取得正文' : '链接需要登录或授权',
         fetch_failed: '链接访问未取得可用正文', stale_context: '关联快照的上下文已有变更', snapshot_missing: '访问记录未关联可用固定快照',
         snapshot_unread: '已取得关联快照，但正文未完整核读', partial_fetch: '已核读取得内容，但链接获取本身仍不完整' } as Record<string, string>)[state]!,
       nextAction: state === 'stale_context' ? 'revalidate_context' : !access ? 'read_discovered_link' : state === 'snapshot_unread' ? 'read_link_snapshot'
@@ -97,6 +97,9 @@ export function investigationCoverage(repository: DomainRepository, caseId: stri
   }))
   const summary = { sources: materials.length, textRead: materials.filter(item => item.state === 'text_read').length,
     imagesSent: materials.filter(item => item.state === 'image_sent').length, links: links.length, linksRead: links.filter(item => item.complete).length,
+    textUnits: materials.reduce((sum, m) => sum + m.pages, 0), readUnits: materials.reduce((sum, m) => sum + m.readPages, 0),
+    extractedTextRead: materials.filter(m => m.pages > 0 && m.readPages === m.pages).length,
+    linksUnattempted: links.filter(link => link.state === 'unattempted').length,
     gaps: gaps.length }
   const result = { caseId, scope: { sourceIds: scope.sourceIds ? [...scope.sourceIds].sort() : undefined, sessionId: scope.sessionId }, summary, materials, links, gaps }
   return { ...result, digest: domainDigest(result) }

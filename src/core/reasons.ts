@@ -4,6 +4,7 @@
  */
 export const REASONS = {
   said: '{text}',
+  collectionOnly: 'Source messages are collected as material only',
   timeout: 'Assessment timed out',
   policyChanged: 'Policy changed during assessment',
   noAdmissible: 'No admissible trigger',

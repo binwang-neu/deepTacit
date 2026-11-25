@@ -26,6 +26,22 @@ test.each(['https://other.example/tacit/workbench?case=a&view=materials', '/taci
   expect(detailTarget(value, window.location)).toBeUndefined()
 })
 
+test('opening a material bookmark restores its drawer, fragment and category over the overview', async () => {
+  const detail = '/tacit/workbench?case=a&view=materials&sourceCategory=links&source=article'
+  window.history.replaceState(null, '', detail + '#material-preview')
+  const main = document.createElement('main'); main.dataset.tacitInitialDetail = detail; document.body.prepend(main)
+  const navigate = vi.fn()
+  release = attachConversationWorkspace(document, false, {}, navigate).cleanup
+  await flush()
+  expect(window.location.search).toBe('?case=a&view=overview')
+  expect(document.querySelector('dialog')?.open).toBe(true)
+  expect(document.querySelector('#dt-drawer-title')?.textContent).toBe('信息源')
+  expect(fetch).toHaveBeenCalledWith(window.location.origin + detail + '&panel=1', expect.objectContaining({ method: 'GET' }))
+  expect(navigate).toHaveBeenLastCalledWith(detail + '#material-preview')
+  document.querySelector<HTMLButtonElement>('[data-tacit-drawer-close]')!.click()
+  expect(navigate).toHaveBeenLastCalledWith('/tacit/workbench?case=a&view=overview')
+})
+
 test('drawer fetch is a single same-case authenticated GET, preserving native write payloads and draft across close', async () => {
   const workspace = attachConversationWorkspace(document); release = workspace.cleanup
   document.querySelector<HTMLAnchorElement>('[data-tacit-drawer]')!.click(); await flush()
@@ -149,7 +165,7 @@ test('approved surface remains light even when host is dark; compact status keep
   const cleanup = followWorkbenchTheme(document)
   expect(document.documentElement.hasAttribute('data-ds-dark-theme')).toBe(false); cleanup()
   const html = renderCurrentWorkStatus({ caseId: 'a', title: '模型连接中断，结果待核对', description: '保留未知费用记录，不重复提交。', tone: 'warning', configured: true, revalidationCount: 0, needsRevalidation: false, activities: [], callHistory: { unknownCount: 1, authorizedUnknownCount: 0, terminalCount: 0 } })
-  expect(html).toContain('模型连接中断'); expect(html).toContain('未知费用'); expect(html).toContain('恢复任务')
+  expect(html).toContain('模型连接中断'); expect(html).toContain('未知费用'); expect(html).toContain('查看待恢复工作')
   expect(html).not.toContain('dt-work-card running')
   expect(html).toContain('dt-work-strip')
   expect(html).not.toContain('wb-call-history')

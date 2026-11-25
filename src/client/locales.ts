@@ -665,6 +665,7 @@ const TEXT = {
   'reason.issue_awaiting_eligibility': ['等待 Issue 满足资格', 'Waiting for Issue eligibility'],
   'reason.timeout': ['评估超时未决定', 'Eval timed out'],
   'reason.policyChanged': ['评估期间策略已变更', 'Policy changed during the Eval'],
+  'reason.collectionOnly': ['来源消息仅作资料收集', 'Source messages are collected as material only'],
   'reason.noAdmissible': ['没有可准入的触发', 'No admissible Trigger'],
   'reason.startedTicket': ['已经开过工单 {ticket}', 'Already started Ticket {ticket}'],
   'reason.acceptedBefore': ['触发 {trigger} 之前已接单', 'Trigger {trigger} was accepted before'],

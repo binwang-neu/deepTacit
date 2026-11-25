@@ -59,6 +59,7 @@ export class Replies extends EnginePart {
     if (!liveTicket(ticket)) throw new UserError('ackEnded')
     const trigger = this.repo.triggers.get(request.triggerId)
     if (!trigger) throw new UserError('unknownTrigger')
+    this.requireRoutable(trigger)
     // Context-only threads are read-only and cannot receive acknowledgements.
     if (!this.reaches(ticket, trigger, false)) throw new UserError('notReached')
     if (!trigger.channel) throw new UserError('ackNoChannel')
@@ -73,6 +74,7 @@ export class Replies extends EnginePart {
   private answer(request: Exclude<ReplyRequest, { purpose: 'acknowledgement' }>): Reply {
     const trigger = request.triggerId ? this.repo.triggers.get(request.triggerId) : undefined
     if (request.triggerId && !trigger) throw new UserError('unknownTrigger')
+    if (trigger) this.requireRoutable(trigger)
     const ticket = request.ticketId ? this.require(request.ticketId)
       : trigger ? this.repo.tickets.list().find(item => this.reaches(item, trigger)) : undefined
     if (request.purpose === 'result') {

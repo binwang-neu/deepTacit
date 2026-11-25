@@ -39,9 +39,8 @@ import { OutputSchema, type Material, type Output } from '../execution/types.ts'
 import { validateOutput, citationEvidence } from './evidence.ts'
 import { bytesHash } from '../ingest/index.ts'
 import { safeText } from '../data-policy.ts'
-import { readLink, remoteMaterial } from '../execution/links.ts'
+import { acquireRecordedLink } from './link-acquisition.ts'
 import { attachmentCandidates, acquireAttachment } from './attachments.ts'
-import { serverLinkOptions, linkRetry, type LinkAccess } from './link-access.ts'
 import { ClaimCheckSchema, candidateOutput, claimTargets, publication, validateChecks } from './publication.ts'
 import { BudgetLedger } from './budget.ts'
 import { caseMaterials, materialSnapshot } from './materials.ts'
@@ -420,23 +419,40 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
         { sourceId, offset, limit, regionOffset, regionLimit })
     } }),
   tool({ name: 'tacit_coverage', description: 'Read only this Session and task material scope coverage. Missing pages and unvisited links stay gaps; opened images need a successful model delivery.',
-    schema: z.object({ kind: z.enum(['gaps', 'materials', 'links']).default('gaps'), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(50).default(20) }).strict(),
-    execute: async ({ kind, offset, limit }) => {
-      const binding = context('read'), coverage = investigationCoverage(repository, binding.caseId, {
-        sourceIds: binding.sourceIds ?? repository.mandate(binding.mandateId)!.sourceIds, sessionId: agent.id }), items = coverage[kind]
+    schema: z.object({ basis: z.enum(['session', 'case']).default('session'), kind: z.enum(['gaps', 'materials', 'links']).default('gaps'), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(50).default(20) }).strict(),
+    execute: async ({ basis, kind, offset, limit }) => {
+      const binding = context('read')
+      if (basis === 'case' && (kind !== 'materials' || binding.role !== 'investigator')) throw new Error('Case-wide progress is available for investigator material navigation only')
+      const coverage = investigationCoverage(repository, binding.caseId, {
+        sourceIds: binding.sourceIds ?? repository.mandate(binding.mandateId)!.sourceIds, sessionId: basis === 'case' ? undefined : agent.id })
+      const items = basis === 'case' ? coverage.materials.map(({ sourceId, title, kind, state, readPages, pages, nextRead }) => ({ sourceId, title, kind, state, readPages, pages, nextRead })) : coverage[kind]
       return { caseId: binding.caseId, digest: coverage.digest, summary: coverage.summary, total: items.length,
         nextOffset: offset + limit < items.length ? offset + limit : null, items: items.slice(offset, offset + limit) }
     } }),
-  tool({ name: 'tacit_read', description: 'Read one exact source region and record the evidence access. Page through the full region before citing it.',
-    schema: z.object({ sourceId: id, regionId: id, offset: z.number().int().min(0).default(0) }).strict(),
-    execute: async ({ sourceId, regionId, offset }) => {
-      const source = scopedMaterials().find(source => source.id === sourceId), region = source?.regions.find(region => region.id === regionId)
-      if (!source || !region || offset >= Math.max(1, region.text.length) || offset % 8000 !== 0) throw new Error('Unknown authorized source region or page offset')
-      // Receipts describe the bytes actually shown, never the unserved tail of a long region.
-      const text = safeText(region.text.slice(offset, offset + 8000))
-      if (offset === 0 && region.text.length <= 8000) repository.recordRead(context('read'), sourceId, region.locator, domainDigest(region.text))
-      else repository.recordRead(context('read'), sourceId, region.locator + ':' + offset, domainDigest(region.text.slice(offset, offset + 8000)))
-      return { sourceId, regionId, locator: region.locator, sourceHash: source.hash, text, nextOffset: offset + 8000 < region.text.length ? offset + 8000 : null }
+  tool({ name: 'tacit_read', description: 'Read exact authorized text. Set count (up to 32) to read consecutive text units. Use nextRead to continue the batch. Only returned units receive receipts.',
+    schema: z.object({ sourceId: id, regionId: id, offset: z.number().int().min(0).default(0), count: z.number().int().min(1).max(32).default(1) }).strict(),
+    execute: async ({ sourceId, regionId, offset = 0, count = 1 }) => {
+      const source = scopedMaterials().find(source => source.id === sourceId)
+      if (!source) throw new Error('Unknown authorized source region or page offset')
+      let index = source.regions.findIndex(region => region.id === regionId)
+      if (index < 0 || offset >= Math.max(1, source.regions[index]!.text.length) || offset % 8000 !== 0) throw new Error('Unknown authorized source region or page offset')
+      const units: { regionId: string; locator: string; offset: number; text: string; nextOffset: number | null }[] = []
+      let size = 0
+      const binding = context('read')
+      return runtime.store.atomic(() => {
+        while (index < source.regions.length && units.length < count) {
+          const region = source.regions[index]!, raw = region.text.slice(offset, offset + 8000)
+          if (units.length && size + raw.length > 12000) break
+          const locator = region.text.length <= 8000 ? region.locator : region.locator + ':' + offset
+          repository.recordRead(binding, sourceId, locator, domainDigest(raw))
+          const nextOffset = offset + 8000 < region.text.length ? offset + 8000 : null
+          units.push({ regionId: region.id, locator: region.locator, offset, text: safeText(raw), nextOffset })
+          size += raw.length
+          if (nextOffset === null) { index++; offset = 0 } else offset = nextOffset
+        }
+        if (count === 1) return { sourceId, sourceHash: source.hash, ...units[0] }
+        return { sourceId, sourceHash: source.hash, units, nextRead: index < source.regions.length ? { sourceId, regionId: source.regions[index]!.id, offset } : null }
+      })
     } }),
   tool({ name: 'tacit_search', description: 'Search authorized source text. Results are navigation hints; read regions before citing them.',
     schema: z.object({ query: z.string().trim().min(1).max(200), limit: z.number().int().min(1).max(50).default(20) }).strict(),
@@ -481,110 +497,7 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
   tool({ name: 'tacit_link', description: 'Snapshot a link recorded in an authorized source. Successful snapshots are reused. Known failures may retry after access/configuration changes or a bounded transient delay; unknown attempts require explicit recovery. Fetching is not reading: follow returned material with tacit_read/image. Do not visit meeting/account/production entry links as documents.',
     schema: z.object({ sourceId: id, url: z.string().url().max(2000) }).strict(),
     execute: async ({ sourceId, url }, signal) => {
-      const binding = context('read'), source = scopedMaterials().find(source => source.id === sourceId)
-      const link = source?.links.find(link => link.url === url)
-      if (!source || !link) throw new Error('Link must occur in an authorized source')
-      const cacheId = domainDigest([binding.caseId, sourceId, source.hash, url])
-      const cached = runtime.store.db.prepare('SELECT value FROM tacit_link_access WHERE id=?').get(cacheId)
-      const configuration = serverLinkOptions(runtime.machine.stateDir)
-      const ownAccess = cached ? JSON.parse(String(cached.value)) as LinkAccess : undefined
-      // Reuse only exact URLs under current authorized source revisions in this case.
-      // An unrelated/foreign source's cache never grants access or reveals its result.
-      const authorizedSources = new Map(scopedMaterials().map(item => [item.id, item]))
-      const related = runtime.store.db.prepare("SELECT id,value FROM tacit_link_access WHERE case_id=? AND json_extract(value,'$.url')=?")
-        .all(binding.caseId, url).flatMap(row => {
-          const access = JSON.parse(String(row.value)) as LinkAccess, parent = authorizedSources.get(access.sourceId)
-          return parent && row.id === domainDigest([binding.caseId, parent.id, parent.hash, url]) ? [access] : []
-        }).sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''))
-      const previousAccess = ownAccess?.state === 'unknown' ? ownAccess : related.find(access => access.state === 'unknown') ?? related[0] ?? ownAccess
-      const retry = linkRetry(previousAccess, configuration.generation)
-      if (!retry.attempt) {
-        const reused = { ...previousAccess, sourceId, reused: true, retryReason: retry.reason }
-        if (previousAccess?.state !== 'unknown' && previousAccess?.sourceId !== sourceId) runtime.store.atomic(() => {
-          context('read')
-          const materialRevision = previousAccess?.materialId && repository.latest(binding.caseId, previousAccess.materialId)
-          if (materialRevision) {
-            const material = materialRevision.value as Material
-            const parents = [...new Map([...material.parents, { sourceId, locator: link.locator }].map(parent => [domainDigest(parent), parent])).values()]
-            repository.write({ key: 'link-alias-' + domainDigest([cacheId, materialRevision.id, parents]), caseId: binding.caseId,
-              objectId: material.id, kind: 'material', expectedRevision: materialRevision.revision, inputSnapshot: material.hash,
-              actor: agent.id, origin: 'agent', value: { ...material, parents } })
-          }
-          runtime.store.db.prepare('INSERT INTO tacit_link_access VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(cacheId, binding.caseId, JSON.stringify(reused))
-        })
-        return reused
-      }
-      const attemptNumber = (previousAccess?.attemptNumber ?? (previousAccess ? 1 : 0)) + 1
-      const attemptId = domainDigest([cacheId, attemptNumber, configuration.generation])
-      // Reserve before network I/O. Incomplete/unknown reads count toward the link budget too.
-      runtime.store.atomic(() => {
-        const currentAccess = runtime.store.db.prepare('SELECT value FROM tacit_link_access WHERE id=?').get(cacheId)
-        if (String(currentAccess?.value ?? '') !== String(cached?.value ?? '')) throw new Error('Link acquisition changed; read the recorded attempt instead of duplicating it')
-        const budget = new BudgetLedger(runtime.store).get(repository.mandate(binding.mandateId)!.budgetId)
-        if (!budget) throw new Error('No case budget')
-        const count = Number(runtime.store.db.prepare("SELECT COUNT(*) n FROM tacit_link_attempt WHERE case_id=? AND json_extract(value,'$.attemptId') IS NOT NULL").get(binding.caseId)!.n)
-          + Number(runtime.store.db.prepare("SELECT COUNT(*) n FROM tacit_link_access WHERE case_id=? AND json_extract(value,'$.attemptId') IS NULL").get(binding.caseId)!.n)
-        if (count >= (budget.maxLinks ?? 30))
-          throw new Error('Case link budget exhausted')
-        const depth = (material: Material, seen = new Set<string>()): number => {
-          if (material.kind !== 'remote') return 0
-          if (seen.has(material.id)) return Infinity
-          const visited = new Set([...seen, material.id])
-          return 1 + Math.min(...material.parents.map(parent => {
-            const original = scopedMaterials().find(item => item.id === parent.sourceId)
-            return original ? depth(original, visited) : Infinity
-          }))
-        }
-        if (depth(source) + 1 > (budget.maxDepth ?? 1)) throw new Error('Link depth budget exhausted')
-        if (previousAccess) runtime.store.db.prepare('INSERT OR IGNORE INTO tacit_link_attempt VALUES(?,?,?)').run(
-          domainDigest([cacheId, 'prior', previousAccess]), binding.caseId, JSON.stringify({ previous: previousAccess, at: new Date().toISOString() }))
-        const reserved = { sourceId, url, state: 'unknown', attemptId, attemptNumber, generation: configuration.generation,
-          at: new Date().toISOString(), reason: 'Link read reserved; no durable result yet' }
-        runtime.store.db.prepare('INSERT INTO tacit_link_access VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value').run(cacheId, binding.caseId, JSON.stringify(reserved))
-        runtime.store.db.prepare('INSERT INTO tacit_link_attempt VALUES(?,?,?)').run(attemptId, binding.caseId, JSON.stringify(reserved))
-      })
-      const blobs = join(runtime.machine.stateDir, 'blobs'); mkdirSync(blobs, { recursive: true, mode: 0o700 })
-      const result = await readLink(url, configuration.options, signal)
-      const material = remoteMaterial(url, result, blobs, { sourceId, locator: link.locator })
-      return runtime.store.atomic(() => {
-        context('read')
-        const old = repository.latest(binding.caseId, material.id)
-        const previous = old?.value as Material | undefined
-        const value = previous ? { ...material, importedAt: previous.importedAt,
-          parents: [...new Map([...previous.parents, ...material.parents].map(parent => [domainDigest(parent), parent])).values()] } : material
-        const revision = repository.write({ key: 'link-' + domainDigest([cacheId, value, old?.revision ?? 0]), caseId: binding.caseId, objectId: material.id, kind: 'material',
-          expectedRevision: old?.revision ?? 0, inputSnapshot: material.hash, actor: agent.id, origin: 'agent', value })
-        const imageIds: string[] = []
-        for (const image of result.images ?? []) {
-          const hash = bytesHash(image.bytes), blob = join(blobs, hash + '.' + image.kind), objectId = 'material-' + hash + '-' + image.kind
-          if (!existsSync(blob)) writeFileSync(blob, image.bytes, { flag: 'wx', mode: 0o600 })
-          if (bytesHash(readFileSync(blob)) !== hash) throw new Error('Link image snapshot digest mismatch')
-          const previous = repository.latest(binding.caseId, objectId), oldImage = previous?.value as Material | undefined
-          const parents = [...new Map([...(oldImage?.parents ?? []), { sourceId: material.id, locator: 'visible-screenshot' }].map(parent => [domainDigest(parent), parent])).values()]
-          const imageMaterial: Material = oldImage ? { ...oldImage, parents } : { id: objectId, hash, kind: image.kind, title: image.title,
-            paths: [], importedAt: value.importedAt, parents, blob, derived: true, coverage: 'partial', regions: [], links: [], attachments: [], images: [],
-            warnings: ['仅本次远端页面的首屏截图，不代表完整文档或历史版本。需tacit_image核读。'] }
-          repository.write({ key: 'link-image-' + domainDigest([objectId, parents, previous?.revision ?? 0]), caseId: binding.caseId, objectId,
-            kind: 'material', expectedRevision: previous?.revision ?? 0, inputSnapshot: hash, actor: agent.id, origin: 'agent', value: imageMaterial })
-          imageIds.push(objectId)
-        }
-        const replaced = caseMaterials(repository, binding.caseId).filter(item => item.kind === 'remote' && item.hash !== material.hash && item.paths.includes(url))
-        for (const source of replaced) {
-          const oldSource = repository.latest(binding.caseId, source.id)!
-          repository.write({ key: 'link-supersede-' + domainDigest([revision.id, source.id, oldSource.id]), caseId: binding.caseId,
-            objectId: source.id, kind: 'material', expectedRevision: oldSource.revision, inputSnapshot: source.hash, actor: agent.id, origin: 'agent',
-            value: { ...source, historical: true, supersededBy: [...new Set([...(source.supersededBy ?? []), material.id])].sort() } })
-        }
-        const replacedIds = new Set(replaced.map(source => source.id))
-        invalidateDependents(repository, binding.caseId, repository.revisions(binding.caseId).filter(item => item.kind === 'material' && replacedIds.has(item.objectId)).map(item => item.id),
-          revision.id, '关联链接原件已有新快照，依赖旧内容的结论与成果需要复核')
-        const access = { sourceId, url, state: 'recorded', attemptId, attemptNumber, generation: configuration.generation,
-          diagnostics: result.diagnostics ?? [], coverage: result.coverage, warnings: result.warnings, method: result.method,
-          materialId: material.id, revisionId: revision.id, imageIds, at: new Date().toISOString() }
-        runtime.store.db.prepare('UPDATE tacit_link_access SET value=? WHERE id=?').run(JSON.stringify(access), cacheId)
-        runtime.store.db.prepare('UPDATE tacit_link_attempt SET value=? WHERE id=?').run(JSON.stringify(access), attemptId)
-        return access
-      })
+      return acquireRecordedLink(runtime, repository, sourceId, url, signal, agent.id, 'agent', () => context('read'))
     } }),
   tool({ name: 'tacit_image', description: 'Read a verified immutable image as a durable Harness attachment. Vision observations remain candidates.',
     schema: z.object({ sourceId: id }).strict(), execute: async ({ sourceId }, signal) => {

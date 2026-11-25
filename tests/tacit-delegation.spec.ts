@@ -134,6 +134,8 @@ test('arbitrary webpage input is stored only as a reference, not as successful r
   const first = delegate({ message: '核对 https://example.com/correction 中的最后更正' }), event = eventOf(first)
   await commands.advanceDelegation({ eventId: event.id, action: 'investigate', source: 'https://example.com/correction', message: '已保存网址引用，交调查者获取并核读正文' }, signal())
   const source = repo.revisions(first.caseId).find(item => item.kind === 'material')!.value as any
+  const actions = (await import('../src/tacit/domain/delegation-actions.ts')).delegationActions(repo, event.id)
+  expect(actions.nextActions).toContainEqual(expect.objectContaining({ tool: 'tacit_route', arguments: expect.objectContaining({ role: 'investigator', sourceIds: [source.id] }) }))
   expect(source.coverage).toBe('partial'); expect(source.links[0].url).toBe('https://example.com/correction'); expect(source.warnings.join('')).toContain('正文尚未获取')
   expect(store.db.prepare('SELECT COUNT(*) n FROM tacit_read_receipt').get()!.n).toBe(0)
 })

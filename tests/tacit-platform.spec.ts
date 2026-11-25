@@ -471,10 +471,14 @@ test('Harness retains root ownership and forms stay inside their same-origin pan
     expect(files.status).toBe(200)
     expect(filesDocument.querySelector('h1')!.textContent).toBe('生产')
     expect(filesDocument.querySelector('.wb-tabs a[aria-current="page"]')!.textContent).toBe('信息来源')
-    expect(filesDocument.querySelector('form[action="/tacit/investigation/start"] input[name="directory"]')).not.toBeNull()
-    expect(filesDocument.querySelector('#saved-materials')).not.toBeNull()
+    expect(filesDocument.querySelectorAll('.wb-source-category')).toHaveLength(4)
+    expect(filesDocument.querySelector('#saved-materials')).toBeNull()
+    const localLink = filesDocument.querySelector<HTMLAnchorElement>('.wb-source-category[href*="sourceCategory=local"]')!
+    const local = new JSDOM((await f.request(localLink.getAttribute('href')!)).body).window.document
+    expect(local.querySelector('form[action="/tacit/investigation/start"] input[name="directory"]')).not.toBeNull()
+    expect(local.querySelector('#saved-materials')).not.toBeNull()
     expect(filesDocument.querySelector('form[action="/tacit/skills/request"]')).toBeNull()
-    expect(filesDocument.querySelector('button[data-tacit-directory-picker]')?.getAttribute('type')).toBe('button')
+    expect(local.querySelector('button[data-tacit-directory-picker]')?.getAttribute('type')).toBe('button')
     const resultLink = filesDocument.querySelector<HTMLAnchorElement>('nav a[href*="view=results"]')!
     expect((await f.request(resultLink.getAttribute('href')!)).body).toContain('还没有调查结果')
     const advancedLink = filesDocument.querySelector<HTMLAnchorElement>('a[href*="view=advanced"]')!
@@ -543,7 +547,7 @@ test('an unsupported video URL preserves input, escapes markup and never starts 
     const token = (await f.request('/tacit/workbench')).body.match(/name="token" value="([^"]+)"/)![1]!
     const saved = await f.request('/tacit/cases/save', 'POST', new URLSearchParams({ token, action: 'save', key: 'video-url-case', caseId: '',
       expectedRevision: '0', title: '乐谱识别', objective: '调查视频材料', scope: '合成回归', note: '测试' }))
-    const doc = new JSDOM((await f.request(saved.headers.location!)).body).window.document
+    const doc = new JSDOM((await f.request(saved.headers.location! + '&sourceCategory=local')).body).window.document
     const form = doc.querySelector<HTMLFormElement>('form[action="/tacit/investigation/start"]')!
     const fields = new URLSearchParams([...form.querySelectorAll<HTMLInputElement>('input[name]')].map(input => [input.name, input.value]))
     expect(form.querySelector('select[name="budgetMode"] option[selected]')!.getAttribute('value')).toBe('meter-only')
@@ -867,13 +871,24 @@ test('conversation detail views are scoped, script-free, read-only projections a
     f.repository.write({ key: 'drawer-case', caseId: 'drawer-case', objectId: 'drawer-case', kind: 'case', expectedRevision: 0,
       inputSnapshot: 'fixture', origin: 'user', actor: 'human', value: { title: '侧栏验收', objective: '只读核对', scope: '本案' } })
     const before = f.store.db.prepare('SELECT total_changes() n').get()!.n
+    const bookmark = '/tacit/workbench?case=drawer-case&view=materials&sourceCategory=feishu&sourceChat=oc_team'
+    const entry = await f.request(bookmark, 'GET', undefined, { 'sec-fetch-dest': 'iframe' })
+    expect(entry.status).toBe(200)
+    const shell = new JSDOM(entry.body).window.document
+    expect(shell.querySelector('main')?.dataset.tacitInitialDetail).toBe(bookmark)
+    expect(shell.querySelector('.dt-workspace')).not.toBeNull()
+    expect(shell.querySelector('.dt-secondary-view')).toBeNull()
     const response = await f.request('/tacit/workbench?case=drawer-case&view=materials&panel=1')
     const doc = new JSDOM(response.body).window.document
     expect(response.status).toBe(200)
     expect(doc.querySelector('main')?.getAttribute('data-tacit-detail-case')).toBe('drawer-case')
     expect(doc.querySelector('main')?.getAttribute('data-tacit-detail-view')).toBe('materials')
     expect(doc.querySelector('.dt-sidebar,.wb-tabs,script,iframe')).toBeNull()
-    expect(doc.querySelector('form[action="/tacit/investigation/start"] [name=token]')).not.toBeNull()
+    expect(doc.querySelectorAll('.wb-source-category')).toHaveLength(4)
+    expect(doc.querySelector('.wb-material-row')).toBeNull()
+    const local = new JSDOM((await f.request('/tacit/workbench?case=drawer-case&view=materials&panel=1&sourceCategory=local')).body).window.document
+    expect(local.querySelector('form[action="/tacit/investigation/start"] [name=token]')).not.toBeNull()
+    expect((await f.request('/tacit/workbench?case=drawer-case&view=materials&sourceCategory=unknown')).status).toBe(400)
     const progress = new JSDOM((await f.request('/tacit/workbench?case=drawer-case&view=progress&panel=1')).body).window.document
     expect(progress.querySelector('main[data-tacit-detail-view="progress"] [data-tacit-live-status]')).not.toBeNull()
     expect(progress.querySelector('[data-tacit-compact-status]')).toBeNull()

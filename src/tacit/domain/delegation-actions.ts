@@ -76,6 +76,38 @@ export function delegationActions(repository: DomainRepository, eventId: string,
     if (failure && !retryableRoute(failure, triggerId)) { blockedWork.push({ requestRevisionId: candidate.id, triggerId, code: failure.code, reason: failure.reason }); continue }
     nextActions.push({ tool: 'tacit_route', arguments: { triggerId, decision: 'accept', role: 'verifier', title: '独立核验最新业务成果', reason: '确切业务候选已保存，按原范围独立核读并提交核验；不重新调查。' }, reason: '业务候选尚未独立核验；直接接纳已保存的确切事件。' })
   }
+  // A material update can arrive after all earlier investigations finished. Route
+  // the ingest event itself with the newly acquired roots, independent of stalled tickets.
+  const delegationStart = history.findIndex(item => item.id === context.revision.id)
+  const update = history.slice(delegationStart).findLast(item => item.kind === 'case' &&
+    repository.event('evt-' + domainDigest([item.id, 'material.changed']))?.source === 'material')
+  if (update) {
+    const triggerId = 'evt-' + domainDigest([update.id, 'material.changed'])
+    const failure = routeFailures.get(triggerId)
+    const intake = update.value as { changedSourceIds?: string[]; mandateId?: string }
+    const activeGrant = (repository.latest(caseId, caseId)?.value as { mandateId?: string })?.mandateId
+    let incoming = intake.changedSourceIds
+    if (!incoming && intake.mandateId) {
+      // Earlier ingests stored the grant but not the per-import list. Recover its
+      // live roots which never entered an investigator's exact material scope.
+      const bound = new Set<string>()
+      for (const row of repository.store.db.prepare("SELECT value FROM tacit_task_binding WHERE case_id=? AND json_extract(value,'$.role')='investigator'").all(caseId)) {
+        const binding = JSON.parse(String(row.value)) as import('./contracts.ts').TaskBinding
+        for (const id of binding.sourceIds ?? repository.mandate(binding.mandateId)?.sourceIds ?? []) bound.add(id)
+      }
+      incoming = repository.mandate(intake.mandateId)?.sourceIds.filter(id => !bound.has(id))
+    }
+    const sourceIds = incoming?.filter(id => {
+      const material = repository.latest(caseId, id)
+      return activeGrant && material?.kind === 'material' && !(material.value as { supersededBy?: string[] }).supersededBy?.length && repository.sourceAllowed(activeGrant, id)
+    })
+    if (sourceIds?.length && !repository.store.triggers.disposition(triggerId)?.decisionId &&
+      !repository.store.tickets.list().some(ticket => ticket.origin.triggerId === triggerId) && (!failure || retryableRoute(failure, triggerId))) {
+      nextActions.unshift({ tool: 'tacit_route', arguments: { triggerId, decision: 'accept', role: 'investigator', sourceIds,
+        title: '核读新收材料', reason: '逐份核读新收的正文与附件，使用批量读取及原图工具，报告实际覆盖及受影响的判断。' },
+        reason: '新收材料已保存，等待交给调查任务核读。' })
+    }
+  }
   const tasks = [...new Map(repository.projections(caseId).map(item => [item.ticketId, item])).values()]
   const stalled = tasks.filter(task => {
     const ticket = repository.store.tickets.get(task.ticketId), assignment = ticket?.assignments.at(-1)

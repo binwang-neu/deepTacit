@@ -108,19 +108,23 @@ export function connectionSource(runtime: Runtime, id: string, owner: string) {
   return 'feishu-chat:' + test.received.chatId + ':' + test.received.messageId
 }
 /** Scope edits go through Settings/CAS. CLI changes stay in the established administrator setup. */
-export async function saveConnectionScope(runtime: Runtime, revision: number, mode: string, chatId: string) {
+export async function saveConnectionScope(runtime: Runtime, revision: number, mode: string, chatId: string, listen?: string) {
+  if (listen !== undefined && (mode !== 'group' || !['default', 'all', 'mentions'].includes(listen))) throw new Error('请选择有效的群接收方式')
   if (mode !== 'private' && mode !== 'group') throw new Error('请选择接收私聊或指定群')
   if (!runtime.configured() || !runtime.deployment.feishu) throw new Error('请先由管理员完成应用连接配置')
   const source = runtime.store.settings().sources.feishu
   if (!source) throw new Error('尚未安装飞书信息源')
   const config = source.config as { directMessages?: boolean; chats?: { chatId: string; name?: string; listen: string }[] }
   const groups = runtime.store.get(KV.sources.labels('feishu')) ?? {}
-  if (mode === 'group' && (!/^oc_[A-Za-z0-9]+$/.test(chatId) || !groups[chatId])) throw new Error('请刷新并选择机器人已加入的群')
   const chats = config.chats ?? []
-  // Preserve all unrelated source settings and existing grants. This form adds only the selected scope.
-  const next = mode === 'private' ? { ...config, directMessages: true } : { ...config,
-    chats: chats.some(chat => chat.chatId === chatId) ? chats : [...chats, { chatId, name: groups[chatId], listen: 'mentions' }] }
-  return runtime.settings.save('source:feishu', { enabled: true, config: next }, revision, 'panel')
+  const existing = chats.find(chat => chat.chatId === chatId)
+  if (mode === 'group' && (!/^oc_[A-Za-z0-9]+$/.test(chatId) || !groups[chatId] && !(listen && existing))) throw new Error('请刷新并选择机器人已加入的群')
+  let next = config
+  if (mode === 'private') next = { ...config, directMessages: true }
+  else if (listen === 'default') next = { ...config, chats: chats.filter(chat => chat.chatId !== chatId) }
+  else if (!existing) next = { ...config, chats: [...chats, { chatId, name: groups[chatId], listen: listen ?? 'mentions' }] }
+  else if (listen) next = { ...config, chats: chats.map(chat => chat.chatId === chatId ? { ...chat, listen } : chat) }
+  return runtime.settings.save('source:feishu', { enabled: listen === undefined || source.enabled, config: next }, revision, 'panel')
 }
 
 /** Fixed official endpoint, bounded response, public/pinned transport. No model receives credentials. */

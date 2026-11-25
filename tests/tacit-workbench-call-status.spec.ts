@@ -74,7 +74,7 @@ test('later completed work is not presented as a new interruption by older open 
   expect(status).toMatchObject({ title: '最近 2 项工作已完成，另有任务待恢复', tone: 'waiting',
     callHistory: { recoveryTasks: [{ sessionId: 'older-review', title: 'older-review' }] } })
   expect(status.description).toContain('不表示后续已提交的成果再次中断')
-  expect(renderCurrentWorkStatus(status)).toContain('恢复任务')
+  expect(renderCurrentWorkStatus(status)).toContain('查看待恢复工作 →')
   expect(f.project().unresolvedUnknown).toBe(true)
   expect(JSON.stringify(f.ledger.calls('case'))).toBe(before)
   expect(() => f.ledger.reserve({ callId: 'forbidden-retry', budgetId: 'budget', caseId: 'case', sessionId: 'older-review' }, 10, 5)).toThrow('unresolved provider result')
@@ -109,9 +109,9 @@ test('an actual in-flight request takes display priority while unknown history r
   expect(status.callHistory?.recoveryTasks).toEqual([{ sessionId: 'main', title: '主 Agent' }])
   const document = new JSDOM(renderCurrentWorkStatus(status)).window.document
   expect(document.querySelector('.dt-work-card > .wb-actions')).toBeNull()
-  expect(document.querySelector('.dt-work-strip-nav [data-tacit-drawer="待恢复工作"]')?.getAttribute('title')).toContain('当前任务继续进行')
+  expect(document.querySelector('.dt-work-strip-nav a[href$="#model-recovery"]')?.getAttribute('title')).toContain('当前任务继续进行')
   expect(document.querySelector('.dt-work-card details')).toBeNull()
-  expect(new JSDOM(renderWorkbenchStatus(status)).window.document.querySelector('.wb-actions a')?.textContent).toContain('恢复主 Agent')
+  expect(new JSDOM(renderWorkbenchStatus(status)).window.document.querySelector('a[href$="#model-recovery"]')).toBeNull()
 })
 
 test('authorizing worker recovery removes that task from recovery actions while retaining unrelated coordinator history', () => {
@@ -123,9 +123,9 @@ test('authorizing worker recovery removes that task from recovery actions while 
   expect(status.callHistory).toMatchObject({ unknownCount: 2, authorizedUnknownCount: 1, recoveryTasks: [{ sessionId: 'main', title: '主 Agent' }] })
   const document = new JSDOM(renderCurrentWorkStatus(status)).window.document
   expect(document.querySelector('.dt-work-card > .wb-actions a')).toBeNull()
-  expect(document.querySelector('[data-tacit-drawer="待恢复工作"]')?.getAttribute('title')).toContain('主 Agent 尚待恢复；当前任务继续进行')
+  expect(document.querySelector('a[href$="#model-recovery"]')?.getAttribute('title')).toContain('主 Agent 尚待恢复；当前任务继续进行')
   f.ledger.authorizeUnknownRetry('main-unknown', 'human', 'Explicit main recovery')
-  expect(new JSDOM(renderCurrentWorkStatus(workbenchStatus(f.project(), 'case'))).window.document.querySelector('[data-tacit-drawer="待恢复工作"]')).toBeNull()
+  expect(new JSDOM(renderCurrentWorkStatus(workbenchStatus(f.project(), 'case'))).window.document.querySelector('a[href$="#model-recovery"]')).toBeNull()
 })
 
 test('actual tool execution stays running between model calls despite another open task unknown', () => {
@@ -179,7 +179,7 @@ test('foreign shared coordinator unknown blocks ordinary continuation and is vis
   const state = f.project(), status = workbenchStatus(state, 'case')
   expect(state.callHistory).toMatchObject({ unknownCount: 1, authorizedUnknownCount: 0, recoveryTasks: [{ sessionId: 'main', title: '主 Agent' }] })
   expect(status.canContinue).toBe(false)
-  expect(renderCurrentWorkStatus(status)).toContain('恢复主 Agent')
+  expect(new JSDOM(renderCurrentWorkStatus(status)).window.document.querySelector('a[href$="#model-recovery"]')?.textContent).toBe('查看待恢复工作 →')
   expect(f.ledger.call('foreign')?.retryAuthorization).toBeUndefined()
   f.ledger.authorizeUnknownRetry('foreign', 'human', 'explicit exact recovery')
   expect(f.project().callHistory!.unknownCount).toBe(0)

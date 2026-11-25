@@ -53,8 +53,8 @@ export function statusText(state: WorkbenchState): { title: string; description:
     title: '最近 ' + state.completedAfterInterruption + ' 项工作已完成，另有任务待恢复',
     description: '当前没有在途模型请求。较早任务的未知调用仍需分别核对，不表示后续已提交的成果再次中断。待恢复任务：'
       + (state.callHistory?.recoveryTasks?.map(task => task.title).join('、') || '查看工作记录')
-      + '。通过“恢复任务”查看对应调用及恢复条件；已完成成果和全部未知费用记录保留。', tone: 'waiting' }
-  if (state.unresolvedUnknown) return { title: '模型连接中断，结果待核对', description: '请求未得到可确认的完成结果，用量也可能尚未确认。已有草稿和材料保留。点击“恢复任务”在这里核对并续接；普通“继续”消息只会保存，不会自动解除未知调用保护。', tone: 'warning' }
+      + '。可在当前工作的“继续工作”中核对调用及恢复条件；已完成成果和全部未知费用记录保留。', tone: 'waiting' }
+  if (state.unresolvedUnknown) return { title: '模型连接中断，结果待核对', description: '请求未得到可确认的完成结果，用量也可能尚未确认。已有草稿和材料保留。可在当前工作的“继续工作”中核对调用并授权续接；普通“继续”消息只会保存，不会自动解除未知调用保护。', tone: 'warning' }
   if (state.paused) return { title: state.results ? '已有可审阅结果 · 处理已暂停' : state.materials ? '材料已准备 · AI 处理已暂停' : '处理已暂停',
     description: '这是处理开关暂停，不代表提交失败。浏览和下载不会调用 AI；需要继续时，请在“运行管理”的暂停开关中恢复。此页不会自动恢复或重试。', tone: 'paused' }
   if (state.providerReadiness?.state === 'waiting') return { title: '模型服务等待处理', description: providerReadinessText(state.providerReadiness), tone: 'warning' }
@@ -106,7 +106,7 @@ export function workbenchStatus(state: WorkbenchState, caseId: string): Workbenc
 }
 export function guidedWorkbench(input: {
   cases: WorkCase[]; current?: WorkCase; token: string; view: WorkbenchView; state?: WorkbenchState;
-  slots?: Partial<Record<WorkbenchView, string>>; context?: string; downloads?: string; conversation?: string; resultSummary?: string; knowledge?: { html: string; count: number }; knowledgeGraph?: string; skillGraph?: string
+  initialDetail?: string; slots?: Partial<Record<WorkbenchView, string>>; context?: string; downloads?: string; conversation?: string; resultSummary?: string; knowledge?: { html: string; count: number }; knowledgeGraph?: string; skillGraph?: string
 }): string {
   const { current, cases, token, view, state, slots = {} } = input
   const caseLinks = cases.map(item => '<a data-matter-id="' + e(item.id) + '" class="dt-matter matter' + (current?.id === item.id ? ' active' : '') + '" href="' + e(viewUrl(item.id, 'overview')) + '"' + (current?.id === item.id ? ' aria-current="page"' : '') + '><i class="dot" aria-hidden="true"></i><span class="name">' + e(item.title) + '</span><span class="dt-matter-grip" aria-hidden="true">⠿</span>' + (current?.id === item.id ? uiIcon('chevron') : '') + '</a>').join('')
@@ -140,5 +140,5 @@ export function guidedWorkbench(input: {
   const dialog = '<dialog class="dt-drawer" aria-labelledby="dt-drawer-title"><header class="dt-drawer-header"><h2 id="dt-drawer-title">详情</h2><div class="dt-drawer-toolbar"><button type="button" class="dt-icon-button" data-tacit-drawer-close aria-label="关闭详情">' + uiIcon('close') + '</button></div></header><p class="dt-drawer-message" role="status" hidden></p><div class="dt-drawer-content"></div></dialog>'
   return workbenchDocument('DeepTacit · ' + e(current?.title ?? '工作台'), sidebar + '<div class="dt-main workspace">' + header + (input.context ? '<p class="notice" role="status">' + e(input.context) + '</p>' : '') + content + '</div>' + dialog + (current ? '<dialog class="dt-settings-dialog" aria-labelledby="dt-settings-title"><header><h2 id="dt-settings-title">事项设置</h2><button type="button" class="dt-icon-button" data-tacit-close-settings aria-label="关闭设置">' + uiIcon('close') + '</button></header>' + (state?.readOnly ? '<p>当前为只读模式。</p>' : caseForm(token, current)) + '</dialog>' : ''))
     .replace('<html lang="zh-CN">', '<html lang="zh-CN" data-tacit-surface>')
-    .replace('<main>', '<main class="dt-shell dt-exact app"' + (current && state ? ' data-tacit-poll-url="' + WORKBENCH + '/status?' + e(new URLSearchParams({ case: current.id })) + '" data-tacit-revision="' + e(state.revision) + '"' + (' data-tacit-poll-mode="' + (['overview', 'progress'].includes(view) ? 'progress' : 'status') + '"') : '') + '>')
+    .replace('<main>', '<main class="dt-shell dt-exact app"' + (input.initialDetail ? ' data-tacit-initial-detail="' + e(input.initialDetail) + '"' : '') + (current && state ? ' data-tacit-poll-url="' + WORKBENCH + '/status?' + e(new URLSearchParams({ case: current.id })) + '" data-tacit-revision="' + e(state.revision) + '"' + (' data-tacit-poll-mode="' + (['overview', 'progress'].includes(view) ? 'progress' : 'status') + '"') : '') + '>')
 }

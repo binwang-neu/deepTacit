@@ -94,6 +94,26 @@ test('scope changes use existing Settings/CAS and preserve unrelated scope and p
     chats: [...source.config.chats, { chatId: 'oc_added', name: '合成测试群', listen: 'mentions' }] } }, 38, 'panel')
 })
 
+test('each visible reception control edits only its selected chat and reflects the saved setting', async () => {
+  store.set(KV.sources.labels('feishu'), { oc_group: '技术群', oc_added: '芯片群' })
+  const html = () => new JSDOM(feishuConnectionPage(runtime, 'csrf', 'operator', new URLSearchParams())).window.document
+  const selected = (name: string) => html().querySelector('form[aria-label="' + name + '的群接收方式"] button[aria-pressed=true]')?.textContent
+  expect(selected('技术群')).toBe('仅 @')
+  expect(selected('芯片群')).toBe('不接收')
+  vi.mocked(runtime.settings.save).mockImplementation(async (_block, value) => {
+    source = value as typeof source
+    store.saveSettings({ ...store.settings(), sources: { feishu: source } })
+    return { saved: true, revision: 1, restarting: false, policy_changed: false, context_delivery: 'injected' }
+  })
+  for (const [mode, label] of [['all', '全部消息'], ['mentions', '仅 @'], ['default', '不接收']] as const) {
+    await saveConnectionScope(runtime, 1, 'group', 'oc_added', mode)
+    expect(selected('芯片群')).toBe(label)
+    expect(selected('技术群')).toBe('仅 @')
+    expect(source.config.directMessages).toBe(true)
+  }
+  await expect(saveConnectionScope(runtime, 1, 'group', 'oc_added', 'invalid')).rejects.toThrow('接收方式')
+})
+
 test('new user guide never asks for a message ID, leaks credentials, or claims old messages and resources were tested', () => {
   const html = feishuConnectionPage(runtime, 'csrf', 'operator', new URLSearchParams())
   expect(html).toContain('应用连接'); expect(html).toContain('接收范围'); expect(html).toContain('收件测试')

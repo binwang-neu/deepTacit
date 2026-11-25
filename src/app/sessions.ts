@@ -230,7 +230,7 @@ export class Sessions {
   private relayTrigger(message: UserMessage): string | undefined {
     if (message.source?.kind !== 'dsh-superagent' || message.source.form !== 'relay') return
     for (const block of message.content) if (block.type === 'text') {
-      try { const card = JSON.parse(block.text); if (['candidate', 'worker_report'].includes(card.kind) && typeof card.trigger_id === 'string') return card.trigger_id } catch { /* Not a relay card. */ }
+      try { const card = JSON.parse(block.text); if (['candidate', 'worker_report', 'follow_up'].includes(card.kind) && typeof card.trigger_id === 'string') return card.trigger_id } catch { /* Not a relay card. */ }
     }
   }
   pendingRelayTriggers(sessionId: string): string[] {

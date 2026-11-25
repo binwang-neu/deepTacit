@@ -1,6 +1,7 @@
 /** Read-only, origin-limited remote acquisition. No Codex browser/tool dependency. */
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { readPublicDocument, publicDocumentUrl } from './public-article.ts'
 import { chromium } from 'playwright-core'
 import { bytesHash, redact } from '../ingest/index.ts'
 import type { Material, Coverage, Region } from './types.ts'
@@ -12,15 +13,19 @@ const allowedHost = (host: string) => /(^|\.)feishu\.cn$|(^|\.)larksuite\.com$|(
 export function linkUrl(raw: string): URL {
   let url: URL
   try { url = new URL(raw) } catch { throw new LinkFailure('policy', 'invalid_url') }
+  if (url.protocol === 'http:' && !url.port && publicDocumentUrl(url) && !allowedHost(url.hostname)) url.protocol = 'https:'
   if (url.protocol !== 'https:' || url.username || url.password || url.port && url.port !== '443'
-    || !allowedHost(url.hostname) || raw !== redact(raw) || /redacted|已遮蔽/.test(raw))
+    || (!allowedHost(url.hostname) && !publicDocumentUrl(url)) || raw !== redact(raw) || /redacted|已遮蔽/.test(raw))
     throw new LinkFailure('policy', 'source_not_allowed')
   if (/^(?:applink|vc|accounts|passport)\./.test(url.hostname)) throw new LinkFailure('policy', 'non_document_entry')
   url.hash = ''
   return url
 }
 export async function validateLink(raw: string): Promise<URL> {
-  const url = linkUrl(raw); await publicAddresses(url.hostname); return url
+  const url = linkUrl(raw)
+  if (!allowedHost(url.hostname)) throw new LinkFailure('policy', 'interactive_login_origin_not_allowed')
+  await publicAddresses(url.hostname)
+  return url
 }
 export interface LinkOptions extends LinkNetwork { token?: string; app?: { id: string; secret: string }; browser?: boolean; profile: string; executablePath?: string }
 export interface LinkDiagnostic { stage: LinkStage; category: string; retryable: boolean; requiresChange: 'none' | 'authorization' | 'configuration'; impact: string }
@@ -225,6 +230,7 @@ export async function readLink(raw: string, options: LinkOptions, signal: AbortS
   const diagnostics: LinkDiagnostic[] = []
   try {
     const url = linkUrl(raw)
+    if (!allowedHost(url.hostname)) return await readPublicDocument(url, options, signal)
     if (/(^|\.)(?:feishu\.cn|larksuite\.com)$/.test(url.hostname)) {
       if (options.token || options.app) {
         try { return await feishu(url, options, signal) }

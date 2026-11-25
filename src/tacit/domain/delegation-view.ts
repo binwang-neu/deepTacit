@@ -35,12 +35,12 @@ export function delegationConversation(repository: DomainRepository, caseId: str
 }
 
 export function delegationEnvironment(repository: DomainRepository, caseId: string, token: string, readOnly = false,
-  capability?: (chatId: string) => { ready: boolean; reason: string }, receipts?: ReturnType<typeof import('./observations.ts').sourceSubscriptionStatus>): string {
-  const delegation = currentDelegation(repository, caseId)
+  capability?: (chatId: string) => { ready: boolean; reason: string }, receipts?: ReturnType<typeof import('./observations.ts').sourceSubscriptionStatus>, selectedChat?: string): string {
   const time = (value?: string) => value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '暂无'
-  const sources = observations(repository, caseId).map(item => ({ ...item, progress: observationProgress(repository, caseId, item.revision.objectId),
+  const sources = observations(repository, caseId).filter(item => !selectedChat || item.value.chatId === selectedChat).map(item => ({ ...item, progress: observationProgress(repository, caseId, item.revision.objectId),
     live: item.value.state === 'active' ? capability?.(item.value.chatId) : undefined }))
-  return '<section class="dt-source-controls" aria-label="委托与信息来源"><p>' + feishuConnectionEntry(caseId) + '</p>' +
+  if (selectedChat && !sources.length) return ''
+  const content = '<section class="dt-source-controls" aria-label="委托与信息来源">' + (selectedChat ? '' : '<p>' + feishuConnectionEntry(caseId) + '</p>') +
     (sources.length ? '<section aria-label="持续信息源"><h3>持续信息源</h3>' + sources.map(({ revision, value, live, progress }) => {
       const receipt = receipts?.find(item => item.objectId === revision.objectId)
       const recent = progress.recentMeaningfulChange as { assessment?: { changeKind?: string; rationale?: string } } | undefined
@@ -52,8 +52,13 @@ export function delegationEnvironment(repository: DomainRepository, caseId: stri
         (recent?.assessment?.rationale ? '<p><b>最近变化：</b>' + e(recent.assessment.rationale) + (progress.affectedRevisionCount ? '；相关知识或 Skill 已进入定向修订/核验链路。' : '；正在核对关联规则。') + '</p>' : '') +
         '<p data-source-reason>' + e(live?.reason ?? (value.state === 'active' ? '尚未检查当前连接，请查看运行管理；保存的授权不代表正在接收新消息。' : value.reason)) + '</p><p class="meta">' + e(coverage) + '；已保存原件、分类依据和历史版本保留。</p>' +
         (!readOnly ? ['active', 'paused', 'disconnected'].filter(state => state !== value.state).map(state => '<form method="post" action="/tacit/observation/state">' + hidden('token', token) + hidden('key', randomUUID()) + hidden('caseId', caseId) + hidden('objectId', revision.objectId) + hidden('expectedRevision', revision.revision) + hidden('state', state) + '<button class="secondary">' + e(({ active: '继续观察', paused: '暂停观察', disconnected: '断开来源' })[state as 'active' | 'paused' | 'disconnected']) + '</button></form>').join('') : '') + '</article>'
-    }).join('') + (!readOnly && receipts ? '<form method="post" action="/tacit/observation/reconnect">' + hidden('token', token) + hidden('caseId', caseId) + '<button class="secondary">重试连接</button><p class="meta">自动重连会持续尝试；此操作只检查原连接，不恢复已停止事项、不批准模型费用。</p></form><details><summary>代理不可用时修复连接</summary><form method="post" action="/tacit/observation/repair-direct">' + hidden('token', token) + hidden('caseId', caseId) + '<p>先验证当前应用可否直连飞书；验证成功后仅切换飞书连接路线，保留原网络配置，不恢复事项或改变费用授权。</p><button class="secondary">验证并使用飞书直连</button></form></details>' : '') + '</section>' : '') +
-    (delegation ? '<details><summary>委托与信息来源 · ' + (delegation.value.state === 'paused' ? '已暂停新工作' : '自主推进') + '</summary><p>' + e(delegation.value.objective) + '</p>' +
+    }).join('') + (!readOnly && receipts ? '<form method="post" action="/tacit/observation/reconnect">' + hidden('token', token) + hidden('caseId', caseId) + '<button class="secondary">重试连接</button><p class="meta">自动重连会持续尝试；此操作只检查原连接，不恢复已停止事项、不批准模型费用。</p></form><details><summary>代理不可用时修复连接</summary><form method="post" action="/tacit/observation/repair-direct">' + hidden('token', token) + hidden('caseId', caseId) + '<p>先验证当前应用可否直连飞书；验证成功后仅切换飞书连接路线，保留原网络配置，不恢复事项或改变费用授权。</p><button class="secondary">验证并使用飞书直连</button></form></details>' : '') + '</section>' : '') + '</section>'
+  return selectedChat ? '<details class="wb-source-origins"><summary>持续收件设置</summary>' + content + '</details>' : content
+}
+
+export function delegationSettings(repository: DomainRepository, caseId: string, token: string, readOnly: boolean) {
+  const delegation = currentDelegation(repository, caseId)
+  return delegation ? '<details><summary>委托与信息来源 · ' + (delegation.value.state === 'paused' ? '已暂停新工作' : '自主推进') + '</summary><p>' + e(delegation.value.objective) + '</p>' +
       '<ul>' + delegation.value.sourceInputs.map(source => '<li>' + e(source) + '</li>').join('') + '</ul><p>明确提供来源不等于已成功取得或核读；实际覆盖见材料。普通材料不能扩大权限。</p>' +
-      (!readOnly ? '<form method="post" action="/tacit/delegation/state">' + hidden('token', token) + hidden('key', randomUUID()) + hidden('caseId', caseId) + hidden('expectedRevision', delegation.revision.revision) + hidden('state', delegation.value.state === 'paused' ? 'active' : 'paused') + '<button class="secondary">' + (delegation.value.state === 'paused' ? '继续委托' : '暂停新工作') + '</button></form><p class="muted">暂停保留在途请求、原件与历史；继续不会自动重试未知费用调用。</p>' : '') + '</details>' : '') + '</section>'
+      (!readOnly ? '<form method="post" action="/tacit/delegation/state">' + hidden('token', token) + hidden('key', randomUUID()) + hidden('caseId', caseId) + hidden('expectedRevision', delegation.revision.revision) + hidden('state', delegation.value.state === 'paused' ? 'active' : 'paused') + '<button class="secondary">' + (delegation.value.state === 'paused' ? '继续委托' : '暂停新工作') + '</button></form><p class="muted">暂停保留在途请求、原件与历史；继续不会自动重试未知费用调用。</p>' : '') + '</details>' : ''
 }

@@ -50,7 +50,7 @@ export function blockedTaskContinuations(runtime: Runtime, repository: DomainRep
     const scopeChange = investigationScopeChange(repository, binding)
     const blocked = repository.readOnly() ? '当前为只读模式。' : runtime.store.settings().paused ? '处理开关已暂停。'
       : currentDelegation(repository, caseId)?.value.state === 'paused' ? '委托已暂停。'
-        : calls.some(call => call.state === 'unknown' && !call.retryAuthorization) ? '请先在“恢复任务”中核对未知调用；本入口不会代替费用授权。'
+        : calls.some(call => call.state === 'unknown' && !call.retryAuthorization) ? '请先在当前工作的“继续工作”中核对未知调用；本入口不会代替费用授权。'
           : scopeChange ? undefined : continuationInputBlocker(runtime, repository, binding)
     return [{ ticketId: ticket.id, title: ticket.title, ...(scopeChange ? { scopeChange } : {}), reason: safeText(report.summary).slice(0, 1200), blocked,
       expectedDigest: domainDigest([ticket.id, assignment!.id, report]) }]
@@ -110,7 +110,7 @@ export function skillTaskRepairs(runtime: Runtime, repository: DomainRepository,
     const calls = ledger.sessionCalls(binding.sessionId)
     const blocked = repository.readOnly() ? '当前为只读模式。' : runtime.store.settings().paused ? '处理开关已暂停，请先恢复。'
       : runtime.sessions?.activity?.(binding.sessionId)?.running || calls.some(call => ['reserved', 'dispatched'].includes(call.state)) ? '原任务正在执行，无需重复续跑。'
-        : calls.some(call => call.state === 'unknown' && !call.retryAuthorization) ? '请先在“恢复任务”中核对未知调用；本入口不会代替费用授权。' : undefined
+        : calls.some(call => call.state === 'unknown' && !call.retryAuthorization) ? '请先在当前工作的“继续工作”中核对未知调用；本入口不会代替费用授权。' : undefined
     return [{ ticketId: ticket.id, title: ticket.title, draftRevision: draft!.revision, draftRevisionId: draft!.id,
       code: repair.code, reason: repair.reason, blocked }]
   })

@@ -59,6 +59,7 @@ test('viewing recovery or sending an ordinary continue never grants unknown-call
   const html = modelRecoverySection(runtime, repo, ledger, caseId, 'csrf-token', access)
   const document = new JSDOM(html).window.document
   expect(document.querySelector('form')?.action).toContain('/tacit/recovery/continue-group')
+  expect(document.querySelector('form button[type=submit]')?.textContent).toBe('授权并继续')
   expect(document.querySelector<HTMLInputElement>('[name=confirmation]')?.checked).toBe(false)
   expect(document.querySelector('[name=confirmation][required]')).not.toBeNull()
   expect(document.querySelector<HTMLSelectElement>('[name=recoveryMode]')?.value).toBe('once')
@@ -236,7 +237,7 @@ test('compact status exposes recovery directly; composer uses the requested neut
   const status: WorkbenchStatus = { caseId: 'case', title: '模型连接中断，结果待核对', description: '调用未知', tone: 'warning',
     configured: true, needsRevalidation: false, revalidationCount: 0, activities: [], callHistory: { unknownCount: 2, authorizedUnknownCount: 1, terminalCount: 0 } }
   const document = new JSDOM(renderCurrentWorkStatus(status)).window.document
-  expect(document.querySelector('.dt-work-strip-actions .wb-actions a')?.getAttribute('href')).toBe('/tacit/workbench?case=case&view=progress#model-recovery')
+  expect(document.querySelector('.dt-work-strip-actions a[href$="#model-recovery"]')?.getAttribute('href')).toBe('/tacit/workbench?case=case&view=progress#model-recovery')
   expect(new JSDOM(delegationForm('csrf')).window.document.querySelector('textarea[name=message]')?.getAttribute('placeholder')).toBe('和DeepTacit一起工作')
 })
 

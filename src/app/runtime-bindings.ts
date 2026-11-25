@@ -1,7 +1,7 @@
 /** Domain composition ports. Runtime lifecycle, Engine and execution stay shared. */
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Context } from '@deepseek-ai/cordis'
-import type { Assignment, AssessmentOutcome, Candidate, Execution, Policy, Ticket } from '../core/index.ts'
+import type { Assignment, AssessmentOutcome, Candidate, EngineOptions, Execution, Policy, Ticket } from '../core/index.ts'
 import type { Deployment, Machine } from '../deployment.ts'
 import type { Settings } from '../policy.ts'
 import type { Tool } from './tools/tool.ts'
@@ -16,6 +16,7 @@ export interface RuntimeBindings {
   tools(runtime: Runtime, agent: Agent, ticket?: Ticket): Tool[]
   /** Keep the shared orchestrator routing/reply tools beside domain-specific main-Session tools. */
   coreMainTools?: boolean
+  collection?: EngineOptions['collection']
   /** Suppress a domain relay whose durable authorization was stopped before delivery. */
   admitRelay?(text: string): boolean
   decorateSession?(agent: Agent, ticket?: Ticket): Promise<() => void>

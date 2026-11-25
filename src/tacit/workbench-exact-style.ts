@@ -7,7 +7,6 @@ html[data-tacit-surface],html[data-tacit-surface]{margin:0;width:100%;height:100
 .dt-exact button,.dt-exact input,.dt-exact textarea,.dt-exact select{font:inherit}
 .dt-exact button{cursor:pointer}
 .dt-exact button,.dt-exact a{-webkit-tap-highlight-color:transparent}
-.dt-exact button{color:inherit}
 /* One control scale for the relation canvas, including links styled as buttons. */
 .dt-exact .wg-toolbar,.dt-exact .wg-search{font-family:inherit;color:var(--ink);font-size:12px}
 .dt-exact .wg-toolbar a,.dt-exact .wg-toolbar button,.dt-exact .wg-search a,.dt-exact .wg-search button{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:32px;height:32px;padding:0 10px;border:1px solid #dbe3d5;border-radius:7px;background:#fff;color:var(--green);font:inherit;font-size:12px;line-height:1;text-decoration:none;box-shadow:none}
@@ -80,7 +79,8 @@ html[data-tacit-surface] #model-recovery .dt-recovery-group>form>button[type="su
 .dt-exact .plain-icon:hover{background:#f0f4ec;color:#4f7254}
 .dt-exact .plain-icon .icon{width:15px;height:15px}
 .dt-exact .top-actions{display:flex;align-items:center;gap:16px;flex:none;font-size:11px;color:#7a8771}
-.dt-exact .top-source{display:flex;align-items:center;gap:6px;padding:7px 1px;background:transparent;border:0;color:#6a7f61;font-size:11px;white-space:nowrap}
+.dt-exact :is(.top-source,.quick-use){background:transparent}
+.dt-exact .top-source{display:flex;align-items:center;gap:6px;padding:7px 1px;border:0;color:#6a7f61;font-size:11px;white-space:nowrap}
 .dt-exact .source-dot{width:5px;height:5px;background:#8eaa7e;border-radius:50%}
 .dt-exact .notification-anchor{position:relative}
 .dt-exact .bell{display:flex;align-items:center;justify-content:center;border:0;border-radius:7px;width:31px;height:31px;background:transparent;color:#839178;position:relative}
@@ -115,6 +115,7 @@ html[data-tacit-surface] #model-recovery .dt-recovery-group>form>button[type="su
 .dt-exact .tooltip{position:absolute;right:-4px;top:36px;background:#304633;color:white;white-space:nowrap;border-radius:5px;font-size:10px;padding:5px 8px;opacity:0;pointer-events:none;transition:opacity .15s;z-index:25}
 .dt-exact .stop-button:hover .tooltip,.dt-exact .stop-button:focus-visible .tooltip{opacity:1}
 .dt-exact .continue-button{font-size:11px;background:#315f4e;color:white;border:0;border-radius:6px;padding:7px 11px;white-space:nowrap}
+.dt-exact .continue-button:hover:not(:disabled){background:var(--deep)}
 .dt-exact .work-strip.error{border-color:#e9dac5;background:#fffcf6}
 .dt-exact .work-strip.error .activity-icon{background:#f6ebd7;color:#a78a52}
 .dt-exact .work-strip.stopped{background:#f7f8f5}
@@ -156,7 +157,7 @@ html[data-tacit-surface] #model-recovery .dt-recovery-group>form>button[type="su
 .dt-exact .attach-button{display:flex;align-items:center;gap:5px;border:0;background:transparent;color:#8c9d7b;font-size:10px;padding:4px 1px}
 .dt-exact .attach-button .icon{width:15px;height:15px}
 .dt-exact .send-button{background:var(--green);color:white;border:0;width:30px;height:30px;border-radius:8px;display:grid;place-items:center}
-.dt-exact .send-button:hover{background:#234d3d}
+.dt-exact .send-button:hover:not(:disabled){background:var(--deep)}
 .dt-exact .send-button:disabled{background:#9eaf92}
 .dt-exact .send-button .icon{width:15px;height:15px}
 .dt-exact .attach-menu{position:absolute;bottom:36px;left:-2px;padding:6px;background:#fff;border:1px solid #dee6d5;border-radius:9px;width:190px;box-shadow:0 12px 40px #233c2720;z-index:20}
@@ -229,7 +230,7 @@ html[data-tacit-surface] #model-recovery .dt-recovery-group>form>button[type="su
 .dt-exact .button .icon{width:13px;height:13px}
 .dt-exact .button:hover{background:#f3f7ed;border-color:#bfd1af}
 .dt-exact .button.primary{background:var(--green);color:#fff;border-color:var(--green)}
-.dt-exact .button.primary:hover{background:#264e3e}
+.dt-exact .button.primary:hover:not(:disabled){background:var(--deep);border-color:var(--deep)}
 .dt-exact .button.wide{width:100%}
 .dt-exact .text-button{border:0;background:transparent;color:#8da17a;font-size:10px;padding:6px 0;display:inline-flex;align-items:center;gap:5px}
 .dt-exact .text-button .icon{width:12px;height:12px}
@@ -729,7 +730,9 @@ to{transform:translateY(0);opacity:1}
 .dt-exact .result-title{gap:15px}
 .dt-exact .result-title .loop-history-entry{margin-left:auto;font-size:10px;color:#6f8960;display:flex;align-items:center;gap:7px;background:transparent;border:0;white-space:nowrap}
 .dt-exact .loop-dot{width:6px;height:6px;border-radius:50%;background:#8da57a;display:inline-block}
-.dt-exact .quick-use{position:absolute;bottom:12px;left:16px;border:0;background:transparent;color:#688553;padding:5px 0;font-size:10px}
+.dt-exact .quick-use{position:absolute;bottom:8px;left:10px;border:0;color:var(--green);padding:6px 8px;font-size:10px}
+.dt-exact .quick-use:not(:disabled):is(:hover,:focus-visible){text-decoration:underline;text-underline-offset:3px}
+.dt-exact .quick-use:focus-visible{outline-color:var(--green);outline-offset:2px}
 .dt-exact .skill-actions{flex-wrap:wrap}
 .dt-exact .skill-actions .button:first-child{flex:1 1 100%}
 .dt-exact .skill-actions .button:not(:first-child){flex:1}

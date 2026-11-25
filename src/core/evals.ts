@@ -120,7 +120,9 @@ export class Evals extends EnginePart {
   /** The candidate of the Eval that holds `triggerId`, or undefined while no Eval holds it. */
   candidate(triggerId: string): Candidate | undefined {
     const thread = this.holding(triggerId)
-    return thread && this.candidateOf(thread)
+    if (!thread) return
+    const candidate = this.candidateOf(thread)
+    if (!candidate.triggers.some(trigger => this.options.collection?.matches(trigger))) return candidate
   }
   /**
    * Decide a Trigger: the Eval that holds it, or a direct Eval of it alone when none does.
@@ -131,6 +133,7 @@ export class Evals extends EnginePart {
   decide(triggerId: string, outcome: Outcome): Decision {
     const trigger = this.repo.triggers.get(triggerId)
     if (!trigger) throw new UserError('unknownTrigger')
+    this.requireRoutable(trigger)
     const held = this.holding(triggerId)
     if (outcome.evalId && held?.evaluating?.id !== outcome.evalId) throw new UserError('evalFinished', { eval: outcome.evalId })
     // Prevent a replayed trigger that already created a ticket from spawning a second one.
@@ -167,7 +170,7 @@ export class Evals extends EnginePart {
   private requeue(triggerId: string): boolean {
     const trigger = this.repo.triggers.get(triggerId)
     if (!trigger) throw new UserError('unknownTrigger')
-    if (this.holding(triggerId)) return false
+    if (this.options.collection?.matches(trigger) || this.holding(triggerId)) return false
     this.queueForEval(trigger)
     const disposition = this.repo.triggers.disposition(triggerId) ?? { fanout: [], at: this.now() }
     this.repo.triggers.saveDisposition(triggerId, { ...disposition, requeued: true })
@@ -213,6 +216,29 @@ export class Evals extends EnginePart {
     const reason: Reason = { code: 'routed', values: { ticket: ticketId } }
     if (held?.evaluating?.triggerIds.length === 1) this.finish(held, held.evaluating, { kind: 'ignore', reason: [reason] })
     else if (held) this.reassess(held, { ...reason, triggerId }, [triggerId])
+  }
+  /** Retire legacy requests when a source changes to collection only. Preserve unrelated work in mixed batches. */
+  retireCollected(): void {
+    const collection = this.options.collection
+    if (!collection) return
+    const collected = (id: string) => {
+      const trigger = this.repo.triggers.get(id)
+      return !!trigger && collection.matches(trigger)
+    }
+    const reason = { code: 'collectionOnly' }
+    for (const thread of this.repo.threads.active()) {
+      const pending = thread.pending.filter(collected)
+      if (pending.length) {
+        this.ignore(thread, pending, [reason], this.policy(), this.now())
+        this.repo.threads.save(thread)
+      }
+      const evaluation = thread.evaluating
+      if (!evaluation) continue
+      const retired = evaluation.triggerIds.filter(collected)
+      if (!retired.length) continue
+      if (retired.length === evaluation.triggerIds.length) this.finish(thread, evaluation, { kind: 'ignore', reason: [reason] })
+      else this.reassess(thread, reason, retired)
+    }
   }
   /** Start the Evals in progress again under the new Policy version, and say that it changed. */
   policyChanged(from: string, to: string): void {

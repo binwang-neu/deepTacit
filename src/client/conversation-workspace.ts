@@ -113,12 +113,15 @@ export function attachMatterOrder(document: Document) {
   return () => { end(); pointer = undefined; nav.removeEventListener('pointerdown',pointerStart); document.removeEventListener('pointermove',pointerMove); document.removeEventListener('pointerup',pointerEnd); document.removeEventListener('pointercancel',pointerEnd); nav.removeEventListener('dragstart', start); nav.removeEventListener('dragover', over); nav.removeEventListener('drop', drop); nav.removeEventListener('dragend', end); nav.removeEventListener('click', click, true); nav.removeEventListener('keydown', keys); notice.remove() }
 }
 
+const drawerTitles: Record<string, string> = { materials: '信息源', progress: '当前工作', results: '成果与依据', questions: '待确认判断',
+  work: '工作上下文', skills: '技能与依据', advanced: '核验与历史' }
+
 export function detailTarget(raw: string, location: Location): URL | undefined {
   try {
     const url = new URL(raw, location.href)
     if (url.protocol !== location.protocol || url.host !== location.host || url.username || url.password
       || url.pathname !== WORKBENCH || !workspaceTarget(url.pathname + url.search + url.hash)
-      || !['materials', 'progress', 'results', 'questions', 'work', 'skills', 'advanced'].includes(url.searchParams.get('view') ?? '')
+      || !Object.hasOwn(drawerTitles, url.searchParams.get('view') ?? '')
       || url.searchParams.get('case') !== new URL(location.href).searchParams.get('case') || !url.searchParams.get('case')) return
     url.searchParams.delete('panel')
     return url
@@ -347,7 +350,7 @@ const graphDrawerStyles = `
 @media(prefers-reduced-motion:reduce){.dt-shell .dt-drawer.dt-graph-drawer{animation:none}}
 `
 
-export function attachConversationWorkspace(document: Document, hasDirectoryPicker = false, composerOptions: Parameters<typeof attachDelegationComposer>[1] = {}) {
+export function attachConversationWorkspace(document: Document, hasDirectoryPicker = false, composerOptions: Parameters<typeof attachDelegationComposer>[1] = {}, onNavigate?: (target: string) => void) {
   const child = document.defaultView, root = document.documentElement
   const noop = { cleanup() {}, isInteracting: () => false }
   if (!child || !root.hasAttribute('data-tacit-surface')) return noop
@@ -389,7 +392,7 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
   let alive = true, flight: AbortController | undefined, target = '', trigger: HTMLElement | undefined, release = () => {}, cue: ReturnType<typeof setTimeout> | undefined
   const dirty = () => Array.from(content.querySelectorAll('input,textarea,select')).some(element => {
     const field = element as HTMLInputElement
-    if (field.type === 'hidden' || field.hasAttribute('data-work-ui')) return false
+    if (field.type === 'hidden' || field.hasAttribute('data-work-ui') || field.closest('form[data-source-search]')) return false
     if (field.tagName === 'SELECT') { const select = element as HTMLSelectElement, defaults = Array.from(select.options).filter(option => option.defaultSelected); if (!select.multiple && !defaults.length && select.options[0]) defaults.push(select.options[0]); return JSON.stringify(Array.from(select.selectedOptions).map(option => option.value)) !== JSON.stringify(defaults.map(option => option.value)) }
     return field.type === 'checkbox' || field.type === 'radio' ? field.checked !== field.defaultChecked : field.value !== field.defaultValue
   })
@@ -406,12 +409,13 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
       exact.classList.add('wb-anchor-highlight'); clearTimeout(cue); cue = setTimeout(() => exact.classList.remove('wb-anchor-highlight'), 5000)
     }
   }
+  const remember = (url: URL) => { if (dialog.open) onNavigate?.(url.pathname + url.search + url.hash) }
   const load = async (url: URL, label: string) => {
     const next = url.href
     if (dirty() && next !== target) { hint('侧栏有尚未提交的内容，请先提交或清空修改后再切换。关闭侧栏会保留输入。'); return }
     restoreDrawer()
     if (next === target && flight) { if (!dialog.open) dialog.showModal(); return }
-    if (next === target && content.childElementCount && !flight) { if (!dialog.open) dialog.showModal(); reveal(url.hash); return }
+    if (next === target && content.childElementCount && !flight) { if (!dialog.open) dialog.showModal(); reveal(url.hash); remember(url); return }
     flight?.abort(); release(); release = () => {}; clearTimeout(cue)
     const request = new AbortController(); flight = request; target = next
     title.textContent = label; message.hidden = true
@@ -447,11 +451,13 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
       content.replaceChildren(...Array.from(main.childNodes).map(node => document.importNode(node, true)))
       logos()
       if (!hasDirectoryPicker) for (const button of content.querySelectorAll<HTMLButtonElement>('[data-tacit-directory-picker]')) { button.hidden = true; button.disabled = true; const hint = document.createElement('p'); hint.className = 'muted'; hint.textContent = '可在上方粘贴授权目录的完整路径。'; button.after(hint) }
-      const graph = attachWorkCanvas(document, next => { const safe = detailTarget(next, child.location); if (safe) target = safe.href }, () => target, content)
+      const graph = attachWorkCanvas(document, next => { const safe = detailTarget(next, child.location); if (safe) { target = safe.href; remember(safe) } }, () => target, content)
       const compilation = attachSkillCompilation(document)
       const receipts = attachSourceReceipts(document, url.searchParams.get('case')!)
       release = () => { graph(); compilation(); receipts() }
-      reveal(new URL(next).hash)
+      if (url.searchParams.get('view') === 'materials') content.scrollTop = 0
+      const visible = new URL(next)
+      reveal(visible.hash); remember(visible)
       if (!dialog.contains(document.activeElement)) dialog.querySelector<HTMLButtonElement>('[data-tacit-drawer-close]')?.focus()
     } catch {
       if (!alive || request.signal.aborted) return
@@ -497,10 +503,52 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
       dialog.querySelector<HTMLButtonElement>('[data-tacit-drawer-close]')?.focus({ preventScroll: true })
       return
     }
-    void load(url, link.getAttribute('data-tacit-drawer') ?? title.textContent ?? '详情')
+    void load(url, link.getAttribute('data-tacit-drawer') ?? drawerTitles[url.searchParams.get('view')!] ?? '详情')
   }
-  const closed = () => { if (!dialog.open && trigger?.isConnected) trigger.focus({ preventScroll: true }) }
+  const closed = () => {
+    if (dialog.open) return
+    onNavigate?.(child.location.pathname + child.location.search + child.location.hash)
+    if (trigger?.isConnected) trigger.focus({ preventScroll: true })
+  }
   const graphKeys = (event: KeyboardEvent) => { if (event.key === 'Escape' && graphHost && dialog.open) { event.preventDefault(); dialog.close() } }
+  const searchMaterials = (event: Event) => {
+    const form = event.target
+    if (!(form instanceof child.HTMLFormElement) || !content.contains(form) || !form.matches('form[data-source-search]')) return
+    const url = new URL(form.action, child.location.href)
+    url.search = new URLSearchParams([...new child.FormData(form)].map(([key, value]) => [key, String(value)])).toString()
+    const safe = detailTarget(url.href, child.location)
+    if (!safe) return
+    event.preventDefault()
+    void load(safe, '信息源')
+  }
+  const saveReception = async (event: SubmitEvent) => {
+    const form = event.target, choice = event.submitter
+    if (!(form instanceof child.HTMLFormElement) || !form.matches('form[data-group-reception]') ||
+      !(choice instanceof child.HTMLButtonElement) || choice.name !== 'listen') return
+    event.preventDefault()
+    const data = new URLSearchParams([...new child.FormData(form)].map(([key, value]) => [key, String(value)]))
+    data.set('listen', choice.value)
+    const buttons = Array.from(content.querySelectorAll<HTMLButtonElement>('[data-group-reception] button:not(:disabled)'))
+    for (const button of buttons) button.disabled = true
+    hint('正在保存接收方式…')
+    try {
+      const response = await fetch(form.action, { method: 'POST', credentials: 'same-origin', redirect: 'error',
+        headers: { Accept: 'application/json', 'x-tacit-request': '1' }, body: data })
+      if (!response.ok) throw new Error('保存失败，请重新打开飞书列表并重试。')
+      const result = await response.json()
+      if (result.listen !== choice.value || !Number.isSafeInteger(result.revision)) throw new Error('请重新打开飞书列表核对保存结果。')
+      if (!content.contains(form)) return
+      for (const input of content.querySelectorAll<HTMLInputElement>('[data-group-reception] [name=revision]')) input.value = String(result.revision)
+      for (const button of form.querySelectorAll('button')) button.setAttribute('aria-pressed', String(button === choice))
+      hint('已保存' + (form.getAttribute('aria-label') ?? '接收方式') + '：' + choice.textContent)
+    } catch (error) {
+      if (content.contains(form)) hint(error instanceof Error ? error.message : '保存失败，请重试。')
+    } finally {
+      for (const button of buttons) button.disabled = false
+    }
+  }
+  content.addEventListener('submit', saveReception)
+  content.addEventListener('submit', searchMaterials)
   const sourcesChanged = () => {
     if (!target || dirty()) return
     const url = new URL(target)
@@ -510,8 +558,16 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
   document.addEventListener('tacit:sources-updated', sourcesChanged)
   document.addEventListener('click', clicked); dialog.addEventListener('close', closed)
   document.addEventListener('keydown', graphKeys)
+  const entry = document.querySelector<HTMLElement>('main[data-tacit-initial-detail]')?.dataset.tacitInitialDetail
+  const initial = entry && detailTarget(entry, child.location)
+  if (initial) {
+    initial.hash = child.location.hash
+    const overview = WORKBENCH + '?' + new URLSearchParams({ case: initial.searchParams.get('case')!, view: 'overview' })
+    child.history.replaceState(child.history.state, '', overview)
+    void load(initial, drawerTitles[initial.searchParams.get('view')!] ?? '详情')
+  }
   return {
     isInteracting: () => dialog.open || !!flight || dirty(),
-    cleanup: () => { alive = false; flight?.abort(); clearTimeout(cue); release(); releaseMatterOrder(); releaseOutputs(); releaseComposer(); releaseKnowledge(); releaseSourceReceipts(); document.removeEventListener('tacit:sources-updated', sourcesChanged); document.removeEventListener('click', clicked); document.removeEventListener('keydown', graphKeys); dialog.removeEventListener('close', closed); if (dialog.open) dialog.close(); restoreDrawer(); home.remove(); drawerStyle.remove() },
+    cleanup: () => { content.removeEventListener('submit', saveReception); content.removeEventListener('submit', searchMaterials); alive = false; flight?.abort(); clearTimeout(cue); release(); releaseMatterOrder(); releaseOutputs(); releaseComposer(); releaseKnowledge(); releaseSourceReceipts(); document.removeEventListener('tacit:sources-updated', sourcesChanged); document.removeEventListener('click', clicked); document.removeEventListener('keydown', graphKeys); dialog.removeEventListener('close', closed); if (dialog.open) dialog.close(); restoreDrawer(); home.remove(); drawerStyle.remove() },
   }
 }

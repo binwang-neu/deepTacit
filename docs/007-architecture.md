@@ -316,6 +316,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/tacit/domain/attachments.ts` | Bounded approved-root attachment candidates, immutable acquisition, parent provenance and identity caveats |
 | `src/tacit/domain/feishu-import.ts` | Explicit official-message imports, immutable resource provenance, scoped restoration and normal domain commands |
 | `src/tacit/execution/feishu-messages.ts` | Server-only official message and merged-forward resource reads anchored to an authorized received message |
+| `src/tacit/domain/link-acquisition.ts` | Authorized worker and operator link acquisition, attempt ledger and snapshot revisions |
 | `src/tacit/domain/link-access.ts` | Server-only credential references, access generations and bounded retry/reuse policy |
 | `src/tacit/execution/link-network.ts` | Public DNS validation, pinned TLS/CONNECT transport, redirect checks and sanitized acquisition failures |
 | `src/tacit/domain/coverage.ts` | Read-only scoped material and link gaps from exact Harness receipts, image dispatch audits and fixed snapshots |
@@ -337,6 +338,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/feishu-cli.ts` | Compiled host-only CLI credential bridge entry; errors never print credentials |
 | `src/infra/feishu-cli.ts` | Ephemeral official token acquisition and isolated bot CLI environment through pinned transport |
 | `src/infra/feishu-credentials.ts` | Host-only private Feishu credential references and isolated official CLI runners; no keychain mutation |
+| `src/tacit/domain/feishu-collection.ts` | DeepTacit group collection for live and recovered Feishu messages, with per-chat filters and direct-only outbound delivery |
 | `src/tacit/domain/feishu-connection.ts` | Operator-owned connection tests, exact fresh diagnostic receipt, current identity checks and scope edits through Settings/CAS |
 | `src/tacit/domain/feishu-connection-view.ts` | Script-free Feishu setup, scope and live receiving guide with separate acquisition and understanding status |
 | `src/tacit/domain/commands.ts` | Authenticated investigation, revocation and human review transactions |
@@ -380,6 +382,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/tacit/execution/service.ts` | Recoverable ingestion, investigation, analysis, synthesis, validation and publication workflow |
 | `src/tacit/execution/model.ts` | Budgeted model request port, quote validation and knowledge revisions |
 | `src/tacit/execution/runtime.ts` | Scoped Harness conversation bridge through the shared Chat/Responses model port |
+| `src/tacit/execution/public-article.ts` | Credential-free static public article extraction over the pinned transport |
 | `src/tacit/execution/links.ts` | Read-only Feishu API and isolated browser adapters with access and coverage reporting |
 | `src/tacit/execution/page.ts` | Investigation progress, source regions, five outputs, differences and item review UI |
 | `src/tacit/execution/http.ts` | Origin/CSRF-protected investigation actions, status, images and pinned exports |
