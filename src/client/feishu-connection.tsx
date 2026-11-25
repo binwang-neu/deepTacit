@@ -1,0 +1,67 @@
+/** The connection guide keeps the original composer mounted, including every unsent draft. */
+import { useEffect, useRef, useState } from 'react'
+import { Modal } from './controls.tsx'
+import { PanelProvider } from './provider.tsx'
+import { SettingsProvider } from './settings-kit.tsx'
+import { SourceSettings } from './source.tsx'
+import { workspaceTarget } from '../tacit/platform-navigation.ts'
+import type { T } from './text.ts'
+
+export function attachConnectionSource(form: HTMLFormElement, id: string) {
+  if (!/^[a-f0-9]{24}$/.test(id)) return
+  form.querySelector('[data-tacit-feishu-chip]')?.remove()
+  const doc = form.ownerDocument, chip = doc.createElement('div'); chip.className = 'dt-feishu-chip'; chip.dataset.tacitFeishuChip = ''
+  const hidden = doc.createElement('input'); hidden.type = 'hidden'; hidden.name = 'connection'; hidden.value = id
+  const label = doc.createElement('span'); label.textContent = '飞书会话 · 读取可访问的业务历史'
+  const observe = doc.createElement('label'), box = doc.createElement('input'); box.type = 'checkbox'; box.name = 'observe'; box.value = 'true'
+  observe.append(box, '持续接收这个会话的新消息')
+  const remove = doc.createElement('button'); remove.type = 'button'; remove.dataset.tacitFeishuRemove = ''; remove.textContent = '×'; remove.setAttribute('aria-label', '移除此委托的飞书来源')
+  chip.append(hidden, label, observe, remove); form.prepend(chip)
+  form.querySelector<HTMLDetailsElement>('.dt-composer-tools>details')?.removeAttribute('open')
+  form.dispatchEvent(new doc.defaultView!.Event('input', { bubbles: true }))
+}
+
+export function FeishuConnectionDialog({ target, t, onClose, onUse, onBound }: { target: string; t: T; onClose: () => void; onUse: (id: string) => void; onBound?: (caseId: string) => void }) {
+  const frame = useRef<HTMLIFrameElement>(null), last = useRef(target), release = useRef<(() => void) | undefined>(undefined)
+  const [settings, setSettings] = useState(false), [error, setError] = useState(''), [busy, setBusy] = useState('')
+  useEffect(() => () => release.current?.(), [])
+  const loaded = () => {
+    setBusy('')
+    release.current?.(); release.current = undefined
+    const child = frame.current?.contentWindow, doc = frame.current?.contentDocument
+    if (!child || !doc) return
+    try {
+      if (child.location.protocol !== window.location.protocol || child.location.host !== window.location.host || !child.location.pathname.startsWith('/tacit/connections/feishu')) throw new Error('连接页面地址无效')
+      const next = workspaceTarget(child.location.pathname + child.location.search)
+      if (next) last.current = next
+    } catch { setError('连接页面无法打开，请重新进入。'); return }
+    const bound = doc.querySelector<HTMLElement>('[data-tacit-feishu-bound]')?.dataset.tacitFeishuBound
+    if (bound) { onBound?.(bound); return }
+    const clicked = (event: MouseEvent) => {
+      const link = (event.target as Element | null)?.closest('a')
+      if (!link || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+      if (link.hasAttribute('data-tacit-connection-close')) { event.preventDefault(); onClose() }
+      else if (link.hasAttribute('data-tacit-source-settings')) { event.preventDefault(); setSettings(true) }
+      else if (link.hasAttribute('data-tacit-feishu-use')) {
+        const id = link.getAttribute('data-tacit-feishu-use') ?? ''
+        if (/^[a-f0-9]{24}$/.test(id)) { event.preventDefault(); onUse(id) }
+      }
+    }
+    const key = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
+    const submitted = (event: Event) => {
+      const form = event.target as HTMLFormElement
+      if (form.tagName === 'FORM' && form.checkValidity()) setBusy(form.action.endsWith('/application') || form.action.endsWith('/check') ? '正在检查飞书应用身份，请稍候…' : form.action.endsWith('/bind') ? '正在添加来源并读取官方材料，请稍候…' : '正在保存接收设置…')
+    }
+    doc.addEventListener('click', clicked); doc.addEventListener('keydown', key); doc.addEventListener('submit', submitted)
+    release.current = () => { doc.removeEventListener('click', clicked); doc.removeEventListener('keydown', key); doc.removeEventListener('submit', submitted) }
+  }
+  return <PanelProvider t={t}>
+    <style>{`.dt-feishu-modal{width:min(820px,calc(100vw - 40px));max-height:calc(100dvh - 40px);background:#f8faf5;color:#263d31}.dt-feishu-modal .dt-modal-body{padding:0;overflow:auto}.dt-feishu-modal iframe{display:block;border:0;width:100%;height:min(720px,calc(100dvh - 130px));background:#f8faf5}.dt-feishu-busy{margin:0;padding:12px 24px;background:#edf3e8;font-size:13px}.dt-feishu-busy span{display:inline-block;animation:fc-spin 1s linear infinite}@keyframes fc-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.dt-feishu-busy span{animation:none}}.dt-feishu-settings{padding:24px}.dt-feishu-settings>.dt-open{margin-bottom:18px}.dt-feishu-modal .dt-modal-header{background:#f8faf5}.dt-feishu-modal .dt-card{background:#fff;color:#263d31}`}</style>
+    <Modal open title="连接飞书" closeLabel="关闭接入向导" onClose={onClose} className="dt-feishu-modal">
+      {busy && <p className="dt-feishu-busy" role="status"><span aria-hidden="true">◌</span> {busy}</p>}
+      {error && <p role="alert">{error}</p>}
+      {settings ? <div className="dt-feishu-settings"><button type="button" className="dt-open" onClick={() => setSettings(false)}>← 返回接入指引并重新检查</button><SettingsProvider><SourceSettings only="feishu" /></SettingsProvider></div>
+        : <iframe ref={frame} title="飞书接入指引" src={last.current} onLoad={loaded} />}
+    </Modal>
+  </PanelProvider>
+}

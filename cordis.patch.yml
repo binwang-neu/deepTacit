@@ -1,0 +1,53 @@
+# DeepTacit installable plugin bundle. It preserves the host's official brand.
+# The legacy presets restore existing Session headers; they do not load a second plugin.
+- insert:
+    - id: deeptacit
+      name: deeptacit
+    - id: deeptacit-worker-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: deeptacit-worker
+        name: DeepTacit 调查与核验
+        description: 仅供共享执行器创建的业务调查和独立核验 Session 使用。
+        order: 90
+        plugins:
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: llm-retry
+            name: '@deepseek-ai/dsh-llm-retry'
+    - id: deeptacit-router-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: deeptacit-router
+        name: DeepTacit 主 Agent
+        description: 通过 superAgent Engine 接纳、路由和协调业务调查。
+        order: 91
+        plugins:
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: llm-retry
+            name: '@deepseek-ai/dsh-llm-retry'
+    - id: deeptacit-legacy-worker-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: dsh-superagent-worker
+        name: DeepTacit 调查与核验（历史会话兼容）
+        description: 恢复旧版持久化调查会话，不加载旧插件。
+        order: 92
+        plugins:
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: llm-retry
+            name: '@deepseek-ai/dsh-llm-retry'
+    - id: deeptacit-legacy-router-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: dsh-superagent-router
+        name: DeepTacit 主 Agent（历史会话兼容）
+        description: 恢复旧版持久化主会话，不加载旧插件。
+        order: 93
+        plugins:
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: llm-retry
+            name: '@deepseek-ai/dsh-llm-retry'

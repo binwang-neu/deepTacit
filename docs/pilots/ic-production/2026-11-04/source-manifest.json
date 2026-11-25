@@ -1,0 +1,101 @@
+[
+  {
+    "id": "D01",
+    "path": "业务数据/聊天记录/ZKHW-AI应用-管理运营 2026年11月4日-1.docx",
+    "sha256": "c84f2e35fcaf2f566c02464aeed14f0ef0e887d4e566910889bf857090826773",
+    "paragraphs": 121,
+    "characters": 5383,
+    "images": 13,
+    "embedded_files": []
+  },
+  {
+    "id": "D02",
+    "path": "业务数据/聊天记录/ZKHW-AI应用-管理运营 2026年11月4日-2.docx",
+    "sha256": "ed8b865531facb432d4cd61ae03a5ed6ab97f094199ff42e5f9da970d6b9f9ac",
+    "paragraphs": 127,
+    "characters": 4990,
+    "images": 20,
+    "embedded_files": []
+  },
+  {
+    "id": "D03",
+    "path": "业务数据/聊天记录/ZKHW-AI应用-管理运营 2026年11月4日-3.docx",
+    "sha256": "4dc9f1d818262e9ba9afddc79d75105003e2d50220d26b7a1645d2b8a54a65eb",
+    "paragraphs": 107,
+    "characters": 5249,
+    "images": 5,
+    "embedded_files": []
+  },
+  {
+    "id": "D04",
+    "path": "业务数据/聊天记录/ZKHW-AI应用-管理运营 2026年11月4日-4.docx",
+    "sha256": "d96417f298f85811a5a2b9e3d621d71cd5005eeeb46b2ba123453967be3f48d6",
+    "paragraphs": 117,
+    "characters": 5395,
+    "images": 12,
+    "embedded_files": []
+  },
+  {
+    "id": "D05",
+    "path": "业务数据/聊天记录/ZKHW-AI应用-管理运营 2026年11月4日-5.docx",
+    "sha256": "be6435512e43c6c460479595aee1be2161c1961e4f7f7d1b50cb4b45f4c9f2c3",
+    "paragraphs": 123,
+    "characters": 4717,
+    "images": 12,
+    "embedded_files": []
+  },
+  {
+    "id": "D06",
+    "path": "业务数据/聊天记录/ZKHW-AI应用-管理运营 2026年11月4日-6.docx",
+    "sha256": "542e73c0e86b4dba642cd1646246ea1689fa4dcbe99be07b81698fb4cad7d0c6",
+    "paragraphs": 114,
+    "characters": 6126,
+    "images": 11,
+    "embedded_files": []
+  },
+  {
+    "id": "D07",
+    "path": "业务数据/聊天记录/ZKHW-AI应用-管理运营 2026年11月4日-7.docx",
+    "sha256": "b847fd701b6b8674543988427129d1aa65816f0f9ef69bf1329af75ab270c534",
+    "paragraphs": 121,
+    "characters": 7291,
+    "images": 13,
+    "embedded_files": []
+  },
+  {
+    "id": "D08",
+    "path": "业务数据/聊天记录/ZKHW-AI应用-管理运营 2026年11月4日-8.docx",
+    "sha256": "bdd6bc8269fb1bacc7a3905c54f5c6422337ff65ec4e30ff36de0b22482ee940",
+    "paragraphs": 115,
+    "characters": 4299,
+    "images": 12,
+    "embedded_files": []
+  },
+  {
+    "id": "D09",
+    "path": "业务数据/聊天记录/ZKHW-AI应用-管理运营 2026年11月4日-9.docx",
+    "sha256": "3e2071be0f972dc8009ad74c447cc6c483f699aacef7d8b1f055f688e2572db6",
+    "paragraphs": 127,
+    "characters": 4048,
+    "images": 15,
+    "embedded_files": []
+  },
+  {
+    "id": "D10",
+    "path": "业务数据/聊天记录/ZKHW-AI应用-管理运营 2026年11月4日-10.docx",
+    "sha256": "8d03db421fffa72d6e7a7d7c193c52efbb9780b1d112d5e19854602be9b63771",
+    "paragraphs": 117,
+    "characters": 4085,
+    "images": 14,
+    "embedded_files": []
+  },
+  {
+    "id": "D11",
+    "path": "业务数据/聊天记录/ZKHW-AI应用-管理运营 2026年11月4日-11.docx",
+    "sha256": "08c6e9400624c110a2557e0be0d89a9746e7f0746b6f7ae5f59f175750729214",
+    "paragraphs": 6,
+    "characters": 190,
+    "images": 0,
+    "embedded_files": []
+  }
+]

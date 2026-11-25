@@ -1,0 +1,21 @@
+/** Default deployment and machine fixtures for tests. */
+import type { Volatile } from '@deepseek-ai/cordis'
+import type { Deployment, Machine, RepositoryDeployment } from '../../src/deployment.ts'
+
+/** Mutable Volatile reference for simulating live configuration updates. */
+export const reference = <T>(value: T): Volatile<T> & { set(next: T): void } => {
+  let current = value
+  return { get: () => current as never, set: next => { current = next } }
+}
+export const testMachine = (overrides: Partial<Machine> = {}): Machine => ({
+  stateDir: '/tmp/dsh-superagent-test', stateDirSource: 'override',
+  model: { provider: 'deepseek', credentialRef: 'DEEPSEEK_API_KEY', model: 'deepseek-chat', apiBase: 'https://api.deepseek.com', protocol: 'chat', supportsImages: false },
+  access: { principalId: 'local-profile-operator', principalLabel: 'Harness 本地操作员', roles: ['admin'] },
+  promptMaxChars: reference(100000), admissionContextMaxPages: reference(10), admissionContextTimeoutMs: reference(15000), ...overrides,
+})
+export const testDeployment = (overrides: Partial<RepositoryDeployment> = {}): RepositoryDeployment => ({
+  ...testMachine(), repository: 'acme/widgets',
+  github: { cli: '/bin/false', login: 'agent-bot', noreply: '7+agent-bot@users.noreply.github.com' },
+  feishu: { cli: '/bin/false', botId: 'ou_bot', appId: 'cli_bot', brand: 'feishu', name: 'Widgets Bot' },
+  ...overrides,
+})

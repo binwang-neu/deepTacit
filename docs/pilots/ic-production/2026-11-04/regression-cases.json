@@ -1,0 +1,387 @@
+[
+  {
+    "id": "T01",
+    "scenario": "IC生产经生产通知单启动，关联真实需求合同",
+    "expected": "计划收到生产通知单及合同来源，能继续建档/草案；采购接收岗位按本流程契约核对。",
+    "evidence": [
+      "IC-K02",
+      "EXT-01#69",
+      "EXT-01#89"
+    ],
+    "status": "not_run",
+    "actual": null,
+    "required_context": [
+      "project_id",
+      "product_model",
+      "production_batch",
+      "inspection_batch_or_unknown",
+      "stage",
+      "platform_version",
+      "sop_version",
+      "project_created_at"
+    ],
+    "required_proof": "实际输入、节点/人员、前后状态、输出文件和时间；失败也保留，不能用聊天自报替代"
+  },
+  {
+    "id": "T02",
+    "scenario": "IC生产取消前置生产通知单，直接由计划草案启动",
+    "expected": "新IC项目确能创建且进入草案，无缺失前置阻塞；仅按钮出现不通过此用例。",
+    "evidence": [
+      "IC-K02"
+    ],
+    "status": "not_run",
+    "actual": null,
+    "required_context": [
+      "project_id",
+      "product_model",
+      "production_batch",
+      "inspection_batch_or_unknown",
+      "stage",
+      "platform_version",
+      "sop_version",
+      "project_created_at"
+    ],
+    "required_proof": "实际输入、节点/人员、前后状态、输出文件和时间；失败也保留，不能用聊天自报替代"
+  },
+  {
+    "id": "T03",
+    "scenario": "计划创建人正常办理及请假转办",
+    "expected": "配置任务回指创建人；转办给另一计划后正确收到且保留流转记录。",
+    "evidence": [
+      "IC-K02"
+    ],
+    "status": "not_run",
+    "actual": null,
+    "required_context": [
+      "project_id",
+      "product_model",
+      "production_batch",
+      "inspection_batch_or_unknown",
+      "stage",
+      "platform_version",
+      "sop_version",
+      "project_created_at"
+    ],
+    "required_proof": "实际输入、节点/人员、前后状态、输出文件和时间；失败也保留，不能用聊天自报替代"
+  },
+  {
+    "id": "T04",
+    "scenario": "同阶段起草时只选检验员、项目负责人",
+    "expected": "只这两岗位产生验收任务；未选采购/计划/工程师等不派发。实际阶段候选先经Q02核定。",
+    "evidence": [
+      "IC-K05"
+    ],
+    "status": "not_run",
+    "actual": null,
+    "required_context": [
+      "project_id",
+      "product_model",
+      "production_batch",
+      "inspection_batch_or_unknown",
+      "stage",
+      "platform_version",
+      "sop_version",
+      "project_created_at"
+    ],
+    "required_proof": "实际输入、节点/人员、前后状态、输出文件和时间；失败也保留，不能用聊天自报替代"
+  },
+  {
+    "id": "T05",
+    "scenario": "一名参验者未完成与全部完成两种状态",
+    "expected": "未全完成不越过汇合；已选者全完成即可推进，不等未选岗位。后续有无审核按阶段配置。",
+    "evidence": [
+      "IC-K06",
+      "IC-K07"
+    ],
+    "status": "not_run",
+    "actual": null,
+    "required_context": [
+      "project_id",
+      "product_model",
+      "production_batch",
+      "inspection_batch_or_unknown",
+      "stage",
+      "platform_version",
+      "sop_version",
+      "project_created_at"
+    ],
+    "required_proof": "实际输入、节点/人员、前后状态、输出文件和时间；失败也保留，不能用聊天自报替代"
+  },
+  {
+    "id": "T06",
+    "scenario": "验收记录被驳回后修改重提",
+    "expected": "原填信息保留、本轮变更可追溯；重新汇合本批本轮记录，不拿旧审核或其他批记录充数。",
+    "evidence": [
+      "IC-K06",
+      "EXT-01#138"
+    ],
+    "status": "not_run",
+    "actual": null,
+    "required_context": [
+      "project_id",
+      "product_model",
+      "production_batch",
+      "inspection_batch_or_unknown",
+      "stage",
+      "platform_version",
+      "sop_version",
+      "project_created_at"
+    ],
+    "required_proof": "实际输入、节点/人员、前后状态、输出文件和时间；失败也保留，不能用聊天自报替代"
+  },
+  {
+    "id": "T07",
+    "scenario": "同型号分两批或同批分次返回，每次有不同检验资料",
+    "expected": "每次返货/验收有独立标识，报告、任务、数量及来源不串；报告划分依据先经Q03确定。",
+    "evidence": [
+      "IC-K13",
+      "IC-K10"
+    ],
+    "status": "not_run",
+    "actual": null,
+    "required_context": [
+      "project_id",
+      "product_model",
+      "production_batch",
+      "inspection_batch_or_unknown",
+      "stage",
+      "platform_version",
+      "sop_version",
+      "project_created_at"
+    ],
+    "required_proof": "实际输入、节点/人员、前后状态、输出文件和时间；失败也保留，不能用聊天自报替代"
+  },
+  {
+    "id": "T08",
+    "scenario": "起草→发出→接收验收通知单",
+    "expected": "起草接收时间为空；发出/接收时间由相应动作记录；编号不允许以空只读声称完成，按Q05确认的规则检验。",
+    "evidence": [
+      "IC-K08"
+    ],
+    "status": "not_run",
+    "actual": null,
+    "required_context": [
+      "project_id",
+      "product_model",
+      "production_batch",
+      "inspection_batch_or_unknown",
+      "stage",
+      "platform_version",
+      "sop_version",
+      "project_created_at"
+    ],
+    "required_proof": "实际输入、节点/人员、前后状态、输出文件和时间；失败也保留，不能用聊天自报替代"
+  },
+  {
+    "id": "T09",
+    "scenario": "四阶段分别发送验收通知单",
+    "expected": "流片/中测修调/裂片/封装抄送采购专员，保留起草接收抄送；三温不据此自动改。",
+    "evidence": [
+      "IC-K09"
+    ],
+    "status": "not_run",
+    "actual": null,
+    "required_context": [
+      "project_id",
+      "product_model",
+      "production_batch",
+      "inspection_batch_or_unknown",
+      "stage",
+      "platform_version",
+      "sop_version",
+      "project_created_at"
+    ],
+    "required_proof": "实际输入、节点/人员、前后状态、输出文件和时间；失败也保留，不能用聊天自报替代"
+  },
+  {
+    "id": "T10",
+    "scenario": "汇集各岗记录导出正式验收报告",
+    "expected": "有业务确认的字段和版式，含各岗检验项/数量/结论/时间/资料来源；按OA范本核对，过程流水不能冒充报告。",
+    "evidence": [
+      "IC-K10"
+    ],
+    "status": "not_run",
+    "actual": null,
+    "required_context": [
+      "project_id",
+      "product_model",
+      "production_batch",
+      "inspection_batch_or_unknown",
+      "stage",
+      "platform_version",
+      "sop_version",
+      "project_created_at"
+    ],
+    "required_proof": "实际输入、节点/人员、前后状态、输出文件和时间；失败也保留，不能用聊天自报替代"
+  },
+  {
+    "id": "T11",
+    "scenario": "生产各适用节点不合格数分别0和1",
+    "expected": "按Q04确认的范围，0走相应合格路径；1触发不合格处置。不能借电源50%阈值决定IC。",
+    "evidence": [
+      "IC-K12"
+    ],
+    "status": "not_run",
+    "actual": null,
+    "required_context": [
+      "project_id",
+      "product_model",
+      "production_batch",
+      "inspection_batch_or_unknown",
+      "stage",
+      "platform_version",
+      "sop_version",
+      "project_created_at"
+    ],
+    "required_proof": "实际输入、节点/人员、前后状态、输出文件和时间；失败也保留，不能用聊天自报替代"
+  },
+  {
+    "id": "T12",
+    "scenario": "不合格数空值/负值/文字结论与数量冲突",
+    "expected": "记录实际行为；建议要求核实而非默认合格，最终处置经Q04确认。此项是草案验收建议。",
+    "evidence": [
+      "IC-K12"
+    ],
+    "status": "not_run",
+    "actual": null,
+    "required_context": [
+      "project_id",
+      "product_model",
+      "production_batch",
+      "inspection_batch_or_unknown",
+      "stage",
+      "platform_version",
+      "sop_version",
+      "project_created_at"
+    ],
+    "required_proof": "实际输入、节点/人员、前后状态、输出文件和时间；失败也保留，不能用聊天自报替代"
+  },
+  {
+    "id": "T13",
+    "scenario": "开工前不选某适用阶段与执行后才知不适用",
+    "expected": "跳过分支的后继不等待未执行资料；执行中分支按Q06最终方案办理，不静默修改已确认计划。",
+    "evidence": [
+      "IC-K04"
+    ],
+    "status": "not_run",
+    "actual": null,
+    "required_context": [
+      "project_id",
+      "product_model",
+      "production_batch",
+      "inspection_batch_or_unknown",
+      "stage",
+      "platform_version",
+      "sop_version",
+      "project_created_at"
+    ],
+    "required_proof": "实际输入、节点/人员、前后状态、输出文件和时间；失败也保留，不能用聊天自报替代"
+  },
+  {
+    "id": "T14",
+    "scenario": "四条标红跨阶段依赖逐条检查",
+    "expected": "前序输入确来自本项目本阶段正确批次；未取得正确来源定义前保持待确认。",
+    "evidence": [
+      "EXT-02#dependencies"
+    ],
+    "status": "not_run",
+    "actual": null,
+    "required_context": [
+      "project_id",
+      "product_model",
+      "production_batch",
+      "inspection_batch_or_unknown",
+      "stage",
+      "platform_version",
+      "sop_version",
+      "project_created_at"
+    ],
+    "required_proof": "实际输入、节点/人员、前后状态、输出文件和时间；失败也保留，不能用聊天自报替代"
+  },
+  {
+    "id": "T15",
+    "scenario": "线上库管接计划领料/移库资料出库",
+    "expected": "输入可见，库房台账+ERP出库截图可关联，无额外审批；1天计时起点另依平台日历核。",
+    "evidence": [
+      "IC-K03"
+    ],
+    "status": "not_run",
+    "actual": null,
+    "required_context": [
+      "project_id",
+      "product_model",
+      "production_batch",
+      "inspection_batch_or_unknown",
+      "stage",
+      "platform_version",
+      "sop_version",
+      "project_created_at"
+    ],
+    "required_proof": "实际输入、节点/人员、前后状态、输出文件和时间；失败也保留，不能用聊天自报替代"
+  },
+  {
+    "id": "T16",
+    "scenario": "IC封装线下库房不传附件完成、以及另次补传凭据",
+    "expected": "空附件可完成；可选补传后可查看/下载，不强迫新增必填台账表。",
+    "evidence": [
+      "EXT-03#r10",
+      "IC-K11"
+    ],
+    "status": "not_run",
+    "actual": null,
+    "required_context": [
+      "project_id",
+      "product_model",
+      "production_batch",
+      "inspection_batch_or_unknown",
+      "stage",
+      "platform_version",
+      "sop_version",
+      "project_created_at"
+    ],
+    "required_proof": "实际输入、节点/人员、前后状态、输出文件和时间；失败也保留，不能用聊天自报替代"
+  },
+  {
+    "id": "T17",
+    "scenario": "同一修复分别在老项目与新版新项目核查",
+    "expected": "按修改种类解释生效范围；旧SOP快照和既有异常未修不能以新版本通过掩盖。",
+    "evidence": [
+      "IC-K14"
+    ],
+    "status": "not_run",
+    "actual": null,
+    "required_context": [
+      "project_id",
+      "product_model",
+      "production_batch",
+      "inspection_batch_or_unknown",
+      "stage",
+      "platform_version",
+      "sop_version",
+      "project_created_at"
+    ],
+    "required_proof": "实际输入、节点/人员、前后状态、输出文件和时间；失败也保留，不能用聊天自报替代"
+  },
+  {
+    "id": "T18",
+    "scenario": "S-0004/N31驳回后重提及N2字段核对",
+    "expected": "驳回有建议输入并回到正确任务；N2字段删除名单以原图核，不凭回忆删错字段。",
+    "evidence": [
+      "IC-K15",
+      "IC-K16"
+    ],
+    "status": "not_run",
+    "actual": null,
+    "required_context": [
+      "project_id",
+      "product_model",
+      "production_batch",
+      "inspection_batch_or_unknown",
+      "stage",
+      "platform_version",
+      "sop_version",
+      "project_created_at"
+    ],
+    "required_proof": "实际输入、节点/人员、前后状态、输出文件和时间；失败也保留，不能用聊天自报替代"
+  }
+]

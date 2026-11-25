@@ -1,0 +1,81 @@
+{
+  "schema": "deeptacit.case-corpus.v1",
+  "targets": {
+    "realTasks": 12,
+    "frozenScenarios": 48
+  },
+  "cases": [
+    {
+      "id": "ic-acceptance-first",
+      "scenario": "ic_acceptance",
+      "origin": "real_material_task",
+      "task": {
+        "user": "验收前准备人员",
+        "objective": "判断报告身份沿用是否等于本轮记录汇合就绪",
+        "success": "给出可执行的记录核对步骤和最小实例输入",
+        "selectedBy": "engineering_scope"
+      },
+      "caseId": "ic-work-context-pilot-20261111",
+      "requestRevisionId": "rev-da4f6705442d00e3a0dcb2f417b2ceb9c16f846dad53c380b90f4a8c5aab4d18",
+      "materialBoundary": "原聊天及图文上的同输入受限加载复测；compare-readiness已独立核验，准备完成不等于本轮验收通过",
+      "limitations": [
+        "缺少三份正式报告原附件",
+        "未取得真实参验轮次输入"
+      ]
+    },
+    {
+      "id": "ic-implementation-first",
+      "scenario": "ic_implementation",
+      "origin": "real_material_task",
+      "task": {
+        "user": "需求实施复核人员",
+        "objective": "区分需求、实施自报、业务复测并准备核对清单",
+        "success": "输出按项可核读的复核步骤，不把形式反馈当业务验收",
+        "selectedBy": "engineering_scope"
+      },
+      "caseId": "ic-work-context-pilot-20261111",
+      "requestRevisionId": "rev-f0b4b34cdaf800e8fe30de224d591001f649d23b880df3c78b69c68ce9bff0da",
+      "materialBoundary": "复用已有r6技能，独立消费者不获得评测答案",
+      "limitations": [
+        "实际复测原件缺失",
+        "首轮使用结果未人工实测"
+      ]
+    },
+    {
+      "id": "sales-first",
+      "scenario": "sales_backoffice",
+      "origin": "real_material_task",
+      "task": {
+        "user": "销售助理",
+        "objective": "准备下一次询价的判断、等待升级和台账关闭辅助规程",
+        "success": "能明确下一步对象与记录，局部未知不阻断已知步骤",
+        "selectedBy": "engineering_scope"
+      },
+      "caseId": "sales-inquiry-discovery-20261116",
+      "requestRevisionId": "rev-83e054da147e9f9235b4fb589ff1677b7c59c24cd9f90f291f07e24f10dad6b4",
+      "materialBoundary": "两份原件快照；旧人工报告和参考答案不导入",
+      "limitations": [
+        "工作日历与真实业务实例未提供"
+      ]
+    },
+    {
+      "id": "video-skill-first",
+      "scenario": "video_instruction",
+      "origin": "real_material_task",
+      "task": {
+        "user": "视频学习者",
+        "objective": "将已有视频知识编成第11小节变体与左右手说明练习助手",
+        "success": "可装载规程明确实见、推断和建议，缺核心事实不编造",
+        "selectedBy": "engineering_scope"
+      },
+      "caseId": "work-e59d38f88362cd4ce23cd28608a25147583fdb3242bd21b84caa7c38f2bbb553",
+      "requestRevisionId": "rev-70c8f57e12dd1700d8ab9d8b9c4860fedb60c91b20b82f569978e4224310cc35",
+      "materialBoundary": "本视频固定快照及经定向修订和独立核验的确切知识r4；当前Skill候选仍须独立核验和消费试验",
+      "limitations": [
+        "没有人工听验和试弹",
+        "原覆盖缺口及旧失败保留",
+        "未获得整个Skill的独立行为评分和人工批准"
+      ]
+    }
+  ]
+}

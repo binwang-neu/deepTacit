@@ -1,0 +1,420 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { attachSourceReceipts, attachConversationWorkspace, attachDelegationComposer, attachOutputWorkspace, detailTarget } from '../src/client/conversation-workspace.ts'
+import { followWorkbenchTheme } from '../src/client/tacit-theme.ts'
+import { workspaceTarget } from '../src/tacit/platform-navigation.ts'
+import { renderCurrentWorkStatus } from '../src/tacit/workbench-status.ts'
+
+let release = () => {}
+const page = '<div class="dt-workspace"><a data-tacit-drawer="来源" href="/tacit/workbench?case=a&view=materials">来源</a><span data-tacit-logo>DT</span></div><dialog class="dt-drawer"><h2 id="dt-drawer-title"></h2><a data-tacit-drawer-full></a><button data-tacit-drawer-close>关闭</button><p class="dt-drawer-message" hidden></p><div class="dt-drawer-content"></div></dialog>'
+const response = (body = '<form method="post" action="/tacit/delegation/submit"><input type="hidden" name="token" value="fixture-csrf"><input type="hidden" name="expectedRevision" value="7"><textarea name="message"></textarea><button>提交</button></form><a href="/tacit/workbench?case=a&view=results">成果</a>') => new Response('<main data-tacit-detail-view="materials" data-tacit-detail-case="a">' + body + '</main>', { headers: { 'Content-Type': 'text/html' } })
+const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve() }
+beforeEach(() => {
+  window.history.replaceState(null, '', '/tacit/workbench?case=a')
+  window.sessionStorage.clear()
+  document.documentElement.setAttribute('data-tacit-surface', '')
+  document.body.innerHTML = page
+  const dialog = document.querySelector('dialog')!
+  Object.defineProperty(dialog, 'showModal', { value() { this.open = true } })
+  Object.defineProperty(dialog, 'show', { value() { this.open = true } })
+  Object.defineProperty(dialog, 'close', { value() { this.open = false; this.dispatchEvent(new Event('close')) } })
+  vi.stubGlobal('fetch', vi.fn(async () => response()))
+})
+afterEach(() => { release(); release = () => {}; vi.restoreAllMocks(); vi.unstubAllGlobals(); document.documentElement.removeAttribute('data-tacit-surface'); document.documentElement.removeAttribute('data-tacit-embedded'); document.body.innerHTML = '' })
+
+test.each(['https://other.example/tacit/workbench?case=a&view=materials', '/tacit/workbench?case=b&view=materials', '/tacit/api/cases?case=a', '/tacit/workbench?case=a&view=overview', '/tacit/workbench?case=a&view=materials&case=b', '/tacit/workbench?case=a&view=materials&redirect=evil'])('drawer rejects foreign or unrecognized targets: %s', value => {
+  expect(detailTarget(value, window.location)).toBeUndefined()
+})
+
+test('drawer fetch is a single same-case authenticated GET, preserving native write payloads and draft across close', async () => {
+  const workspace = attachConversationWorkspace(document); release = workspace.cleanup
+  document.querySelector<HTMLAnchorElement>('[data-tacit-drawer]')!.click(); await flush()
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(fetch).toHaveBeenCalledWith('http://localhost:3000/tacit/workbench?case=a&view=materials&panel=1', expect.objectContaining({ method: 'GET', credentials: 'same-origin', redirect: 'error' }))
+  expect(document.querySelector('[data-tacit-logo] svg')).not.toBeNull()
+  const form = document.querySelector<HTMLFormElement>('dialog form')!
+  expect(form.getAttribute('action')).toBe('/tacit/delegation/submit')
+  expect(form.querySelector<HTMLInputElement>('[name=token]')!.value).toBe('fixture-csrf')
+  expect(form.querySelector<HTMLInputElement>('[name=expectedRevision]')!.value).toBe('7')
+  const field = form.querySelector('textarea')!; field.value = '未提交的纠正'
+  document.querySelector<HTMLAnchorElement>('dialog .dt-drawer-content a')!.click(); await flush()
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(document.querySelector('.dt-drawer-message')!.textContent).toContain('尚未提交')
+  document.querySelector<HTMLButtonElement>('[data-tacit-drawer-close]')!.click()
+  expect(workspace.isInteracting()).toBe(true)
+  document.querySelector<HTMLAnchorElement>('[data-tacit-drawer]')!.click(); await flush()
+  expect(document.querySelector('dialog textarea')).toBe(field)
+  expect(field.value).toBe('未提交的纠正')
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+test('graph records open exact local evidence in the drawer without fetching or navigating to legacy pages', async () => {
+  document.querySelector('.dt-workspace')!.insertAdjacentHTML('beforeend', '<section data-work-explorer><div data-work-viewport><svg><a class="wg-node event" data-node="event-1" data-tacit-drawer="依据与版本" data-graph-record="event-1" href="/tacit/workbench?case=a&view=work&selected=event-1#work-explorer"><text>事件一</text></a><a class="wg-node" data-node="event-2" data-tacit-drawer="依据与版本" data-graph-record="event-2" href="/tacit/workbench?case=a&view=work&selected=event-2#work-explorer"><text>事件二</text></a></svg></div><aside><section data-work-panel="event-1" hidden><h3>岗位编排与人工门禁</h3><p>第一版原文依据</p><a href="/tacit/api/material?case=a&revision=original-1">固定原件</a></section><section data-work-panel="event-2" hidden><h3>更正事件</h3><p>第二版原文依据</p></section></aside></section>')
+  const originalUrl = window.location.href, viewport = document.querySelector('[data-work-viewport]')!
+  viewport.scrollTop = 240; viewport.scrollLeft = 130
+  release = attachConversationWorkspace(document).cleanup
+  const nodes = document.querySelectorAll<SVGAElement>('[data-graph-record]')
+  // jsdom omits this browser SVG API. Model it explicitly so this test catches
+  // accidental HTMLAnchorElement assumptions in real SVG node navigation.
+  for (const node of nodes) Object.defineProperty(node, 'target', { value: { baseVal: '', animVal: '' } })
+  nodes[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))
+  expect(document.querySelector('dialog')!.open).toBe(true)
+  expect(document.querySelector('dialog')!.classList.contains('dt-graph-drawer')).toBe(true)
+  expect(document.querySelector('[data-work-explorer]')!.contains(document.querySelector('dialog'))).toBe(true)
+  expect(document.querySelector('#dt-drawer-title')!.textContent).toBe('依据与版本')
+  expect(document.querySelector('.dt-drawer-content')!.textContent).toContain('第一版原文依据')
+  expect(document.querySelector('.dt-drawer-content [data-work-explorer]')).toBeNull()
+  expect(document.querySelector('[data-tacit-drawer-full]')).toBeNull()
+  expect(document.querySelector('.dt-drawer-content a')!.getAttribute('href')).toContain('revision=original-1')
+  nodes[1]!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))
+  expect(document.querySelector('.dt-drawer-content')!.textContent).toContain('第二版原文依据')
+  expect(document.querySelector('.dt-drawer-content')!.textContent).not.toContain('第一版原文依据')
+  expect(nodes[1]!.classList.contains('is-selected')).toBe(true)
+  expect(nodes[0]!.classList.contains('is-selected')).toBe(false)
+  expect(fetch).not.toHaveBeenCalled()
+  expect(window.location.href).toBe(originalUrl)
+  expect([viewport.scrollTop, viewport.scrollLeft]).toEqual([240, 130])
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  expect(document.querySelector('dialog')!.open).toBe(false)
+  nodes[1]!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))
+  expect(document.querySelector('dialog')!.open).toBe(true)
+  document.querySelector<HTMLButtonElement>('[data-tacit-drawer-close]')!.click()
+  document.querySelector<HTMLAnchorElement>('[data-tacit-drawer]')!.click(); await flush()
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(document.querySelector('[data-tacit-drawer-full]')).toBeNull()
+  expect(document.querySelector('dialog')!.classList.contains('dt-graph-drawer')).toBe(false)
+  expect(document.querySelector('[data-work-explorer]')!.contains(document.querySelector('dialog'))).toBe(false)
+})
+
+test('trace drawer surfaces cited context and exact related records without filling unknown identities or unrelated projects', () => {
+  document.querySelector('.dt-workspace')!.insertAdjacentHTML('beforeend', `<section data-work-explorer>
+    <svg><a class="wg-node trace" data-node="t" data-tacit-drawer="依据与版本" data-graph-record="t" href="/tacit/workbench?case=a&view=work&selected=t"><text>同源需求</text></a>
+    <a class="wg-node event" data-node="e"></a><a class="wg-node knowledge" data-node="k"></a><a class="wg-node event" data-node="unrelated"></a>
+    <a data-from="t" data-to="e"></a><a data-from="k" data-to="t"></a><a data-from="t" data-to="e"></a></svg>
+    <section data-work-panel="t"><h3>同源需求</h3><p class="wg-freshness">待复核</p><h4>限制与未知</h4><p>不能与其他项目自动合并</p><dl><dt>项目</dt><dd>未知</dd></dl>
+    <blockquote><p class="meta">支持材料</p><p>同一份网表</p><p class="meta">P0250 · source</p><a href="/tacit/api/material?case=a&revision=original-r1">固定原件</a><details><summary>附近原文</summary><p>设计和仿真两条线共用同一份网表、焊盘与叠层。</p></details></blockquote></section>
+    <section data-work-panel="e"><h3>提出同源校验要求</h3><h4>内容</h4><p>以数据比对验收，不以渲染代替。</p><h4>限制</h4><p>真实工程未复测</p></section>
+    <section data-work-panel="k"><h3>同源规则</h3><h4>内容</h4><p>最终全物理验证保留。</p></section>
+    <section data-work-panel="unrelated"><h3>不相关项目</h3><h4>内容</h4><p>不得混入该轨迹</p></section></section>`)
+  release = attachConversationWorkspace(document).cleanup
+  document.querySelector('[data-graph-record="t"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+  const content = document.querySelector('.dt-drawer-content')!, top = content.querySelector('[data-graph-trace-content]')!
+  expect(top.textContent).toContain('设计和仿真两条线共用同一份网表、焊盘与叠层。')
+  expect(top.textContent).toContain('以数据比对验收，不以渲染代替。')
+  expect(top.textContent).toContain('最终全物理验证保留。')
+  expect(top.textContent).not.toContain('不得混入该轨迹')
+  expect(top.querySelectorAll('article')).toHaveLength(2)
+  expect(top.querySelector('a')!.getAttribute('href')).toContain('revision=original-r1')
+  expect(content.querySelector('dd')!.textContent).toBe('未知')
+  expect(content.textContent).toContain('不能与其他项目自动合并')
+  expect(fetch).not.toHaveBeenCalled()
+  expect(document.querySelector('[data-work-panel="t"] [data-graph-trace-content]')).toBeNull()
+  document.querySelector('[data-node="e"]')!.setAttribute('data-tacit-drawer', '依据与版本')
+  document.querySelector('[data-node="e"]')!.setAttribute('data-graph-record', 'e')
+  document.querySelector('[data-node="e"]')!.setAttribute('href', '/tacit/workbench?case=a&view=work&selected=e')
+  document.querySelector('[data-node="e"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+  expect(content.textContent).toContain('真实工程未复测')
+  expect(content.textContent).toContain('关联业务轨迹')
+  expect(content.textContent).toContain('同源需求')
+  expect(content.textContent).toContain('P0250 · source')
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+test.each([true, false])('older progress panels load validated live status without losing their saved records (same case: %s)', async sameCase => {
+  const link = document.querySelector<HTMLAnchorElement>('[data-tacit-drawer]')!
+  link.href = '/tacit/workbench?case=a&view=progress'; link.dataset.tacitDrawer = '当前工作'
+  vi.mocked(fetch).mockImplementation(async url => String(url).includes('/status?')
+    ? Response.json({ revision: 'new', status: { caseId: sameCase ? 'a' : 'foreign', title: '独立核验', description: '正在核对', tone: 'running',
+      configured: true, needsRevalidation: false, revalidationCount: 0, activities: [] } })
+    : new Response('<main data-tacit-detail-view="progress" data-tacit-detail-case="a"><p>已保存的工作记录</p></main>', { headers: { 'Content-Type': 'text/html' } }))
+  release = attachConversationWorkspace(document).cleanup
+  link.click(); await flush(); await flush()
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(vi.mocked(fetch).mock.calls.every(([, options]) => options?.method === 'GET' && options.credentials === 'same-origin' && options.redirect === 'error')).toBe(true)
+  expect(document.querySelector('.dt-drawer-content')!.textContent).toContain('已保存的工作记录')
+  expect(!!document.querySelector('dialog [data-tacit-live-status]')).toBe(sameCase)
+  if (!sameCase) expect(document.querySelector('.dt-drawer-message')!.textContent).toContain('实时状态暂时无法读取')
+})
+
+test.each(['<main data-tacit-detail-view="materials" data-tacit-detail-case="b">foreign</main>', '<main data-tacit-detail-view="materials" data-tacit-detail-case="a"><img onerror="bad()"></main>'])('rejects incorrect case and executable detail response', async html => {
+  vi.mocked(fetch).mockResolvedValue(new Response(html, { headers: { 'Content-Type': 'text/html' } }))
+  release = attachConversationWorkspace(document).cleanup
+  document.querySelector<HTMLAnchorElement>('[data-tacit-drawer]')!.click(); await flush()
+  expect(document.querySelector('dialog [role=alert]')!.textContent).toContain('暂时无法读取')
+  expect(document.querySelector('dialog img')).toBeNull()
+})
+
+test('approved surface remains light even when host is dark; compact status keeps actual unknown-call warning', () => {
+  document.body.setAttribute('data-ds-dark-theme', '')
+  const cleanup = followWorkbenchTheme(document)
+  expect(document.documentElement.hasAttribute('data-ds-dark-theme')).toBe(false); cleanup()
+  const html = renderCurrentWorkStatus({ caseId: 'a', title: '模型连接中断，结果待核对', description: '保留未知费用记录，不重复提交。', tone: 'warning', configured: true, revalidationCount: 0, needsRevalidation: false, activities: [], callHistory: { unknownCount: 1, authorizedUnknownCount: 0, terminalCount: 0 } })
+  expect(html).toContain('模型连接中断'); expect(html).toContain('未知费用'); expect(html).toContain('恢复任务')
+  expect(html).not.toContain('dt-work-card running')
+  expect(html).toContain('dt-work-strip')
+  expect(html).not.toContain('wb-call-history')
+  expect(html).toContain('data-tacit-drawer="当前工作"')
+  document.body.removeAttribute('data-ds-dark-theme')
+})
+
+test('panel query is constrained to explicit detail views and current case', () => {
+  expect(workspaceTarget('/tacit/workbench?case=a&view=materials&panel=1')).toBeDefined()
+  for (const target of ['/tacit/history?case=a&view=materials&panel=1', '/tacit/workbench?view=materials&panel=1', '/tacit/workbench?case=a&panel=1', '/tacit/workbench?case=a&view=materials&panel=2']) expect(workspaceTarget(target)).toBeUndefined()
+})
+
+test('output tabs, search, responsive conversation and knowledge reuse preserve drafts without submitting', async () => {
+  const { attachOutputWorkspace } = await import('../src/client/conversation-workspace.ts')
+  document.body.innerHTML = '<button data-tacit-chat-toggle></button><div class="dt-workspace"><section class="dt-results"><div role="tablist"><button data-tacit-output-tab="knowledge">知识</button><button data-tacit-output-tab="skills">技能</button></div><div class="dt-output-tools"><button data-knowledge-filter="all"></button><button data-knowledge-filter="verified"></button><input data-tacit-knowledge-search></div><div data-tacit-output-panel="knowledge"><article data-knowledge-state="verified" data-knowledge-search="版本核对"><button data-tacit-use-knowledge="引用知识 r2"></button></article><article data-knowledge-state="pending" data-knowledge-search="字段未知"></article><p data-tacit-no-matches hidden></p></div><div data-tacit-output-panel="skills">没有技能</div></section><section id="dt-conversation-panel"><button data-tacit-chat-close></button><form><textarea name="message">未发送目标</textarea></form></section></div>'
+  const submitted = vi.fn(); document.addEventListener('submit', submitted)
+  const cleanup = attachOutputWorkspace(document)
+  try {
+    document.querySelector<HTMLButtonElement>('[data-tacit-output-tab="skills"]')!.click()
+    expect(document.querySelector<HTMLElement>('[data-tacit-output-panel="knowledge"]')!.hidden).toBe(true)
+    const skills = document.querySelector<HTMLButtonElement>('[data-tacit-output-tab="skills"]')!
+    skills.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+    expect(document.querySelector('[data-tacit-output-tab="knowledge"]')!.getAttribute('aria-selected')).toBe('true')
+    document.querySelector<HTMLButtonElement>('[data-knowledge-filter="verified"]')!.click()
+    expect(document.querySelector<HTMLElement>('[data-knowledge-state="pending"]')!.hidden).toBe(true)
+    const input = document.querySelector<HTMLInputElement>('[data-tacit-knowledge-search]')!
+    input.value = '不存在'; input.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(document.querySelector<HTMLElement>('[data-tacit-no-matches]')!.hidden).toBe(false)
+    document.querySelector<HTMLButtonElement>('[data-tacit-use-knowledge]')!.click()
+    expect(document.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('未发送目标\n\n引用知识 r2')
+    expect(document.querySelector('.dt-workspace')!.classList.contains('dt-chat-open')).toBe(true)
+    document.querySelector<HTMLButtonElement>('[data-tacit-chat-close]')!.click()
+    expect(document.querySelector('.dt-workspace')!.classList.contains('dt-chat-collapsed')).toBe(true)
+    expect(submitted).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled()
+    document.querySelector('[data-tacit-output-panel="knowledge"]')!.insertAdjacentHTML('beforeend', '<article data-knowledge-state="verified" data-knowledge-search="不存在"></article>')
+    await flush()
+    expect(input.value).toBe('不存在')
+    expect(document.querySelector<HTMLElement>('[data-tacit-no-matches]')!.hidden).toBe(true)
+    expect(document.querySelector('[data-tacit-output-tab="knowledge"]')!.getAttribute('aria-selected')).toBe('true')
+  } finally { cleanup(); document.removeEventListener('submit', submitted) }
+})
+
+
+test('reference search toggle and inline graph preserve the two-tab layout and never run a task', async () => {
+  const { attachOutputWorkspace } = await import('../src/client/conversation-workspace.ts')
+  document.body.innerHTML = '<div class="dt-workspace"><section class="dt-results"><button data-tacit-output-tab="knowledge"></button><button data-tacit-output-tab="skills"></button><div data-tacit-output-panel="knowledge"><button data-output-view="knowledge:list"></button><button data-output-view="knowledge:graph"></button><div class="dt-output-tools"><button data-tacit-search-toggle aria-expanded="false"></button><input data-tacit-knowledge-search hidden></div><div data-output-list="knowledge">真实知识</div><div data-output-graph="knowledge" hidden>真实图谱</div></div><div data-tacit-output-panel="skills" hidden></div></section><section id="dt-conversation-panel"><textarea name="message">已有草稿</textarea></section></div>'
+  const cleanup = attachOutputWorkspace(document)
+  try {
+    const field = document.querySelector<HTMLInputElement>('[data-tacit-knowledge-search]')!
+    expect(field.hidden).toBe(true)
+    document.querySelector<HTMLButtonElement>('[data-tacit-search-toggle]')!.click()
+    expect(field.hidden).toBe(false); expect(document.activeElement).toBe(field)
+    field.value = '规则'; field.dispatchEvent(new Event('input', { bubbles: true }))
+    document.querySelector<HTMLButtonElement>('[data-output-view="knowledge:graph"]')!.click()
+    expect(document.querySelector<HTMLElement>('[data-output-list]')!.hidden).toBe(true)
+    expect(document.querySelector<HTMLElement>('[data-output-graph]')!.hidden).toBe(false)
+    document.querySelector<HTMLButtonElement>('[data-output-view="knowledge:list"]')!.click()
+    expect(field.value).toBe('规则'); expect(field.hidden).toBe(false)
+    expect(document.querySelector('textarea')!.value).toBe('已有草稿')
+    expect(fetch).not.toHaveBeenCalled()
+  } finally { cleanup() }
+})
+
+
+const composer = '<form class="wb-delegation-form" method="post" action="/tacit/delegation/submit"><input name="token" type="hidden" value="unchanged-csrf"><input name="key" type="hidden" value="same-key"><textarea name="message" required></textarea><textarea name="source"></textarea><button type="submit">发送并继续</button></form>'
+test('Enter submits the existing message form once with native validation and its exact source/CSRF payload', () => {
+  document.body.innerHTML = composer
+  const form = document.querySelector('form')!, field = form.querySelector<HTMLTextAreaElement>('[name=message]')!
+  const submitted = vi.fn((event: Event) => event.preventDefault()); form.addEventListener('submit', submitted)
+  release = attachDelegationComposer(document)
+  field.value = '业务补充'; form.querySelector<HTMLTextAreaElement>('[name=source]')!.value = '授权目录'
+  const key = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+  field.dispatchEvent(key)
+  expect(key.defaultPrevented).toBe(true); expect(submitted).toHaveBeenCalledTimes(1)
+  expect(new FormData(form).get('message')).toBe('业务补充'); expect(new FormData(form).get('source')).toBe('授权目录')
+  expect(new FormData(form).get('token')).toBe('unchanged-csrf'); expect(new FormData(form).get('key')).toBe('same-key')
+  field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true }))
+  expect(submitted).toHaveBeenCalledTimes(1)
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+test('Shift+Enter, input-method confirmation, source fields, blanks and disabled controls do not send', () => {
+  document.body.innerHTML = composer
+  const form = document.querySelector('form')!, field = form.querySelector<HTMLTextAreaElement>('[name=message]')!
+  const submit = vi.spyOn(form, 'requestSubmit'); release = attachDelegationComposer(document); field.value = '还在选字'
+  for (const options of [{ shiftKey: true }, { isComposing: true }, { keyCode: 229 }, { ctrlKey: true }, { metaKey: true }]) {
+    const key = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...options }); field.dispatchEvent(key)
+    expect(key.defaultPrevented).toBe(false)
+  }
+  field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+  field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+  form.querySelector('[name=source]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  field.value = '   '; field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  field.value = '有效补充'; form.querySelector('button')!.disabled = true
+  field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  expect(submit).not.toHaveBeenCalled()
+  release(); form.querySelector('button')!.disabled = false
+  field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  expect(submit).not.toHaveBeenCalled()
+})
+
+const outputChat = '<button data-tacit-chat-toggle>对话</button><div class="dt-workspace"><section class="dt-results"><button data-tacit-output-tab="knowledge">知识</button><div data-tacit-output-panel="knowledge"></div></section><section id="dt-conversation-panel"><button data-tacit-chat-close>关闭对话</button>' + composer + '</section></div>'
+test('narrow-screen conversation stays open after native message navigation and remains scoped to the same case', () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }))
+  document.body.innerHTML = outputChat; let dispose = attachOutputWorkspace(document)
+  expect(document.querySelector('.dt-workspace')!.classList.contains('dt-chat-open')).toBe(false)
+  document.querySelector<HTMLButtonElement>('[data-tacit-chat-toggle]')!.click()
+  expect(document.querySelector('.dt-workspace')!.classList.contains('dt-chat-open')).toBe(true)
+  dispose()
+  window.history.replaceState(null, '', '/tacit/workbench?case=a#delegation-conversation')
+  document.body.innerHTML = outputChat; dispose = attachOutputWorkspace(document)
+  expect(document.querySelector('.dt-workspace')!.classList.contains('dt-chat-open')).toBe(true)
+  document.querySelector<HTMLButtonElement>('[data-tacit-chat-close]')!.click(); dispose()
+  document.body.innerHTML = outputChat; dispose = attachOutputWorkspace(document)
+  expect(document.querySelector('.dt-workspace')!.classList.contains('dt-chat-open')).toBe(false); dispose()
+  window.history.replaceState(null, '', '/tacit/workbench?case=b'); document.body.innerHTML = outputChat
+  release = attachOutputWorkspace(document)
+  expect(document.querySelector('.dt-workspace')!.classList.contains('dt-chat-open')).toBe(false)
+})
+
+test('direct message redirect opens conversation even when presentation storage is unavailable', () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }))
+  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('storage unavailable') })
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('storage unavailable') })
+  window.history.replaceState(null, '', '/tacit/workbench?case=a#delegation-conversation')
+  document.body.innerHTML = outputChat; release = attachOutputWorkspace(document)
+  expect(document.querySelector('.dt-workspace')!.classList.contains('dt-chat-open')).toBe(true)
+  document.querySelector<HTMLButtonElement>('[data-tacit-chat-close]')!.click()
+  expect(document.querySelector('.dt-workspace')!.classList.contains('dt-chat-open')).toBe(false)
+})
+
+function inlinePage() {
+  document.body.innerHTML = '<main data-tacit-poll-url="/tacit/workbench/status?case=a" data-tacit-revision="old"><div class="wb-conversation"></div><div class="dt-results"><p>已有成果</p></div>'
+    + composer.replace('<input name="token"', '<input name="caseId" type="hidden" value="a"><input name="expectedRevision" type="hidden" value="2"><input name="token"') + '</main>'
+  return document.querySelector('form')!
+}
+const messageReceipt = () => Response.json({ caseId: 'a', caseRevision: 3, messageRevisionId: 'message-revision', target: '/tacit/workbench?case=a&view=overview#delegation-conversation' })
+const liveMessage = () => new Response('<main data-tacit-poll-url="/tacit/workbench/status?case=a" data-tacit-revision="new"><div class="wb-conversation"><article class="wb-message user">已保存的消息</article></div><div class="dt-results"><p>已有成果</p></div></main>', { headers: { 'content-type': 'text/html' } })
+test('existing-case send uses an idempotent asynchronous POST and merges messages without navigation, focus loss or clearing new typing', async () => {
+  const form = inlinePage(), field = form.querySelector<HTMLTextAreaElement>('[name=message]')!, notice = vi.fn(), onSent = vi.fn()
+  const deferred = Promise.withResolvers<Response>()
+  vi.mocked(fetch).mockImplementationOnce(() => deferred.promise).mockImplementationOnce(async () => liveMessage())
+  release = attachDelegationComposer(document, { notice, onSent }); field.value = '已发送的消息'; field.focus()
+  const here = location.href
+  form.requestSubmit(form.querySelector('button')!); form.requestSubmit(form.querySelector('button')!)
+  expect(fetch).toHaveBeenCalledTimes(1); expect(fetch).toHaveBeenCalledWith(expect.any(URL), expect.objectContaining({ method: 'POST', credentials: 'same-origin', redirect: 'error', headers: expect.objectContaining({ 'x-tacit-request': '1', Accept: 'application/json' }) }))
+  const payload = new URLSearchParams(vi.mocked(fetch).mock.calls[0]![1]!.body as string)
+  expect(payload.get('token')).toBe('unchanged-csrf'); expect(payload.get('key')).toBe('same-key')
+  field.value = '发送期间新输入的内容'; deferred.resolve(messageReceipt()); await flush(); await flush()
+  expect(onSent).toHaveBeenCalledTimes(1); expect(document.querySelector('.wb-message')?.textContent).toBe('已保存的消息')
+  expect(location.href).toBe(here); expect(document.querySelector('form')).toBe(form); expect(document.activeElement).toBe(field)
+  expect(field.value).toBe('发送期间新输入的内容'); expect(form.querySelector<HTMLInputElement>('[name=expectedRevision]')!.value).toBe('3')
+  expect(form.querySelector<HTMLInputElement>('[name=key]')!.value).not.toBe('same-key'); expect(form.querySelector('button')!.disabled).toBe(false)
+})
+
+test('lost send response retains the exact request for explicit reconciliation and never silently resends new input', async () => {
+  const form = inlinePage(), field = form.querySelector<HTMLTextAreaElement>('[name=message]')!, notice = vi.fn()
+  vi.mocked(fetch).mockRejectedValueOnce(new Error('connection lost')).mockResolvedValueOnce(messageReceipt()).mockResolvedValueOnce(liveMessage())
+  release = attachDelegationComposer(document, { notice }); field.value = '原消息'; form.requestSubmit(form.querySelector('button')!); await flush()
+  expect(field.value).toBe('原消息'); expect(form.querySelector('button')!.disabled).toBe(false)
+  const first = vi.mocked(fetch).mock.calls[0]![1]!.body
+  field.value = '后续草稿'; form.requestSubmit(form.querySelector('button')!); await flush(); await flush()
+  expect(vi.mocked(fetch).mock.calls[1]![1]!.body).toBe(first); expect(field.value).toBe('后续草稿')
+  expect(notice).toHaveBeenCalledWith(expect.stringContaining('先核对上一条消息'))
+})
+
+test('rejected inline message keeps the draft and reports error in place', async () => {
+  const form = inlinePage(), field = form.querySelector<HTMLTextAreaElement>('[name=message]')!, notice = vi.fn()
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error: '来源需要修正' }, { status: 400 }))
+  release = attachDelegationComposer(document, { notice }); field.value = '保留的消息'; form.requestSubmit(form.querySelector('button')!); await flush()
+  expect(field.value).toBe('保留的消息'); expect(notice).toHaveBeenCalledWith(expect.stringContaining('来源需要修正'))
+  expect(form.querySelector('button')!.disabled).toBe(false); expect(document.querySelector('form')).toBe(form)
+})
+
+
+test('source receipts refresh without replacing authorization forms or conversation drafts', async () => {
+  document.body.innerHTML += '<article data-source-receipt data-source-observation="watch"><p data-source-connection></p><p data-source-processing></p><p data-source-times></p><p data-source-reason></p><form><textarea>未提交</textarea></form></article>'
+  const field = document.querySelector('textarea')!
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({caseId:'a',sources:[{objectId:'watch',connection:'在线收件',processing:'事项已停止 · 仅保存消息，不执行任务',reason:'只保存',lastReceivedAt:'2026-11-25T03:00:00Z',lastClassifiedAt:null,pendingCount:2}]}),{headers:{'Content-Type':'application/json'}})))
+  release = attachSourceReceipts(document,'a'); await flush()
+  expect(document.querySelector('[data-source-connection]')!.textContent).toBe('在线收件')
+  expect(document.querySelector('[data-source-processing]')!.textContent).toContain('已停止')
+  expect(document.querySelector('[data-source-times]')!.textContent).toContain('2 条待分析')
+  expect(document.querySelector('textarea')).toBe(field)
+  expect(field.value).toBe('未提交')
+  expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/tacit/observation/status?case=a'),expect.objectContaining({credentials:'same-origin',redirect:'error'}))
+})
+
+test('matter keyboard ordering persists across page reattachment without changing links or triggering work', async () => {
+  const { attachMatterOrder } = await import('../src/client/conversation-workspace.ts')
+  localStorage.clear()
+  const markup='<nav class="dt-matters"><a href="?case=a" data-matter-id="a">A</a><a href="?case=b" data-matter-id="b">B</a><a href="?case=c" data-matter-id="c">C</a></nav>'
+  document.body.innerHTML=markup
+  let dispose=attachMatterOrder(document)
+  const b=document.querySelector<HTMLAnchorElement>('[data-matter-id=b]')!;b.focus();b.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',altKey:true,bubbles:true,cancelable:true}))
+  expect(Array.from(document.querySelectorAll('[data-matter-id]')).map(e=>e.getAttribute('data-matter-id'))).toEqual(['b','a','c'])
+  expect(b.getAttribute('href')).toBe('?case=b')
+  expect(document.activeElement).toBe(b)
+  dispose();document.body.innerHTML=markup;dispose=attachMatterOrder(document)
+  expect(Array.from(document.querySelectorAll('[data-matter-id]')).map(e=>e.getAttribute('data-matter-id'))).toEqual(['b','a','c'])
+  dispose();localStorage.clear()
+})
+
+test('matter drag drop persists, cancellation restores order and dropping does not navigate', async () => {
+  const { attachMatterOrder } = await import('../src/client/conversation-workspace.ts')
+  localStorage.clear()
+  document.body.innerHTML='<nav class="dt-matters"><a href="?case=a" data-matter-id="a">A</a><a href="?case=b" data-matter-id="b">B</a><a href="?case=c" data-matter-id="c">C</a></nav>'
+  release=attachMatterOrder(document)
+  const [a,b,c]=Array.from(document.querySelectorAll<HTMLAnchorElement>('[data-matter-id]'))
+  const ids=()=>Array.from(document.querySelectorAll('[data-matter-id]')).map(e=>e.getAttribute('data-matter-id'))
+  a!.dispatchEvent(new Event('dragstart',{bubbles:true}))
+  c!.dispatchEvent(new MouseEvent('dragover',{bubbles:true,cancelable:true,clientY:1}))
+  expect(ids()).toEqual(['b','c','a'])
+  a!.dispatchEvent(new Event('dragend',{bubbles:true}))
+  expect(ids()).toEqual(['a','b','c'])
+  expect(localStorage.getItem('deeptacit.matter-order.v1')).toBeNull()
+  c!.dispatchEvent(new Event('dragstart',{bubbles:true}))
+  a!.dispatchEvent(new MouseEvent('dragover',{bubbles:true,cancelable:true,clientY:0}))
+  a!.dispatchEvent(new Event('drop',{bubbles:true,cancelable:true}))
+  c!.dispatchEvent(new Event('dragend',{bubbles:true}))
+  expect(ids()).toEqual(['c','a','b'])
+  expect(JSON.parse(localStorage.getItem('deeptacit.matter-order.v1')!)).toEqual(['c','a','b'])
+  expect(c!.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}))).toBe(false)
+  release();release=()=>{};localStorage.clear()
+})
+
+test('receipt refresh rejects foreign case data and stops polling when disposed', async () => {
+  document.body.innerHTML='<article data-source-receipt data-source-observation="watch"><p data-source-connection>原状态</p></article>'
+  const fetcher=vi.fn(async(_url: unknown,_options?: RequestInit)=>Response.json({caseId:'other',sources:[{objectId:'watch',connection:'错误状态',processing:'active',reason:'x',pendingCount:0}]}))
+  vi.stubGlobal('fetch',fetcher)
+  const clear=vi.spyOn(window,'clearInterval')
+  release=attachSourceReceipts(document,'a');await flush()
+  expect(document.querySelector('[data-source-connection]')!.textContent).toBe('原状态')
+  const signal=fetcher.mock.calls[0]![1]!.signal as AbortSignal
+  release();release=()=>{}
+  expect(signal.aborted).toBe(true);expect(clear).toHaveBeenCalledTimes(1)
+})
+
+test('embedded pointer grip drag saves order without native link navigation', async () => {
+  const { attachMatterOrder } = await import('../src/client/conversation-workspace.ts')
+  localStorage.clear()
+  document.body.innerHTML='<nav class="dt-matters"><a href="?case=a" data-matter-id="a">A<span class="dt-matter-grip">⠿</span></a><a href="?case=b" data-matter-id="b">B<span class="dt-matter-grip">⠿</span></a></nav>'
+  const a=document.querySelector<HTMLAnchorElement>('[data-matter-id=a]')!,b=document.querySelector<HTMLAnchorElement>('[data-matter-id=b]')!
+  Object.defineProperty(document,'elementFromPoint',{configurable:true,value:()=>b})
+  release=attachMatterOrder(document)
+  const pointer=(type:string,y:number)=>new PointerEvent(type,{bubbles:true,cancelable:true,pointerId:1,button:0,clientX:10,clientY:y})
+  a.querySelector('span')!.dispatchEvent(pointer('pointerdown',0))
+  document.dispatchEvent(pointer('pointermove',20));document.dispatchEvent(pointer('pointerup',20))
+  expect(JSON.parse(localStorage.getItem('deeptacit.matter-order.v1')!)).toEqual(['b','a'])
+  expect(a.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}))).toBe(false)
+  release();release=()=>{};localStorage.clear();delete (document as any).elementFromPoint
+})
+
+test('header display controls follow the selected outcome tab and retain each view mode', () => {
+  document.body.innerHTML='<div class="dt-workspace"><section class="dt-results"><header><button data-tacit-output-tab="knowledge">知识</button><button data-tacit-output-tab="skills">Skill</button><div data-output-view-controls="knowledge"><button data-output-view="knowledge:list">列表</button><button data-output-view="knowledge:graph">图谱</button></div><div data-output-view-controls="skills"><button data-output-view="skills:list">列表</button><button data-output-view="skills:graph">图谱</button></div></header><section data-tacit-output-panel="knowledge"><div data-output-list="knowledge"></div><div data-output-graph="knowledge"></div></section><section data-tacit-output-panel="skills"><div data-output-list="skills"></div><div data-output-graph="skills"></div></section></section></div>'
+  release=attachOutputWorkspace(document)
+  const click=(selector:string)=>document.querySelector<HTMLButtonElement>(selector)!.click()
+  const controls=(kind:string)=>document.querySelector<HTMLElement>('[data-output-view-controls="'+kind+'"]')!
+  expect(controls('knowledge').hidden).toBe(false);expect(controls('skills').hidden).toBe(true)
+  click('[data-output-view="knowledge:graph"]');click('[data-tacit-output-tab="skills"]')
+  expect(controls('knowledge').hidden).toBe(true);expect(controls('skills').hidden).toBe(false)
+  expect(document.querySelector('[data-output-view="skills:list"]')!.getAttribute('aria-pressed')).toBe('true')
+  click('[data-tacit-output-tab="knowledge"]')
+  expect(controls('knowledge').hidden).toBe(false)
+  expect(document.querySelector('[data-output-view="knowledge:graph"]')!.getAttribute('aria-pressed')).toBe('true')
+  expect(document.querySelector<HTMLElement>('[data-output-graph="knowledge"]')!.hidden).toBe(false)
+})

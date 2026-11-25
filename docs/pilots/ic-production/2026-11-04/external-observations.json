@@ -1,0 +1,170 @@
+[
+  {
+    "id": "EXT-01#16",
+    "external_id": "EXT-01",
+    "locator": "问题16",
+    "note": "项目执行中分批返回产品、多个产品多次验收入库，需要分线任务。",
+    "kind": "assistant_observation_paraphrase",
+    "observed_at": "2026-11-04T12:05:52+08:00"
+  },
+  {
+    "id": "EXT-01#69",
+    "external_id": "EXT-01",
+    "locator": "问题69",
+    "note": "集成电路生产接收生产通知单应为采购专员。生产通知单与验收通知单是不同对象。",
+    "kind": "assistant_observation_paraphrase",
+    "observed_at": "2026-11-04T12:05:52+08:00"
+  },
+  {
+    "id": "EXT-01#89",
+    "external_id": "EXT-01",
+    "locator": "问题89及10月28日评论",
+    "note": "销售填写生产通知单后，计划建档看不到关联合同信息；评论称已优化，未提供本轮实测。",
+    "kind": "assistant_observation_paraphrase",
+    "observed_at": "2026-11-04T12:05:52+08:00"
+  },
+  {
+    "id": "EXT-01#109",
+    "external_id": "EXT-01",
+    "locator": "问题109及10月28—29日评论",
+    "note": "线上库房需要库房台账截图和ERP截图，不需另填库房台账控件；曾称已调整，10月29日仍反馈有节点未同步。",
+    "kind": "assistant_observation_paraphrase",
+    "observed_at": "2026-11-04T12:05:52+08:00"
+  },
+  {
+    "id": "EXT-01#124",
+    "external_id": "EXT-01",
+    "locator": "问题124及10月29日评论",
+    "note": "前序已上传检验报告和数据，检验工程师审核填意见，不再重复上传；评论称10月28日已调整。",
+    "kind": "assistant_observation_paraphrase",
+    "observed_at": "2026-11-04T12:05:52+08:00"
+  },
+  {
+    "id": "EXT-01#125",
+    "external_id": "EXT-01",
+    "locator": "问题125—126",
+    "note": "库房应取得计划提供的出入库手续；线上出库前置为计划上传领料通知单；异常需要退回能力。",
+    "kind": "assistant_observation_paraphrase",
+    "observed_at": "2026-11-04T12:05:52+08:00"
+  },
+  {
+    "id": "EXT-01#138",
+    "external_id": "EXT-01",
+    "locator": "问题138及11月1日21:30评论",
+    "note": "业务希望各岗验收内容合为一份验收报告；评论称已增加逻辑。此报告在D10-P0054仍被业务认为只是过程记录。",
+    "kind": "assistant_observation_paraphrase",
+    "observed_at": "2026-11-04T12:05:52+08:00"
+  },
+  {
+    "id": "EXT-01#140",
+    "external_id": "EXT-01",
+    "locator": "问题140",
+    "note": "项目应能按型号区分重名；项目类别和产品类型希望规范选项。评论建议企业形成内部标准，未形成最终字段字典。",
+    "kind": "assistant_observation_paraphrase",
+    "observed_at": "2026-11-04T12:05:52+08:00"
+  },
+  {
+    "id": "EXT-02#cover",
+    "external_id": "EXT-02",
+    "locator": "封面",
+    "note": "V63.0，10阶段320主流程及节点，各阶段按本次项目计划选做；A外包采购、B检验试验。",
+    "kind": "assistant_observation_paraphrase",
+    "observed_at": "2026-11-04T12:05:52+08:00"
+  },
+  {
+    "id": "EXT-02#dependencies",
+    "external_id": "EXT-02",
+    "locator": "封面第7行标红",
+    "note": "S-0009→S-0038、S-0009→S-0061、S-0015→S-0039、S-0015→S-0062标红待确认是否改为本阶段资料；未取得后续修订逐项证明。",
+    "kind": "assistant_observation_paraphrase",
+    "observed_at": "2026-11-04T12:05:52+08:00"
+  },
+  {
+    "id": "EXT-03#r3",
+    "external_id": "EXT-03",
+    "locator": "Sheet1 G3/M3/N3",
+    "note": "业务要求时间/编号自动生成，起草时无接收时间。M3：提出日期、发出时间改为系统在确认发出时记录；接收时间由接收人确认接收时记录，起草时为空；编号暂为空且只读，自动编号尚未落实。N3为空。",
+    "kind": "assistant_observation_paraphrase",
+    "observed_at": "2026-11-04T12:05:52+08:00"
+  },
+  {
+    "id": "EXT-03#r4",
+    "external_id": "EXT-03",
+    "locator": "Sheet1 G4/M4/N4",
+    "note": "流片、中测修调、裂片、封装四阶段抄送由计划改采购专员；保留起草、接收、抄送环节。N4为空。",
+    "kind": "assistant_observation_paraphrase",
+    "observed_at": "2026-11-04T12:05:52+08:00"
+  },
+  {
+    "id": "EXT-03#r5",
+    "external_id": "EXT-03",
+    "locator": "Sheet1 L5/M5/N5",
+    "note": "IC生产各阶段起草验收报告不能提交；L5记录2026.11.3已经解决，M/N未见确认。",
+    "kind": "assistant_observation_paraphrase",
+    "observed_at": "2026-11-04T12:05:52+08:00"
+  },
+  {
+    "id": "EXT-03#r7",
+    "external_id": "EXT-03",
+    "locator": "Sheet1 B7/C7/G7/M7/N7",
+    "note": "合作平台半成品采购：不是每类产品都有随货报告；修改说明称随货报告/处理依据改选传，保留工程师审核和结论、关联前序。B7空白，流程归属待核，N7空。",
+    "kind": "assistant_observation_paraphrase",
+    "observed_at": "2026-11-04T12:05:52+08:00"
+  },
+  {
+    "id": "EXT-03#r8",
+    "external_id": "EXT-03",
+    "locator": "Sheet1 B8/C8/G8/M8/N8",
+    "note": "检验移交产品：验收报告附件选传，关联本次前面已确认验收结果/报告；B8空白，流程归属待核，N8空。",
+    "kind": "assistant_observation_paraphrase",
+    "observed_at": "2026-11-04T12:05:52+08:00"
+  },
+  {
+    "id": "EXT-03#r9",
+    "external_id": "EXT-03",
+    "locator": "Sheet1 B9/M9",
+    "note": "原条目属电源科研线上商城合同；实施说明扩大为生产科研原材料合同草稿改选传（封装独立分支除外），缺对应IC生产业务确认，不作为IC通用规则。",
+    "kind": "assistant_observation_paraphrase",
+    "observed_at": "2026-11-04T12:05:52+08:00"
+  },
+  {
+    "id": "EXT-03#r10",
+    "external_id": "EXT-03",
+    "locator": "Sheet1 B10/C10/G10/M10/N10",
+    "note": "IC生产封装：线下库房入库新增可选附件入口，可不传完成，也可补凭据保存后查看下载；N10空。",
+    "kind": "assistant_observation_paraphrase",
+    "observed_at": "2026-11-04T12:05:52+08:00"
+  },
+  {
+    "id": "EXT-04#S0077-N14",
+    "external_id": "EXT-04",
+    "locator": "搜索S-0077第三结果，148%放大",
+    "note": "封装S-0077/N14审核验收报告，质量管理员；红圈及红字“不涉及此步骤，删除”。蓝节点仍在，不构成保留依据。",
+    "kind": "assistant_observation_paraphrase",
+    "observed_at": "2026-11-04T12:05:52+08:00"
+  },
+  {
+    "id": "EXT-05#S0173-N14",
+    "external_id": "EXT-05",
+    "locator": "搜索审核验收报告第二结果，148%放大",
+    "note": "S-0173/N14审核验收报告由检验工程师助理，本批规定记录齐全后审核，OA内容标N21检验员/N22项目负责人/N28采购专员。所见局部无A图同样删除批注；仍需阶段和后续版本核验。",
+    "kind": "assistant_observation_paraphrase",
+    "observed_at": "2026-11-04T12:05:52+08:00"
+  },
+  {
+    "id": "EXT-06#batch",
+    "external_id": "EXT-06",
+    "locator": "总结/业务场景适配需求",
+    "note": "AI纪要称需支持执行过程中动态增减节点、分批交付、多次验收，按需新增子步骤；此处是会议摘要，不是验收证明。",
+    "kind": "assistant_observation_paraphrase",
+    "observed_at": "2026-11-04T12:05:52+08:00"
+  },
+  {
+    "id": "EXT-06#assessment",
+    "external_id": "EXT-06",
+    "locator": "总结/自动评审与测试规则",
+    "note": "AI纪要称评审分通过/不通过/证据不足/需人工确认，测试时可跳过未通过节点；不得用此推断当前全部节点已具备内容核验能力。",
+    "kind": "assistant_observation_paraphrase",
+    "observed_at": "2026-11-04T12:05:52+08:00"
+  }
+]

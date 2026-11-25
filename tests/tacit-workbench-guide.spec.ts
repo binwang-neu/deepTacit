@@ -1,0 +1,274 @@
+import { afterEach, expect, test } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { JSDOM } from 'jsdom'
+import type { Runtime } from '../src/app/runtime.ts'
+import { Store } from '../src/app/store.ts'
+import { DomainRepository } from '../src/tacit/domain/repository.ts'
+import { BudgetLedger } from '../src/tacit/domain/budget.ts'
+import { guidedWorkbench, nextWorkbenchAction, statusText, type WorkbenchState } from '../src/tacit/domain/workbench-view.ts'
+import { workbenchState } from '../src/tacit/domain/workbench-state.ts'
+import { readableResults } from '../src/tacit/domain/workbench-results.ts'
+import { savedMaterials } from '../src/tacit/domain/workbench-materials.ts'
+import { DomainWorkspace } from '../src/tacit/domain/workspace.ts'
+import type { WorkCase } from '../src/tacit/model.ts'
+import { skillFixture } from './fixtures/tacit/skill-runtime.ts'
+import { prepareDiscovery, assessmentFixture } from './fixtures/tacit/discovery.ts'
+import { materialSnapshot } from '../src/tacit/domain/materials.ts'
+import type { Output, Finding } from '../src/tacit/execution/types.ts'
+const roots: string[] = []
+function localStore() { const root = mkdtempSync(join(tmpdir(), 'tacit-workbench-guide-')); roots.push(root); return new Store(join(root, 'store.sqlite')) }
+afterEach(() => { for (const root of roots.splice(0)) { const target = resolve(root); if (!target.startsWith(resolve(tmpdir()) + '/') || !target.includes('tacit-workbench-guide-')) throw new Error('Unexpected temporary test path'); rmSync(target, { recursive: true, force: true }) } })
+const item: WorkCase = { id: 'case', project: 'local', title: '生产', objective: '谁创建项目？', scope: '本次材料', revision: 1, createdAt: '2026-11-11', updatedAt: '2026-11-11' }
+const state = (patch: Partial<WorkbenchState> = {}): WorkbenchState => ({ revision: 'hash', paused: false, readOnly: false, configured: true, materials: 0, activeCalls: 0, tasks: 0, failed: false, unresolvedUnknown: false, results: 0, questions: 0, published: 0, needsRevalidation: false, ...patch })
+const doc = (html: string) => new JSDOM(html).window.document
+
+test('message bell sits immediately before information sources and opens an overlay outside normal layout', () => {
+  const page = doc(guidedWorkbench({ cases: [item], current: item, token: 'csrf', view: 'overview', state: state() }))
+  const bell = page.querySelector('[data-tacit-notification-center]')!
+  expect(bell.querySelector('summary')?.getAttribute('aria-label')).toBe('消息中心')
+  expect(bell.nextElementSibling?.classList.contains('dt-sources-link')).toBe(true)
+  expect(bell.querySelector('section')?.textContent).toContain('最近 10 条')
+  for (const details of page.querySelectorAll<HTMLDetailsElement>('.dt-notification-center,.dt-case-switch,.dt-composer-tools>details')) {
+    const summary = details.querySelector('summary')!
+    const before = page.defaultView!.getComputedStyle(summary).marginBottom
+    details.open = true
+    expect(page.defaultView!.getComputedStyle(summary).marginBottom).toBe('0px')
+    expect(before).toBe('0px')
+  }
+})
+
+test('first use accepts a business goal with explicit delegation boundaries instead of investigation configuration', () => {
+  const page = doc(guidedWorkbench({ cases: [], token: 'csrf', view: 'overview' }))
+  expect(page.querySelectorAll('form')).toHaveLength(1)
+  const form = page.querySelector('form')!
+  expect(form.action).toContain('/tacit/delegation/submit'); expect(form.querySelector('[name=token]')?.getAttribute('value')).toBe('csrf')
+  expect(form.querySelector('[name=message][required]')).not.toBeNull()
+  expect(form.querySelector('[name=title]')).toBeNull(); expect(form.querySelector('[name=scope]')).toBeNull()
+  expect(form.textContent).not.toContain('委托与用量说明')
+  expect(form.querySelector('button[type=submit]')?.textContent).toContain('委托 DeepTacit')
+  expect(page.body.textContent).not.toContain('staging'); expect(page.querySelector('input[name=actor]')).toBeNull()
+})
+
+test('saved materials plus pause is not presented as failed submission and progress never repeats the directory form', () => {
+  const s = state({ paused: true, materials: 2 })
+  expect(statusText(s).title).toContain('材料已准备')
+  const page = doc(guidedWorkbench({ cases: [item], current: item, token: 'csrf', view: 'progress', state: s, slots: { progress: '<article id="investigation-progress">已保存，不要重复提交</article>' } }))
+  expect(page.querySelector('[aria-label="当前处理状态"]')?.textContent).toContain('不代表提交失败')
+  expect(page.querySelector('form[action="/tacit/investigation/start"]')).toBeNull()
+  expect(page.querySelector('main')?.getAttribute('data-tacit-poll-url')).toBe('/tacit/workbench/status?case=case')
+  expect(page.querySelector('[aria-current=page]')?.textContent).toContain('生产')
+})
+
+test.each(['materials', 'results', 'questions', 'work', 'skills', 'advanced'] as const)('%s receives status-only polling without automatic page reload', view => {
+  const page = doc(guidedWorkbench({ cases: [item], current: item, token: 'csrf', view, state: state(), slots: { [view]: '<p>content</p>' } }))
+  expect(page.querySelector('main')?.getAttribute('data-tacit-poll-url')).toBe('/tacit/workbench/status?case=case')
+  expect(page.querySelector('main')?.getAttribute('data-tacit-poll-mode')).toBe('status')
+})
+
+test('available result is the primary next action even when historical tasks wait and processing is paused', () => {
+  const page = doc(guidedWorkbench({ cases: [item], current: item, token: 'csrf', view: 'overview', state: state({ paused: true, results: 1, questions: 2, published: 1, materials: 137 }) }))
+  expect(page.querySelector('.loop-history-entry')?.textContent).toContain('使用与迭代记录')
+  expect(page.querySelector('.loop-history-entry')?.getAttribute('href')).toContain('view=results')
+  expect(page.body.textContent).toContain('已有可审阅结果')
+  expect(page.body.textContent).not.toContain('调查已全部完成')
+})
+
+test('unresolved unknown has priority, whereas a prepared task or system publication is not a human approval', () => {
+  expect(statusText(state({ unresolvedUnknown: true, published: 1 })).title).toContain('结果待核对')
+  expect(statusText(state({ tasks: 1 })).title).toContain('排队')
+  expect(statusText(state({ results: 1 })).description).toContain('系统发布不等于生产批准')
+})
+
+test('untrusted titles and objectives are text, not executable markup', () => {
+  const page = doc(guidedWorkbench({ cases: [{ ...item, title: '<img src=x onerror=alert(1)>' }], current: { ...item, objective: '<script>bad()</script>' }, token: 'csrf', view: 'overview', state: state() }))
+  expect(page.querySelector('img')).toBeNull(); expect(page.querySelector('script')).toBeNull()
+  expect(page.body.textContent).toContain('<script>bad()</script>')
+})
+
+test('readonly projection is stable and never reserves model calls; authorized old unknown is not an active blockage', () => {
+  const store = localStore(), repo = new DomainRepository(store, { enqueue() {} }), ledger = new BudgetLedger(store)
+  const runtime = { store } as Runtime
+  try {
+    repo.write({ key: 'case', caseId: 'case', objectId: 'case', expectedRevision: 0, actor: 'human', origin: 'user', inputSnapshot: 'synthetic', kind: 'case', value: { title: '生产', objective: '谁负责', scope: '本案' } })
+    ledger.configure({ id: 'budget', caseId: 'case', maxCalls: 5, maxInputTokens: 1000, maxOutputTokens: 1000 })
+    const before = workbenchState(runtime, repo, ledger, 'case', true)
+    expect(workbenchState(runtime, repo, ledger, 'case', true)).toEqual(before)
+    expect(ledger.calls('case')).toHaveLength(0)
+    ledger.reserve({ callId: 'old', budgetId: 'budget', caseId: 'case', sessionId: 'worker' }, 10, 5)
+    ledger.dispatch('old', 'fixture', 'fixture'); ledger.unknown('old', { reason: 'synthetic' })
+    expect(workbenchState(runtime, repo, ledger, 'case', true)).toMatchObject({ unresolvedUnknown: false, callHistory: { unknownCount: 1, authorizedUnknownCount: 0 } })
+    ledger.authorizeUnknownRetry('old', 'actual-human', 'explicit synthetic confirmation')
+    expect(workbenchState(runtime, repo, ledger, 'case', true)).toMatchObject({ unresolvedUnknown: false, callHistory: { unknownCount: 1, authorizedUnknownCount: 1 } })
+    expect(ledger.call('old')?.state).toBe('unknown'); expect(ledger.call('old')?.inputTokens).toBe(10)
+  } finally { store.close() }
+})
+
+test('results expose the readable answer with limitations and a fixed report download, not just a verification counter', () => {
+  const store = localStore(), repo = new DomainRepository(store, { enqueue() {} }), ledger = new BudgetLedger(store), runtime = { store } as Runtime
+  try {
+    const workspace = new DomainWorkspace(runtime, repo, ledger)
+    workspace.save('local', { key: 'case', action: 'save', caseId: '', expectedRevision: 0, actor: 'human', note: 'new', title: '生产', objective: '谁创建计划', scope: '本案' })
+    const selected = workspace.cases('local')[0]!
+    workspace.save('local', { key: 'manual', action: 'result', caseId: selected.id, expectedRevision: 1, actor: 'human', note: 'manual', content: '通常由计划员负责。', limitations: '不确定具体个人，不代表现行SOP。' })
+    const page = doc(readableResults(repo, workspace, selected.id))
+    expect(page.querySelector('#output')?.textContent).toContain('通常由计划员负责')
+    expect(page.body.textContent).toContain('不确定具体个人')
+    expect(page.querySelector('a[download][href^="/tacit/result.md?"]')).not.toBeNull()
+    expect(page.body.textContent).toContain('人工登记')
+    expect(ledger.calls(selected.id)).toHaveLength(0)
+  } finally { store.close() }
+})
+
+test('materials browsing is paginated and scoped, without inventing model-read receipts or outside-case previews', () => {
+  const store = localStore(), repo = new DomainRepository(store, { enqueue() {} })
+  try {
+    for (let i = 0; i < 23; i++) repo.write({ key: String(i), caseId: 'case', objectId: 'source-' + i, kind: 'material', expectedRevision: 0, inputSnapshot: 'synthetic', actor: 'human', origin: 'user', value: { id: 'source-' + i, title: '聊天-' + i, kind: 'txt', hash: 'hash', coverage: 'partial', regions: [{ id: 'P0001', locator: '段落1', text: '真实片段 <script>not executable</script>' }], warnings: [] } })
+    const page = doc(savedMaterials(repo, 'case', new URLSearchParams({ source: 'source-3', region: 'P0001' })))
+    expect(page.querySelectorAll('.wb-material-row')).toHaveLength(20)
+    expect(page.querySelector('#material-preview')?.textContent).toContain('真实片段')
+    expect(page.querySelector('script')).toBeNull()
+    expect(page.body.textContent).toContain('不会计作 AI 已核读')
+    expect(doc(savedMaterials(repo, 'case', new URLSearchParams({ source: 'foreign-source' }))).querySelector('[role=alert]')?.textContent).toContain('当前事项中没有')
+    expect(Number(store.db.prepare('SELECT COUNT(*) n FROM tacit_read_receipt').get()!.n)).toBe(0)
+  } finally { store.close() }
+})
+
+
+test('provider account wait is visible without being confused with task failure or active execution', () => {
+  const providerReadiness = { schema: 'deeptacit.provider-readiness.v1' as const, state: 'waiting' as const, reason: 'QUOTA_UNKNOWN' as const, supportsImages: false, networkChecked: false as const, automaticModelRestart: false as const }
+  const waiting = state({ providerReadiness, materials: 136, tasks: 1, failed: true })
+  expect(statusText(waiting)).toMatchObject({ title: '模型服务等待处理', tone: 'warning' })
+  expect(statusText(waiting).description).toContain('HTTP 429')
+  expect(statusText({ ...waiting, activeCalls: 1 }).title).toBe('AI 正在处理')
+  expect(statusText({ ...waiting, unresolvedUnknown: true }).title).toContain('结果待核对')
+  expect(statusText({ ...waiting, paused: true }).title).toContain('已暂停')
+  const page = doc(guidedWorkbench({ cases: [item], current: item, token: 'csrf', view: 'progress', state: waiting }))
+  expect(page.querySelector('[aria-label="当前处理状态"]')?.textContent).toContain('刷新页面不会重试')
+})
+
+test('provider wait changes are included in the readonly polling revision', () => {
+  const store = localStore(), repo = new DomainRepository(store, { enqueue() {} }), ledger = new BudgetLedger(store)
+  try {
+    const runtime = { store } as Runtime
+    const waiting = { schema: 'deeptacit.provider-readiness.v1' as const, state: 'waiting' as const, reason: 'AUTH' as const, supportsImages: false, networkChecked: false as const, automaticModelRestart: false as const }
+    const before = workbenchState(runtime, repo, ledger, 'case', true, waiting)
+    const after = workbenchState(runtime, repo, ledger, 'case', true, { ...waiting, state: 'unchecked' })
+    expect(before.revision).not.toBe(after.revision)
+    expect(workbenchState(runtime, repo, ledger, 'case', true, waiting)).toEqual(before)
+    expect(ledger.calls('case')).toHaveLength(0)
+  } finally { store.close() }
+})
+
+test('next actions respect execution, local revalidation and Skill readiness instead of only the result count', () => {
+  const available = state({ results: 3, hasSkills: true })
+  expect(nextWorkbenchAction(available)).toMatchObject({ view: 'skills' })
+  expect(nextWorkbenchAction({ ...available, needsRevalidation: true })).toMatchObject({ view: 'results', fragment: 'change-impact' })
+  expect(nextWorkbenchAction({ ...available, activeCalls: 1, needsRevalidation: true })).toMatchObject({ view: 'progress' })
+  expect(nextWorkbenchAction({ ...available, unresolvedUnknown: true })).toMatchObject({ view: 'progress' })
+  expect(nextWorkbenchAction({ ...available, readOnly: true })).toMatchObject({ view: 'skills', label: '查看与下载已有成果' })
+  expect(nextWorkbenchAction({ ...available, paused: true })).toMatchObject({ view: 'results', label: '阅读当前结果' })
+  expect(statusText(state({ results: 1, recentCompletedCount: 2, needsRevalidation: true })).title).toBe('材料或范围变化，结果需重新核验')
+  expect(statusText(state({ results: 1, questions: 2, tasks: 1 })).title).toBe('调查已排队，等待处理')
+  const page = doc(guidedWorkbench({ cases: [item], current: item, token: 'csrf', view: 'overview', state: { ...available, needsRevalidation: true } }))
+  expect(page.querySelector('.loop-history-entry')?.getAttribute('href')).toBe('/tacit/workbench?case=case&view=results')
+})
+
+test('generic results expose exact verification and auditable inference without overwriting history or inventing approval', () => {
+  const f = skillFixture({ modern: true })
+  try {
+    const { knowledge } = prepareDiscovery(f), finding = knowledge.value as Finding
+    finding.discovery!.alternatives[0]!.explanation = '<img src=x onerror=alert(1)>'
+    const output: Output = { matters: [], knowledge: [finding], artifacts: [], questions: [], limitations: ['提交时：待核验'] }
+    const snapshot = materialSnapshot(f.repository, 'case')
+    const candidate = f.repository.write({ key: 'candidate-one', caseId: 'case', objectId: 'candidate-result', kind: 'candidate', expectedRevision: 0,
+      inputSnapshot: snapshot, actor: 'investigator', origin: 'agent', value: { output, inputSourceIds: ['source'] } })
+    const check = f.repository.write({ key: 'verify-one', caseId: 'case', objectId: 'verification-' + candidate.id, kind: 'verification', expectedRevision: 0,
+      inputSnapshot: snapshot, actor: 'independent-verifier', origin: 'agent', value: { candidateRevisionId: candidate.id, verdict: 'supported', reason: '仅支持实际选人范围内的辅助核对。',
+        checks: [{ group: 'knowledge', key: finding.key, verdict: 'supported', reasoning: '后续更正收窄了原始表述。', citations: finding.citations, reasoningAssessment: assessmentFixture() }] } })
+    const workspace = new DomainWorkspace(f.runtime, f.repository, f.ledger)
+    const before = f.store.db.prepare('SELECT total_changes() n').get()!.n
+    let page = doc(readableResults(f.repository, workspace, 'case', candidate.id))
+    expect(page.querySelector('[aria-label="该结果版本的核验结论"]')!.textContent).toContain('已检查 1/1 项，其中 1 项获得支持')
+    expect(page.body.textContent).toContain('仅支持实际选人范围内的辅助核对')
+    expect(page.querySelector('.wb-knowledge-reasoning')!.textContent).toContain('跨材料推导')
+    expect(page.querySelector('.wb-knowledge-reasoning')!.textContent).toContain('其他解释')
+    expect(page.querySelector('.wb-knowledge-reasoning')!.textContent).toContain(finding.discovery!.evidenceVersions![0]!.materialRevisionId)
+    expect(page.querySelector('img')).toBeNull(); expect(page.querySelector('script')).toBeNull()
+    expect(page.body.textContent).toContain('提交时：待核验')
+    expect(page.body.textContent).toContain('人工尚未确认')
+    expect(f.store.db.prepare('SELECT total_changes() n').get()!.n).toBe(before)
+    f.repository.write({ key: 'candidate-two', caseId: 'case', objectId: candidate.objectId, kind: 'candidate', expectedRevision: 1,
+      inputSnapshot: snapshot, actor: 'investigator-two', origin: 'agent', value: { output: { ...output, limitations: ['新提交仍待核验'] }, inputSourceIds: ['source'] } })
+    page = doc(readableResults(f.repository, workspace, 'case'))
+    expect(page.querySelector('.wb-result-card .wb-verification-summary')!.textContent).not.toContain('仅支持实际选人范围内')
+    expect(f.repository.revision(candidate.id)).toEqual(candidate)
+    expect(f.repository.revision(check.id)).toEqual(check)
+    expect(f.ledger.calls('case')).toHaveLength(0)
+  } finally { f.close() }
+})
+
+test('primary outcomes span the workspace below current work; real knowledge verification cannot carry over to a new revision', async () => {
+  const { workbenchKnowledge } = await import('../src/tacit/domain/workbench-results.ts')
+  const f = skillFixture()
+  try {
+    const knowledge = f.knowledge, snapshot = materialSnapshot(f.repository, 'case', ['source'])
+    const output = { matters: [], knowledge: [knowledge.value], artifacts: [], questions: [], investigations: [], answers: [] }
+    const candidate = f.repository.write({ key: 'ui-candidate', caseId: 'case', objectId: 'ui-candidate', kind: 'candidate', expectedRevision: 0, actor: 'investigator', origin: 'agent', inputSnapshot: snapshot,
+      value: { inputSourceIds: ['source'], componentRevisionIds: [knowledge.id], output } })
+    f.repository.write({ key: 'ui-check', caseId: 'case', objectId: 'verification-' + candidate.id, kind: 'verification', expectedRevision: 0, actor: 'independent', origin: 'agent', inputSnapshot: snapshot,
+      value: { candidateRevisionId: candidate.id, verdict: 'supported', checks: [{ group: 'knowledge', key: 'condition', verdict: 'supported', reasoning: '合成界面测试' }] } })
+    const before = f.store.db.prepare('SELECT total_changes() n').get()!.n
+    const known = workbenchKnowledge(f.repository, 'case')
+    expect(known.count).toBe(1); expect(known.html).toContain('data-knowledge-state="verified"'); expect(known.html).toContain('selected=' + knowledge.id)
+    expect(f.store.db.prepare('SELECT total_changes() n').get()!.n).toBe(before)
+    f.write('knowledge', 'knowledge', { ...knowledge.value as Finding, statement: '<script>新版本</script>' })
+    const next = workbenchKnowledge(f.repository, 'case')
+    expect(next.count).toBe(1); expect(next.html).toContain('data-knowledge-state="pending"')
+    expect(next.html).not.toContain('<script>'); expect(next.html).toContain('&lt;script&gt;')
+    const page = doc(guidedWorkbench({ cases: [item], current: item, token: 'csrf', view: 'overview', state: state(), knowledge: next }))
+    expect(page.querySelector('.dt-current-work + .dt-workspace')).not.toBeNull()
+    expect(page.querySelector('.dt-workspace')!.firstElementChild!.classList.contains('dt-results')).toBe(true)
+    expect(page.querySelector('.dt-workspace')!.lastElementChild!.id).toBe('dt-conversation-panel')
+    expect(page.querySelectorAll('[role=tab]')).toHaveLength(2)
+    expect(page.body.textContent).not.toContain('交付成果')
+    expect(page.querySelectorAll('.dt-result-navigation .view-switch')).toHaveLength(2)
+    expect(page.querySelector('.dt-result-navigation [role=tablist]')).not.toBeNull()
+    expect(page.querySelector('.dt-result-scroll .view-bar,.dt-result-scroll .view-switch')).toBeNull()
+    expect(page.querySelector('.result-panel > .result-head + .result-scroll + .result-bottom')).not.toBeNull()
+    expect(page.querySelector('.dt-current-work [data-tacit-live-status]')).not.toBeNull()
+    expect(page.body.textContent).not.toContain('持续观察中')
+  } finally { f.close() }
+})
+
+test('knowledge detail opens an exact same-case record without authoring forms or substitution of current originals', async () => {
+  const { workbenchKnowledgeDetail } = await import('../src/tacit/domain/workbench-results.ts')
+  const f = skillFixture()
+  try {
+    const page = doc(workbenchKnowledgeDetail(f.repository, 'case', f.knowledge.id)!)
+    expect(page.querySelector('#knowledge-detail h2')!.textContent).toBe('测试规则')
+    expect(page.querySelector('form')).toBeNull()
+    expect(page.querySelector('a[href^="/tacit/api/material?"]')!.getAttribute('href')).toContain(f.source.id)
+    f.write('source', 'material', { ...f.source.value as object, regions: [{ id: 'r', locator: 'new', text: '新原件不能替换旧引用' }] })
+    const unchanged = doc(workbenchKnowledgeDetail(f.repository, 'case', f.knowledge.id)!)
+    expect(unchanged.querySelector('a[href^="/tacit/api/material?"]')!.getAttribute('href')).toContain(f.source.id)
+    const missing = f.write('orphan', 'knowledge', { ...f.knowledge.value as Finding, citations: [{ sourceId: 'missing', regionId: 'r', quote: '没有原件' }] })
+    const unresolved = doc(workbenchKnowledgeDetail(f.repository, 'case', missing.id)!)
+    expect(unresolved.body.textContent).toContain('未解析到引用时的确切材料版本')
+    expect(unresolved.querySelector('a[href^="/tacit/api/material?"]')).toBeNull()
+    expect(workbenchKnowledgeDetail(f.repository, 'other', f.knowledge.id)).toBeUndefined()
+    expect(workbenchKnowledgeDetail(f.repository, 'case', f.source.id)).toBeUndefined()
+  } finally { f.close() }
+})
+
+
+test('sidebar workspace action uses the exact reference gear button rather than an information or advanced link', () => {
+  const page = doc(guidedWorkbench({ cases: [item], current: item, token: 'csrf', view: 'overview', state: state() }))
+  const gear = page.querySelector('button.side-settings')!
+  expect(gear.getAttribute('aria-label')).toBe('工作空间说明')
+  expect(gear.querySelector('path')!.getAttribute('d')).toBe('m9 3-1 3-3 1-2 4 2 2v4l4 3 3-1 3 1 4-3v-4l2-2-2-4-3-1-1-3Z')
+  expect(gear.querySelector('circle')!.getAttribute('r')).toBe('3')
+  expect(gear.hasAttribute('data-tacit-drawer')).toBe(false)
+  expect(page.querySelector('a.side-settings')).toBeNull()
+})

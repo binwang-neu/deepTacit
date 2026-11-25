@@ -1,0 +1,13 @@
+{
+  "original_docx_hashes_unchanged": 11,
+  "original_image_hashes_verified": 125,
+  "reference_integrity": "passed",
+  "local_page": "verified_manual_entry_and_10_sources",
+  "json_export": "verified_result_id_origin_content",
+  "browser_errors_and_warnings": 0,
+  "regression_status": "all_18_not_run",
+  "evidence_quote_match": "passed",
+  "business_review": "not_performed",
+  "api_calls": 0,
+  "source_code_changes": false
+}

@@ -1,0 +1,42 @@
+/** Browser/server shared links. Business content stays in the Harness main-panel seat. */
+export const TACIT_PANEL = 'deeptacit'
+export const WORKBENCH = '/tacit/workbench'
+const paths = new Set([WORKBENCH, WORKBENCH + '/', WORKBENCH + '/investigation', '/tacit/history', '/tacit/history/investigation', '/tacit/legacy', '/tacit/connections/feishu'])
+const queryKeys = new Set(['case', 'result', 'run', 'database', 'project', 'kind', 'status', 'task', 'q', 'view', 'source', 'region', 'page',
+  'trace', 'asOf', 'graphView', 'selected', 'scale', 'recheck', 'candidate', 'package', 'file', 'skillScope', 'panel', 'connection'])
+export function workspaceTarget(value: string): string | undefined {
+  try {
+    const url = new URL(value, 'http://deeptacit.local')
+    if (url.origin !== 'http://deeptacit.local' || !value.startsWith('/tacit/') || !paths.has(url.pathname)) return
+    const allowed = url.pathname === '/tacit/connections/feishu' ? new Set(['case', 'step', 'mode', 'chat', 'test']) : queryKeys
+    if ([...url.searchParams.keys()].some(key => !allowed.has(key) || url.searchParams.getAll(key).length !== 1)) return
+    if (url.searchParams.has('connection') && (url.pathname !== WORKBENCH || !/^[a-f0-9]{24}$/.test(url.searchParams.get('connection')!))) return
+    if (url.searchParams.has('panel') && (url.pathname !== WORKBENCH || url.searchParams.get('panel') !== '1' || !url.searchParams.get('case') || !['materials', 'progress', 'results', 'questions', 'work', 'skills', 'advanced'].includes(url.searchParams.get('view') ?? ''))) return
+    if (url.searchParams.has('skillScope') && (url.searchParams.get('view') !== 'skills' || !['all', 'single'].includes(url.searchParams.get('skillScope')!))) return
+    return url.pathname + url.search + url.hash
+  } catch { return }
+}
+export function platformLink(target = WORKBENCH): string {
+  const safe = workspaceTarget(target)
+  if (!safe) throw new Error('Invalid DeepTacit workspace link')
+  return '/?' + new URLSearchParams({ tacit: safe })
+}
+/** Browser documents need the Harness client owner; iframe/fetch content stays script-free. */
+export function workspaceDocumentEntry(method: string | undefined, destination: string | undefined, target: string): string | undefined {
+  if (method !== 'GET' || destination !== 'document') return
+  const safe = workspaceTarget(target)
+  if (!safe) return
+  const url = new URL(safe, 'http://deeptacit.local')
+  // A drawer fragment opened in a new tab must become a full workbench page.
+  url.searchParams.delete('panel')
+  return platformLink(url.pathname + url.search + url.hash)
+}
+/** Bare historical root URLs now land on the Harness shell, whose plugin resolves the old identifier. */
+export function initialWorkspaceTarget(search: string, hash = ''): string | undefined {
+  const params = new URLSearchParams(search), explicit = params.get('tacit')
+  if (explicit !== null) return workspaceTarget(explicit + (!explicit.includes('#') ? hash : ''))
+  if (!['case', 'result', 'run'].some(key => params.has(key))) return
+  const legacy = new URLSearchParams()
+  for (const [key, value] of params) if (queryKeys.has(key)) legacy.append(key, value)
+  return workspaceTarget('/tacit/legacy?' + legacy + hash)
+}

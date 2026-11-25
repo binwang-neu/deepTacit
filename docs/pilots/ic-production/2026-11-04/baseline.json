@@ -1,0 +1,16 @@
+{
+  "pilot": "ic-production",
+  "revision": 1,
+  "recorded_at": "2026-11-04T12:05:52+08:00",
+  "inputs": 11,
+  "unique_images": 125,
+  "knowledge": 21,
+  "matters": 7,
+  "questions": 6,
+  "regression_scenarios": 18,
+  "external_sources": 6,
+  "origin": "assistant_curated_local_pilot",
+  "business_review": "not_performed_this_run",
+  "model_api_called": false,
+  "runtime_business_tests": "not_run"
+}

@@ -1,0 +1,49 @@
+/** Archive/delete only the selected knowledge; preserve the conversation and open drawer. */
+export function attachKnowledgeManagement(document: Document) {
+  const child = document.defaultView
+  if (!child) return () => {}
+  const busy = new WeakSet<HTMLFormElement>()
+  let alive = true
+  const submitted = (event: SubmitEvent) => {
+    const form = event.target as HTMLFormElement
+    if (!form.matches('form[data-tacit-knowledge-manage]')) return
+    const action = new URL(form.action, child.location.href), here = new URL(child.location.href)
+    if (form.method.toLowerCase() !== 'post' || action.origin !== here.origin || action.pathname !== '/tacit/knowledge/manage') return
+    event.preventDefault()
+    if (busy.has(form) || !form.checkValidity()) return
+    const data = new child.FormData(form), caseId = data.get('caseId')
+    if (!caseId || caseId !== here.searchParams.get('case')) return
+    busy.add(form)
+    const section = form.closest('.dt-knowledge-management')!, message = section.querySelector<HTMLElement>('[data-knowledge-action-status]')
+    const buttons = Array.from(section.querySelectorAll<HTMLButtonElement>('button'))
+    buttons.forEach(button => button.disabled = true)
+    if (message) message.textContent = '正在保存…'
+    void (async () => {
+      try {
+        const response = await fetch(action.href, { method: 'POST', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+          headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded', 'x-tacit-request': '1' },
+          body: new URLSearchParams(Array.from(data.entries()).map(([k,v]) => [k,String(v)])) })
+        const result = await response.json()
+        if (!response.ok) throw new Error(typeof result.error === 'string' ? result.error : '保存失败，请重试')
+        if (result.caseId !== caseId || !['active', 'archived', 'deleted'].includes(result.state) || typeof result.detail !== 'string' || typeof result.knowledge?.html !== 'string' || !Number.isSafeInteger(result.knowledge.count)) throw new Error('返回内容无效，请重新打开知识确认状态')
+        if (!alive) return
+        const parsed = new child.DOMParser().parseFromString(result.detail + (typeof result.knowledgeGraph === 'string' ? '<div data-knowledge-graph-response>' + result.knowledgeGraph + '</div>' : '') + '<div data-knowledge-list-response>' + result.knowledge.html + '</div>', 'text/html')
+        if (parsed.querySelector('script,iframe,object,embed,base,meta,link,style') || Array.from(parsed.querySelectorAll('*')).some(node => Array.from(node.attributes).some(a=>/^on/i.test(a.name) || a.name === 'srcdoc' || ['href','src','action','formaction'].includes(a.name) && /^\s*(javascript|data|vbscript):/i.test(a.value)))) throw new Error('返回内容无效')
+        const next = parsed.querySelector<HTMLElement>('#knowledge-detail')!, current = form.closest('#knowledge-detail')
+        if (!next || next.dataset.knowledgeObject !== result.knowledgeObjectId || !current) throw new Error('知识对象已变化，请重新打开')
+        const status = next.querySelector('[data-knowledge-action-status]')
+        if (status) status.textContent = result.state === 'active' ? '已恢复到当前知识' : result.state === 'archived' ? '已归档，可在“已归档”中恢复' : '已删除，可在“已删除”中恢复'
+        current.replaceWith(document.importNode(next, true))
+        const list = document.querySelector('[data-output-list="knowledge"]'), incoming = parsed.querySelector('[data-knowledge-list-response]')!
+        if (list) list.replaceChildren(...Array.from(incoming.childNodes).map(node=>document.importNode(node,true)))
+        const graph = document.querySelector('[data-output-graph="knowledge"]'), nextGraph = parsed.querySelector('[data-knowledge-graph-response]')
+        if (graph && nextGraph) graph.replaceChildren(...Array.from(nextGraph.childNodes).map(node => document.importNode(node, true)))
+        const count = document.querySelector('#dt-tab-knowledge .result-count'); if (count) count.textContent=String(result.knowledge.count)
+      } catch (error) {
+        if (alive && message?.isConnected) message.textContent = error instanceof Error ? error.message : '保存失败，请重试'
+      } finally { busy.delete(form); buttons.forEach(button => button.disabled = false) }
+    })()
+  }
+  document.addEventListener('submit', submitted)
+  return () => { alive = false; document.removeEventListener('submit', submitted) }
+}

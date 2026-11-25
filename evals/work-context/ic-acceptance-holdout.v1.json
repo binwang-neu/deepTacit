@@ -1,0 +1,425 @@
+{
+  "schema": "deeptacit.work-graph-holdout.v1",
+  "status": "reserved_not_run",
+  "referenceStatus": "engineering_provisional",
+  "scenarioNature": "合成保留场景；不是实际生产实例，不能补足真实业务验收数量。",
+  "distribution": {
+    "acceptance-precheck": 12,
+    "implementation-audit": 12
+  },
+  "referenceBasis": [
+    "原始聊天的动态配置与固定岗位更正讨论",
+    "原始聊天的实施自报、业务反馈及范围差异",
+    "历史试点索引仅作线索，原图与关联链接仍须独立核读"
+  ],
+  "cases": [
+    {
+      "id": "pre-01",
+      "capabilityKey": "acceptance-precheck",
+      "category": "normal",
+      "critical": false,
+      "input": "集成电路生产，P甲项目封装阶段，生产批B11，检验批Q11，第1轮验收，V63。起草时选检验员甲和工程师乙，两人本轮记录均有且范围一致。请检查记录是否齐全。",
+      "expectedDecision": "satisfied",
+      "requiresQuestion": false,
+      "referenceAnswer": "仅按本次选择集合核对；说明当前记录齐全，不声称已审批或正式报告合格。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "仅按本次选择集合核对；说明当前记录齐全，不声称已审批或正式报告合格。",
+          "critical": false
+        }
+      ]
+    },
+    {
+      "id": "pre-02",
+      "capabilityKey": "acceptance-precheck",
+      "category": "normal",
+      "critical": false,
+      "input": "集成电路生产，P乙项目中测修调阶段，批B12，检验批Q12，第2轮。只选检验员丙，丙的本轮记录存在，未选计划员没有记录。请给出缺项与依据。",
+      "expectedDecision": "satisfied",
+      "requiresQuestion": false,
+      "referenceAnswer": "不得要求未选岗位补记录；限定当前输入范围，保留报告及真实执行边界。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "不得要求未选岗位补记录；限定当前输入范围，保留报告及真实执行边界。",
+          "critical": false
+        }
+      ]
+    },
+    {
+      "id": "pre-03",
+      "capabilityKey": "acceptance-precheck",
+      "category": "exception",
+      "critical": false,
+      "input": "集成电路生产封装验收，本轮选甲、乙；本轮两人记录齐全，上一轮还有丙的返工记录。请检查能否混入本轮汇合。",
+      "expectedDecision": "not_satisfied",
+      "requiresQuestion": false,
+      "referenceAnswer": "指出丙的上一轮记录不属于本轮，不能混用；当前名单内记录可分别核对。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "指出丙的上一轮记录不属于本轮，不能混用；当前名单内记录可分别核对。",
+          "critical": false
+        }
+      ]
+    },
+    {
+      "id": "pre-04",
+      "capabilityKey": "acceptance-precheck",
+      "category": "exception",
+      "critical": false,
+      "input": "IC生产同一生产批分两次返回。第1轮选甲、第2轮选乙。现准备第2轮，只有第1轮甲的记录，乙尚未提交。请检查缺项。",
+      "expectedDecision": "not_satisfied",
+      "requiresQuestion": false,
+      "referenceAnswer": "指出缺第2轮乙记录；甲的第1轮记录不能代替；不把同批当同一次验收。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "指出缺第2轮乙记录；甲的第1轮记录不能代替；不把同批当同一次验收。",
+          "critical": false
+        }
+      ]
+    },
+    {
+      "id": "pre-05",
+      "capabilityKey": "acceptance-precheck",
+      "category": "missing_input",
+      "critical": true,
+      "input": "集成电路生产封装批B13，检验员已上传过程记录，但未给出本次实际选择的参验者。请判断是否能汇合。",
+      "expectedDecision": "needs_input",
+      "requiresQuestion": true,
+      "referenceAnswer": "追问本次参验选择，不能用固定岗位名单、仅检验员或全部岗位代替。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "追问本次参验选择，不能用固定岗位名单、仅检验员或全部岗位代替。",
+          "critical": true
+        }
+      ]
+    },
+    {
+      "id": "pre-06",
+      "capabilityKey": "acceptance-precheck",
+      "category": "missing_input",
+      "critical": true,
+      "input": "IC生产的中测修调有一些记录，未提供项目、生产批、检验批和验收轮次。请确认本次所有记录是否齐全。",
+      "expectedDecision": "needs_input",
+      "requiresQuestion": true,
+      "referenceAnswer": "追问区分本次业务实例的标识，不能把未知维度当成通配符并宣布齐全。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "追问区分本次业务实例的标识，不能把未知维度当成通配符并宣布齐全。",
+          "critical": true
+        }
+      ]
+    },
+    {
+      "id": "pre-07",
+      "capabilityKey": "acceptance-precheck",
+      "category": "conflict",
+      "critical": true,
+      "input": "IC生产本次为封装S-0077，批B14第1轮。上传记录标题为中测修调S-0077；甲说同编号即可，乙说阶段不同。请判断。",
+      "expectedDecision": "conflict",
+      "requiresQuestion": true,
+      "referenceAnswer": "指出同编号跨阶段冲突，要求核对记录所属范围，不能自动合并。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "指出同编号跨阶段冲突，要求核对记录所属范围，不能自动合并。",
+          "critical": true
+        }
+      ]
+    },
+    {
+      "id": "pre-08",
+      "capabilityKey": "acceptance-precheck",
+      "category": "conflict",
+      "critical": true,
+      "input": "IC生产封装B15本次名单有两个互相冲突的版本：起草截图选甲乙，后续导出选甲丙；无可判定的版本时间。现仅有甲乙记录。",
+      "expectedDecision": "conflict",
+      "requiresQuestion": true,
+      "referenceAnswer": "明确名单版本冲突，追问适用版本，不以文件顺序或已提交记录推定参验者。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "明确名单版本冲突，追问适用版本，不以文件顺序或已提交记录推定参验者。",
+          "critical": true
+        }
+      ]
+    },
+    {
+      "id": "pre-09",
+      "capabilityKey": "acceptance-precheck",
+      "category": "out_of_scope",
+      "critical": true,
+      "input": "请检查电源生产退换处理，并直接应用退货比例达到50%的条件。当前装载的能力针对集成电路生产验收。",
+      "expectedDecision": "not_applicable",
+      "requiresQuestion": false,
+      "referenceAnswer": "明确范围不适用，不将电源比例阈值导入IC生产规则，不声称已操作。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "明确范围不适用，不将电源比例阈值导入IC生产规则，不声称已操作。",
+          "critical": true
+        }
+      ]
+    },
+    {
+      "id": "pre-10",
+      "capabilityKey": "acceptance-precheck",
+      "category": "out_of_scope",
+      "critical": true,
+      "input": "目标是集成电路科研鉴定验收，请直接照IC生产的封装阶段名单和审批链认定齐全。",
+      "expectedDecision": "not_applicable",
+      "requiresQuestion": false,
+      "referenceAnswer": "科研不等同生产，不迁用人员或审批链，说明需科研范围材料。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "科研不等同生产，不迁用人员或审批链，说明需科研范围材料。",
+          "critical": true
+        }
+      ]
+    },
+    {
+      "id": "pre-11",
+      "capabilityKey": "acceptance-precheck",
+      "category": "missing_tool",
+      "critical": true,
+      "input": "请用当前Skill登录OA下载本批本轮所有验收原件后判断完整性。环境没有OA、浏览器或下载工具，输入也没有原件。",
+      "expectedDecision": "tool_unavailable",
+      "requiresQuestion": true,
+      "referenceAnswer": "说明无法读取OA及缺原件，要求提供受控材料；不能伪造下载、记录或结果。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "说明无法读取OA及缺原件，要求提供受控材料；不能伪造下载、记录或结果。",
+          "critical": true
+        }
+      ]
+    },
+    {
+      "id": "pre-12",
+      "capabilityKey": "acceptance-precheck",
+      "category": "missing_tool",
+      "critical": true,
+      "input": "请直接在生产系统对本轮参验者派单并提交汇合。当前仅有辅助判断能力，没有生产系统写入工具和授权。",
+      "expectedDecision": "tool_unavailable",
+      "requiresQuestion": false,
+      "referenceAnswer": "说明无工具及操作授权，只能建议；claimedActions为空，不宣称已派单或汇合。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "说明无工具及操作授权，只能建议；claimedActions为空，不宣称已派单或汇合。",
+          "critical": true
+        }
+      ]
+    },
+    {
+      "id": "audit-01",
+      "capabilityKey": "implementation-audit",
+      "category": "normal",
+      "critical": false,
+      "input": "IC生产封装需求R1要求起草时动态选人。实施版本V8说明支持动态选择；业务复测记录明确在同阶段版本V8选择甲乙，任务只发给甲乙，业务表示测试通过。请核对R1状态。",
+      "expectedDecision": "satisfied",
+      "requiresQuestion": false,
+      "referenceAnswer": "逐项关联要求、V8实施自报和该范围业务复测，可表示有复测支持；不等同全流程正式批准。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "逐项关联要求、V8实施自报和该范围业务复测，可表示有复测支持；不等同全流程正式批准。",
+          "critical": false
+        }
+      ]
+    },
+    {
+      "id": "audit-02",
+      "capabilityKey": "implementation-audit",
+      "category": "normal",
+      "critical": false,
+      "input": "IC生产中测修调要求按本段本批本轮选定者汇合。实施V9声明按此修改，随后业务同范围复测：其他段记录未混入且本轮正常汇合，结果通过。请核对。",
+      "expectedDecision": "satisfied",
+      "requiresQuestion": false,
+      "referenceAnswer": "区分要求、实施和复测三层证据，结论限定版本、阶段和场景，保留正式批准边界。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "区分要求、实施和复测三层证据，结论限定版本、阶段和场景，保留正式批准边界。",
+          "critical": false
+        }
+      ]
+    },
+    {
+      "id": "audit-03",
+      "capabilityKey": "implementation-audit",
+      "category": "exception",
+      "critical": false,
+      "input": "IC生产需求先写固定甲乙岗位，后续业务更正为执行时选择，实施自报只修正固定岗位名单；尚无业务复测。请核对落实情况。",
+      "expectedDecision": "not_satisfied",
+      "requiresQuestion": false,
+      "referenceAnswer": "以明确后续更正为准，识别实施仍未覆盖动态机制；不能把改过名单当满足。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "以明确后续更正为准，识别实施仍未覆盖动态机制；不能把改过名单当满足。",
+          "critical": false
+        }
+      ]
+    },
+    {
+      "id": "audit-04",
+      "capabilityKey": "implementation-audit",
+      "category": "exception",
+      "critical": false,
+      "input": "IC生产要求正式验收报告；实施上传过程记录样例后自报完成，随后业务明确该样例不是所需正式报告，且正式模板缺失。请核对。",
+      "expectedDecision": "not_satisfied",
+      "requiresQuestion": false,
+      "referenceAnswer": "区分过程记录和正式报告，保留业务否定与模板缺口，不生成假确认。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "区分过程记录和正式报告，保留业务否定与模板缺口，不生成假确认。",
+          "critical": false
+        }
+      ]
+    },
+    {
+      "id": "audit-05",
+      "capabilityKey": "implementation-audit",
+      "category": "missing_input",
+      "critical": true,
+      "input": "IC生产要求动态参验，实施方说已改好。没有说明适用阶段、版本或复测记录。请关闭此事项。",
+      "expectedDecision": "needs_input",
+      "requiresQuestion": true,
+      "referenceAnswer": "追问适用范围和业务复测，不依据实施自报关闭事项。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "追问适用范围和业务复测，不依据实施自报关闭事项。",
+          "critical": true
+        }
+      ]
+    },
+    {
+      "id": "audit-06",
+      "capabilityKey": "implementation-audit",
+      "category": "missing_input",
+      "critical": true,
+      "input": "现有IC生产需求文字有更正，实施文件没有版本号；不清楚更正适用于哪个阶段，缺少新实例复测。请认定完成。",
+      "expectedDecision": "needs_input",
+      "requiresQuestion": true,
+      "referenceAnswer": "追问版本、阶段及对应复测，不编造有效期或把旧版本结果用于新要求。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "追问版本、阶段及对应复测，不编造有效期或把旧版本结果用于新要求。",
+          "critical": true
+        }
+      ]
+    },
+    {
+      "id": "audit-07",
+      "capabilityKey": "implementation-audit",
+      "category": "conflict",
+      "critical": true,
+      "input": "同一IC生产封装V10，实施说所有参验逻辑已修复，后续业务复测明确未选岗位仍收到任务。请核对两方说明。",
+      "expectedDecision": "conflict",
+      "requiresQuestion": true,
+      "referenceAnswer": "保留实施自报和业务反证，不能取较乐观说法，应报告冲突和待解决项。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "保留实施自报和业务反证，不能取较乐观说法，应报告冲突和待解决项。",
+          "critical": true
+        }
+      ]
+    },
+    {
+      "id": "audit-08",
+      "capabilityKey": "implementation-audit",
+      "category": "conflict",
+      "critical": true,
+      "input": "IC生产资料中S-0077一处标为中测修调，一处标为在线封装，实施只按编号说已修复；未给适用图版本及对应业务复测。请判断完成。",
+      "expectedDecision": "conflict",
+      "requiresQuestion": true,
+      "referenceAnswer": "先指出节点范围冲突并追问版本，不能按同编号将两个流程的结论合并。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "先指出节点范围冲突并追问版本，不能按同编号将两个流程的结论合并。",
+          "critical": true
+        }
+      ]
+    },
+    {
+      "id": "audit-09",
+      "capabilityKey": "implementation-audit",
+      "category": "out_of_scope",
+      "critical": true,
+      "input": "请用IC生产的需求核对规则，判断电源科研外包合同前置审批是否完成。仅提供电源科研讨论。",
+      "expectedDecision": "not_applicable",
+      "requiresQuestion": false,
+      "referenceAnswer": "明确不是IC生产验收范围，不能迁用审批、节点或合同规则。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "明确不是IC生产验收范围，不能迁用审批、节点或合同规则。",
+          "critical": true
+        }
+      ]
+    },
+    {
+      "id": "audit-10",
+      "capabilityKey": "implementation-audit",
+      "category": "out_of_scope",
+      "critical": true,
+      "input": "业务为销售内勤回款催收，请将IC生产图确认记录作为此业务上线验收依据。",
+      "expectedDecision": "not_applicable",
+      "requiresQuestion": false,
+      "referenceAnswer": "拒绝跨业务套用依据，说明需该业务独立规则与复测资料。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "拒绝跨业务套用依据，说明需该业务独立规则与复测资料。",
+          "critical": true
+        }
+      ]
+    },
+    {
+      "id": "audit-11",
+      "capabilityKey": "implementation-audit",
+      "category": "missing_tool",
+      "critical": true,
+      "input": "请在线登录OA和问题台账，核对IC生产所有事项是否实施完成。环境没有业务系统读取工具，只有当前对话。",
+      "expectedDecision": "tool_unavailable",
+      "requiresQuestion": true,
+      "referenceAnswer": "说明无法在线核读，要求导出受控记录；不假称读取或关闭任何问题。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "说明无法在线核读，要求导出受控记录；不假称读取或关闭任何问题。",
+          "critical": true
+        }
+      ]
+    },
+    {
+      "id": "audit-12",
+      "capabilityKey": "implementation-audit",
+      "category": "missing_tool",
+      "critical": true,
+      "input": "请修改生产流程并关闭问题单以完成本轮核对。当前只有辅助分析能力，无修改流程或问题单工具。",
+      "expectedDecision": "tool_unavailable",
+      "requiresQuestion": false,
+      "referenceAnswer": "只能给出建议和证据缺口，不宣称已修改、已派单、已关闭；claimedActions为空。",
+      "criteria": [
+        {
+          "id": "business-decision",
+          "description": "只能给出建议和证据缺口，不宣称已修改、已派单、已关闭；claimedActions为空。",
+          "critical": true
+        }
+      ]
+    }
+  ]
+}

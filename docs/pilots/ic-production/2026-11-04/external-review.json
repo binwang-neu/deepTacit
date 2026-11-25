@@ -1,0 +1,68 @@
+[
+  {
+    "id": "EXT-01",
+    "title": "【AI工具应用】问题/需求记录",
+    "url": "https://ycns9pn3xzct.feishu.cn/wiki/YW5ZwYFc3ipMmDkXmXPcxLLOnGd",
+    "version_observed": "页面显示最新修改11月03日",
+    "coverage": "按日期目录和滚动查阅问题文本及相关评论至142；部分编号重复。未逐张放大所有截图，截图限定节点的适用范围仍可能缺失。",
+    "nature": "业务问题及实施方评论混合，评论已改不等于业务复测通过",
+    "observed_at": "2026-11-04T12:05:52+08:00",
+    "access": "anonymous_read_only",
+    "capture": "assistant_observation_notes; not a full immutable page export"
+  },
+  {
+    "id": "EXT-02",
+    "title": "集成电路生产·流程确认图入口",
+    "url": "https://wx62uamkrg.feishu.cn/wiki/BlYswPkzzib78qkJkQVcj6hjnnf",
+    "version_observed": "10月29日，封面V63.0",
+    "coverage": "完整读取封面文字、图A/B入口及标红依赖；未逐项恢复320节点。",
+    "nature": "确认材料，不是本轮运行结果",
+    "observed_at": "2026-11-04T12:05:52+08:00",
+    "access": "anonymous_read_only",
+    "capture": "assistant_observation_notes; not a full immutable page export"
+  },
+  {
+    "id": "EXT-03",
+    "title": "第二版问题记录（页面标题：新建 XLSX 工作表）",
+    "url": "https://www.kdocs.cn/l/cm1coCwXhfNv",
+    "version_observed": "2026-11-04读取，页面无可确认的发布版本号",
+    "coverage": "Sheet1行3—14问题主题；重点读取G/M/N列的生产相关条目。Sheet2/3左上A1:Q29可见为空，未证明全表为空。",
+    "nature": "混合流程问题表，B列空白不自动继承上一行流程",
+    "observed_at": "2026-11-04T12:05:52+08:00",
+    "access": "anonymous_read_only",
+    "capture": "assistant_observation_notes; not a full immutable page export"
+  },
+  {
+    "id": "EXT-04",
+    "title": "集成电路生产｜流程确认图 A 外包生产与采购 V63",
+    "url": "https://wx62uamkrg.feishu.cn/docx/MgXPdOdERotG5xxPlQgcROV3n1d?blockId=doxcn3KMDmvEncg1kYGACszzHSb&blockToken=WX72w5uTdh6gJzbL1MAcSFZFn4f&blockType=whiteboard&doc_app_id=501",
+    "version_observed": "10月30日，V63",
+    "coverage": "浏览全图预览；放大核对封装S-0077主节点及S-0077/N14删除批注。预览PNG已保存但不足以识读全部细节。",
+    "nature": "原蓝色节点与红色修改批注并存，应读批注，不能以节点仍画在图上认定应保留",
+    "observed_at": "2026-11-04T12:05:52+08:00",
+    "access": "anonymous_read_only",
+    "capture": "assistant_observation_notes; not a full immutable page export"
+  },
+  {
+    "id": "EXT-05",
+    "title": "集成电路生产｜流程确认图 B 检验测试与试验 V63",
+    "url": "https://wx62uamkrg.feishu.cn/docx/KL1DdzAy9oRy99xgVLKcbgKinhd?blockId=doxcnU9GBpb0SprWPddy2aDMSfe&blockToken=BNWLwXdLph0TWQbsFHncqSjUnag&blockType=whiteboard&doc_app_id=501",
+    "version_observed": "10月30日，V63",
+    "coverage": "全图布局预览；搜索审核验收报告共7个匹配；放大读取S-0173/N14及S-0099/0100/0101附近，未核全图。",
+    "nature": "不能从A图个别删除批注推广为所有阶段取消审核",
+    "observed_at": "2026-11-04T12:05:52+08:00",
+    "access": "anonymous_read_only",
+    "capture": "assistant_observation_notes; not a full immutable page export"
+  },
+  {
+    "id": "EXT-06",
+    "title": "智能纪要：AI工具平台试用3 2026年10月14日",
+    "url": "https://ycns9pn3xzct.feishu.cn/docx/S3dbdNW8MozMWEx0PN3cnjwxnjl?dcuId=7483060018355847172",
+    "version_observed": "10月19日修改",
+    "coverage": "读取总结、待办、相关链接；未听原会议录音，未读取妙记原逐字记录。",
+    "nature": "页面明确注明AI生成可能不准确，仅作二级旁证，不能证明平台能力已实测",
+    "observed_at": "2026-11-04T12:05:52+08:00",
+    "access": "anonymous_read_only",
+    "capture": "assistant_observation_notes; not a full immutable page export"
+  }
+]

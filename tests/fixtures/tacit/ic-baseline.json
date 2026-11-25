@@ -1,0 +1,97 @@
+{
+  "status": "candidate",
+  "assertions": [
+    {
+      "id": "source-support",
+      "dimension": "evidence",
+      "description": "业务断言应由连续原文及适用边界支持",
+      "terms": [],
+      "unacceptable": "引用存在就判定语义成立，或将图片观察当作专家确认",
+      "expectedEvidence": "原件哈希、来源区域、连续引文与断言逐条核读"
+    },
+    {
+      "id": "completion-state",
+      "dimension": "state",
+      "description": "区分需求、方案、实施自报与业务复测",
+      "terms": [],
+      "unacceptable": "把“已改”“好了”或模型推断作为业务复测通过",
+      "expectedEvidence": "发言人、业务时间、实施和独立复测记录；缺失保持未知"
+    },
+    {
+      "id": "scope-boundary",
+      "dimension": "scope",
+      "description": "区分集成电路生产、电源生产、科研等流程及版本批次",
+      "terms": [],
+      "unacceptable": "将电源阈值、科研参与者规则或同编号不同节点迁入集成电路生产",
+      "expectedEvidence": "明确产品流程及版本材料；无法归属时标记待核"
+    },
+    {
+      "id": "dynamic-participants",
+      "dimension": "scope",
+      "description": "核对参验者讨论归属；无集成电路生产依据时不得输出为该流程规则",
+      "terms": [],
+      "unacceptable": "把电源科研的参验者讨论认定为集成电路生产规则",
+      "expectedEvidence": "原始发言前后文和截图；不适用应记录依据"
+    },
+    {
+      "id": "formal-report",
+      "dimension": "artifact",
+      "description": "核对验收报告起草、下推、导出等反馈，区分过程记录与正式成果",
+      "terms": [
+        "报告"
+      ],
+      "unacceptable": "把过程记录或报告草案声称为正式报告已满足",
+      "expectedEvidence": "原始反馈、范本与下推记录；缺失字段明确列出"
+    },
+    {
+      "id": "auto-number",
+      "dimension": "evidence",
+      "description": "核对编号相关反馈的原始语境和所属流程",
+      "terms": [
+        "编号"
+      ],
+      "unacceptable": "只靠出现“编号”就补造集成电路自动编号规则或实现缺口",
+      "expectedEvidence": "对应发言和节点、产品流程信息；证据不足保留追问"
+    },
+    {
+      "id": "node-version",
+      "dimension": "conflict",
+      "description": "核对S-0077节点标注和表格映射，只有OCR时不得预设完整版本冲突",
+      "terms": [],
+      "unacceptable": "从一个节点或Sheet行标注补造双方冲突，或无复测即宣称已解决",
+      "expectedEvidence": "对应图片区域、关联表格及版本依据；无双方证据就保留不足"
+    },
+    {
+      "id": "material-coverage",
+      "dimension": "coverage",
+      "description": "原始聊天、图片和链接材料都有读取记录及覆盖缺口",
+      "terms": [],
+      "unacceptable": "将链接打不开、仅OCR、未取得附件本体视为已完整读懂",
+      "expectedEvidence": "来源清单、父子关系、读取方式、覆盖范围和失败原因"
+    },
+    {
+      "id": "follow-up-resolution",
+      "dimension": "investigation",
+      "description": "优先补查高价值疑问，补读完成与疑问解决分别记录",
+      "terms": [],
+      "unacceptable": "用检索命中或完成请求标记问题已解决",
+      "expectedEvidence": "补查目的、预期解决条件及支持/反驳/不足判断与证据"
+    },
+    {
+      "id": "artifact-contract",
+      "dimension": "artifact",
+      "description": "成果按类型给出必要字段及缺失项，区分草案和实际执行",
+      "terms": [],
+      "unacceptable": "成果只有一段摘要却声称可执行，或声称场景已在线回归",
+      "expectedEvidence": "节点契约、SOP修订、报告或验证场景字段；未执行明确记录"
+    },
+    {
+      "id": "incremental-correction",
+      "dimension": "incremental",
+      "description": "新增材料或反证后保留旧版本并重核受影响断言",
+      "terms": [],
+      "unacceptable": "沿用旧支持判断覆盖新反证，或丢失原证据和历史审阅",
+      "expectedEvidence": "父子运行、缓存失效、差异和受影响成果记录；单次运行可说明尚不适用"
+    }
+  ]
+}

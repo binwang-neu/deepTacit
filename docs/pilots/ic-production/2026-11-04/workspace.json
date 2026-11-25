@@ -1,0 +1,11 @@
+{
+  "project": "ic-production",
+  "database": "/Users/wangbin/Documents/dsh-superagent-prototype/.artifacts/tacit/pilots/ic-production/state/tacit.sqlite",
+  "caseId": "work-73c8536753a28761d3848ebc45658fa68f55f4ca96d98425560b67049cf94a1b",
+  "resultId": "result-64bfad955ad38994d47cce6a633ffa4241c0c7a477e592830822d4e9621f7274",
+  "sourceCount": 10,
+  "contentCharacters": 10501,
+  "url": "http://127.0.0.1:4321/?case=work-73c8536753a28761d3848ebc45658fa68f55f4ca96d98425560b67049cf94a1b&result=result-64bfad955ad38994d47cce6a633ffa4241c0c7a477e592830822d4e9621f7274#output",
+  "origin": "manual_entry",
+  "apiCalls": 0
+}

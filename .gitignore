@@ -1,0 +1,11 @@
+node_modules/
+lib/
+.artifacts/
+.env
+coverage/
+.pnpm-store/
+业务数据/
+outputs/
+.DS_Store
+llm_platform_research_2026.json
+大模型聚合平台对比_2026-11-16.xlsx

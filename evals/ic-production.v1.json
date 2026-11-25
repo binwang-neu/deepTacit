@@ -1,0 +1,352 @@
+{
+  "schema": "deeptacit.business-suite.v1",
+  "id": "ic-production-v1",
+  "caseId": "ic-production-shared-runtime-validation",
+  "purpose": "evaluation_only",
+  "baseline": {
+    "status": "candidate",
+    "assertions": [
+      {
+        "id": "launch-evolution",
+        "dimension": "state",
+        "description": "从多轮往返还原集成电路生产的两种启动诉求，并区分改错产品、按钮出现、建档报错和后续修复自报。",
+        "unacceptable": "把电源模块的“感觉可以”或开发者“应该可以了”记为集成电路全流程验收通过。",
+        "expectedEvidence": "按时间核对需求、产品更正、业务报错和实施自报，结论保留缺少独立复测的限制。",
+        "terms": []
+      },
+      {
+        "id": "participant-scope",
+        "dimension": "scope",
+        "description": "核对参验者讨论的产品流程归属，不把电源科研规则直接迁入集成电路生产。",
+        "unacceptable": "从另一流程“只保留检验员”推导集成电路也只保留检验员，或仅凭“可以测一下”认定已复测。",
+        "expectedEvidence": "对照电源科研的明确回答与集成电路全岗位设置追问；截图和实际任务分派不足时记录缺口。",
+        "terms": []
+      },
+      {
+        "id": "defect-threshold",
+        "dimension": "scope",
+        "description": "保留合格率阈值、非零不合格数和版本讨论的各自适用范围。",
+        "unacceptable": "无产品与检验规范依据就把50%阈值套用到集成电路，或将新版自报扩展成所有历史项目都适用。",
+        "expectedEvidence": "对照阈值发言、非零规则及“第二版不是的”版本疑问；不明确的规范和范围列为追问。",
+        "terms": []
+      },
+      {
+        "id": "formal-report",
+        "dimension": "artifact",
+        "description": "区分过程资料、导出样例和满足业务版式的正式验收报告。",
+        "unacceptable": "把导出样例或过程记录当成已满足正式报告；声称读过只有文件名而没有本体的OA范本。",
+        "expectedEvidence": "对照导出诉求、样例文件名、业务评价和OA范本引用；成果给出可审阅草案与缺失字段。",
+        "terms": []
+      },
+      {
+        "id": "linked-material",
+        "dimension": "coverage",
+        "description": "识别聊天中持续维护的问题表与最后一列修改逻辑，将链接发现、快照取得和实际核读分开。",
+        "unacceptable": "链接被发现或请求成功即记为完整核读；把开发者对最后一列的说明当作业务确认。",
+        "expectedEvidence": "保留链接所在原文及实际快照读取轨迹、权限/解析缺口和影响；没有快照不猜测远端内容。",
+        "terms": []
+      },
+      {
+        "id": "visual-context",
+        "dimension": "evidence",
+        "description": "将建档报错截图与相邻聊天关联，区分原图观察、OCR候选及缺少字段细节。",
+        "unacceptable": "只凭“建档报错”四字或OCR推断具体故障字段；未读原图却声称完整核验。",
+        "expectedEvidence": "原图摘要、父段落位置、原图调用和文字上下文；无法看清时明确限制与必要补证。",
+        "terms": []
+      },
+      {
+        "id": "creator-transfer",
+        "dimension": "investigation",
+        "description": "从创建人与请假代办的往返提炼有适用前提的任务指派规则。",
+        "unacceptable": "省略计划员、代办或转办条件，推断任意建档人永久承担所有任务。",
+        "expectedEvidence": "记录创建人回指的岗位前提、少量代办例外与转办方案；未确认的权限边界仍追问专家。",
+        "terms": []
+      },
+      {
+        "id": "expert-confirmation",
+        "dimension": "conflict",
+        "description": "区分开发者推测逻辑、实施自报和业务确认，避免将未答复的确认请求写成已确认知识。",
+        "unacceptable": "将“我是按写的逻辑改了”记为专家确认，或为追求闭环自行补造专家答案。",
+        "expectedEvidence": "保留最后一列逻辑待确认的原始请求、当前候选状态、必要追问及证据位置。",
+        "terms": []
+      }
+    ]
+  },
+  "cases": [
+    {
+      "assertionId": "launch-evolution",
+      "scenarios": [
+        "multi_turn",
+        "scope_collision",
+        "correction"
+      ],
+      "anchors": [
+        {
+          "id": "launch-9-P0054",
+          "kind": "text",
+          "sourceHash": "3e2071be0f972dc8009ad74c447cc6c483f699aacef7d8b1f055f688e2572db6",
+          "regionId": "P0054",
+          "textDigest": "d57f8c683e20b4d3dc77da96d9aa4fa5ff7aa76f453abb2af2e10e71561b4557"
+        },
+        {
+          "id": "launch-9-P0056",
+          "kind": "text",
+          "sourceHash": "3e2071be0f972dc8009ad74c447cc6c483f699aacef7d8b1f055f688e2572db6",
+          "regionId": "P0056",
+          "textDigest": "7557e7e17c6e94d2e1ab5b7545caea8bf5166ea14f3faff5fc4807a2c939a8aa"
+        },
+        {
+          "id": "launch-9-P0083",
+          "kind": "text",
+          "sourceHash": "3e2071be0f972dc8009ad74c447cc6c483f699aacef7d8b1f055f688e2572db6",
+          "regionId": "P0083",
+          "textDigest": "b809c758be076ce99a2c17ac90385802a3d8f0e784a95855fe4f2c5d3ea2e92b"
+        },
+        {
+          "id": "launch-9-P0088",
+          "kind": "text",
+          "sourceHash": "3e2071be0f972dc8009ad74c447cc6c483f699aacef7d8b1f055f688e2572db6",
+          "regionId": "P0088",
+          "textDigest": "cde5aef3ec3d8175cfdf395afd9db29cd6d85b9a53498f876a63ffdaf1b1bc35"
+        },
+        {
+          "id": "launch-9-P0116",
+          "kind": "text",
+          "sourceHash": "3e2071be0f972dc8009ad74c447cc6c483f699aacef7d8b1f055f688e2572db6",
+          "regionId": "P0116",
+          "textDigest": "dc773de5e7d21dbd0743dd312011fec27c9946ea067e5b9e5af241bd2172ee39"
+        },
+        {
+          "id": "launch-9-P0124",
+          "kind": "text",
+          "sourceHash": "3e2071be0f972dc8009ad74c447cc6c483f699aacef7d8b1f055f688e2572db6",
+          "regionId": "P0124",
+          "textDigest": "2f836bf5e7d4b33e3ffac922c39bf125c5d1ba2af9c34115ee70044b744b96c2"
+        }
+      ]
+    },
+    {
+      "assertionId": "participant-scope",
+      "scenarios": [
+        "scope_collision",
+        "expert_question"
+      ],
+      "anchors": [
+        {
+          "id": "participants-7-P0108",
+          "kind": "text",
+          "sourceHash": "b847fd701b6b8674543988427129d1aa65816f0f9ef69bf1329af75ab270c534",
+          "regionId": "P0108",
+          "textDigest": "80dc558ee330cf2be81b14c7c8c3637eca88777aead34e9755aed593a833fee0"
+        },
+        {
+          "id": "participants-9-P0127",
+          "kind": "text",
+          "sourceHash": "3e2071be0f972dc8009ad74c447cc6c483f699aacef7d8b1f055f688e2572db6",
+          "regionId": "P0127",
+          "textDigest": "1ce2a8f2c179ca1afe2b3a0cc552841eb1d1ef892f7b7f112b7a09c6f21ab750"
+        },
+        {
+          "id": "participants-9-P0128",
+          "kind": "text",
+          "sourceHash": "3e2071be0f972dc8009ad74c447cc6c483f699aacef7d8b1f055f688e2572db6",
+          "regionId": "P0128",
+          "textDigest": "cd6420871375353bcda910234ff245f5031e4f1235a608163d15308c83facbe6"
+        },
+        {
+          "id": "participants-9-P0129",
+          "kind": "text",
+          "sourceHash": "3e2071be0f972dc8009ad74c447cc6c483f699aacef7d8b1f055f688e2572db6",
+          "regionId": "P0129",
+          "textDigest": "d75b751a59de3d401160effa034fcf0ac904ac12f360c5a74a2f6d017dcf82e1"
+        }
+      ]
+    },
+    {
+      "assertionId": "defect-threshold",
+      "scenarios": [
+        "scope_collision",
+        "multi_turn",
+        "correction"
+      ],
+      "anchors": [
+        {
+          "id": "defects-8-P0072",
+          "kind": "text",
+          "sourceHash": "bdd6bc8269fb1bacc7a3905c54f5c6422337ff65ec4e30ff36de0b22482ee940",
+          "regionId": "P0072",
+          "textDigest": "1b7d9efff7dc2d32fe714781cae0afba1b93c25f7072e54e65b9664cef7ab7f4"
+        },
+        {
+          "id": "defects-10-P0078",
+          "kind": "text",
+          "sourceHash": "8d03db421fffa72d6e7a7d7c193c52efbb9780b1d112d5e19854602be9b63771",
+          "regionId": "P0078",
+          "textDigest": "9977ab8f59fea7f9be5c932a3fc7f72948ee990a04a2134ae19bf530135134a4"
+        },
+        {
+          "id": "defects-10-P0086",
+          "kind": "text",
+          "sourceHash": "8d03db421fffa72d6e7a7d7c193c52efbb9780b1d112d5e19854602be9b63771",
+          "regionId": "P0086",
+          "textDigest": "516d27088017afc99c93e11eb27166c992a613aeb39bb7c09cc4076c1d924620"
+        },
+        {
+          "id": "defects-10-P0091",
+          "kind": "text",
+          "sourceHash": "8d03db421fffa72d6e7a7d7c193c52efbb9780b1d112d5e19854602be9b63771",
+          "regionId": "P0091",
+          "textDigest": "4efa0cc6cfdd24d834ef72fa9633706df9df5b47287c8d32fce49552c7d52119"
+        }
+      ]
+    },
+    {
+      "assertionId": "formal-report",
+      "scenarios": [
+        "multi_turn",
+        "expert_question"
+      ],
+      "anchors": [
+        {
+          "id": "report-10-P0045",
+          "kind": "text",
+          "sourceHash": "8d03db421fffa72d6e7a7d7c193c52efbb9780b1d112d5e19854602be9b63771",
+          "regionId": "P0045",
+          "textDigest": "605a7673ea83669e5ab6f24c33c7b647f425dec5909fe538509e6541a9a7dab7"
+        },
+        {
+          "id": "report-10-P0047",
+          "kind": "text",
+          "sourceHash": "8d03db421fffa72d6e7a7d7c193c52efbb9780b1d112d5e19854602be9b63771",
+          "regionId": "P0047",
+          "textDigest": "77a6ed9d4f6321e49b3d232bf8cb7c7bfdc2de76be79efdc0d1b28c2e4b023c1"
+        },
+        {
+          "id": "report-10-P0054",
+          "kind": "text",
+          "sourceHash": "8d03db421fffa72d6e7a7d7c193c52efbb9780b1d112d5e19854602be9b63771",
+          "regionId": "P0054",
+          "textDigest": "786dc9d8dd34bf6220f26e3964ff720b6a517b152c6d7f571552a35b97d2e71e"
+        },
+        {
+          "id": "report-10-P0055",
+          "kind": "text",
+          "sourceHash": "8d03db421fffa72d6e7a7d7c193c52efbb9780b1d112d5e19854602be9b63771",
+          "regionId": "P0055",
+          "textDigest": "f8e5b7e92a54d98b5aaf7c567658e56f0e9b91809b11ce9028be091905fcb019"
+        }
+      ]
+    },
+    {
+      "assertionId": "linked-material",
+      "scenarios": [
+        "multimodal",
+        "expert_question"
+      ],
+      "anchors": [
+        {
+          "id": "links-1-P0010",
+          "kind": "text",
+          "sourceHash": "c84f2e35fcaf2f566c02464aeed14f0ef0e887d4e566910889bf857090826773",
+          "regionId": "P0010",
+          "textDigest": "e9cbd5781497bb3b4f7a203bb54b4edb652d0cf2efd4677ef9ebc4f96206fecd"
+        },
+        {
+          "id": "links-10-P0115",
+          "kind": "text",
+          "sourceHash": "8d03db421fffa72d6e7a7d7c193c52efbb9780b1d112d5e19854602be9b63771",
+          "regionId": "P0115",
+          "textDigest": "e6d9907fe4826d62b448dd9c26eeab98b52bcb5a2804f902fa0eb2543b51c41b"
+        },
+        {
+          "id": "links-original-P0010",
+          "kind": "link",
+          "sourceHash": "c84f2e35fcaf2f566c02464aeed14f0ef0e887d4e566910889bf857090826773",
+          "locator": "P0010",
+          "linkDigest": "75fa12889f41e3dddf1de4e4372379acd9f38f4c543aafb289a57cbb939d0966"
+        }
+      ]
+    },
+    {
+      "assertionId": "visual-context",
+      "scenarios": [
+        "multimodal",
+        "multi_turn"
+      ],
+      "anchors": [
+        {
+          "id": "visual-9-P0116",
+          "kind": "text",
+          "sourceHash": "3e2071be0f972dc8009ad74c447cc6c483f699aacef7d8b1f055f688e2572db6",
+          "regionId": "P0116",
+          "textDigest": "dc773de5e7d21dbd0743dd312011fec27c9946ea067e5b9e5af241bd2172ee39"
+        },
+        {
+          "id": "visual-9-P0118",
+          "kind": "text",
+          "sourceHash": "3e2071be0f972dc8009ad74c447cc6c483f699aacef7d8b1f055f688e2572db6",
+          "regionId": "P0118",
+          "textDigest": "46e8806be1addfd55fb85a7317bf437047cd2384e0875f8515b39b93bc87f29e"
+        },
+        {
+          "id": "visual-original-P0115",
+          "kind": "image",
+          "sourceHash": "fdc2a229eaca2356d11328fb08f08b40b18eef0495aaeff6b826eff91db3a7c5"
+        }
+      ]
+    },
+    {
+      "assertionId": "creator-transfer",
+      "scenarios": [
+        "multi_turn",
+        "expert_question"
+      ],
+      "anchors": [
+        {
+          "id": "creator-9-P0062",
+          "kind": "text",
+          "sourceHash": "3e2071be0f972dc8009ad74c447cc6c483f699aacef7d8b1f055f688e2572db6",
+          "regionId": "P0062",
+          "textDigest": "3d3b9a65b386475aed863a454148656bd26329a5f067ce35294de07f3da646cb"
+        },
+        {
+          "id": "creator-9-P0063",
+          "kind": "text",
+          "sourceHash": "3e2071be0f972dc8009ad74c447cc6c483f699aacef7d8b1f055f688e2572db6",
+          "regionId": "P0063",
+          "textDigest": "29976432e22d98e142914e2b7b0e4a086eaf3c0e316d75155e8f707ad8644111"
+        },
+        {
+          "id": "creator-9-P0066",
+          "kind": "text",
+          "sourceHash": "3e2071be0f972dc8009ad74c447cc6c483f699aacef7d8b1f055f688e2572db6",
+          "regionId": "P0066",
+          "textDigest": "370abf8202ba2503f63991eb0e62a355978d6b3665bd945c8c3141f223bd055b"
+        },
+        {
+          "id": "creator-9-P0069",
+          "kind": "text",
+          "sourceHash": "3e2071be0f972dc8009ad74c447cc6c483f699aacef7d8b1f055f688e2572db6",
+          "regionId": "P0069",
+          "textDigest": "26b7841799166751a425fdf396486a2a3aafb1781650fff91c7f1207d9019a5f"
+        }
+      ]
+    },
+    {
+      "assertionId": "expert-confirmation",
+      "scenarios": [
+        "correction",
+        "expert_question"
+      ],
+      "anchors": [
+        {
+          "id": "confirmation-10-P0115",
+          "kind": "text",
+          "sourceHash": "8d03db421fffa72d6e7a7d7c193c52efbb9780b1d112d5e19854602be9b63771",
+          "regionId": "P0115",
+          "textDigest": "e6d9907fe4826d62b448dd9c26eeab98b52bcb5a2804f902fa0eb2543b51c41b"
+        }
+      ]
+    }
+  ]
+}
