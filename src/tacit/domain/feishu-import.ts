@@ -17,11 +17,17 @@ export function feishuImportAnchor(value: string) {
   if (!match) throw new Error('Use an explicitly authorized feishu:<chatId>:<messageId> anchor; message links alone do not grant server access')
   return FeishuAnchorSchema.parse({ chatId: match[1], messageId: match[2] })
 }
+export interface FeishuHistoryProgress {
+  verified?: () => void
+  messages?: (processed: number, total: number) => void
+  coverage?: (result: { failedMessages: number; partial: boolean; permissionRequired: boolean }) => void
+  parsing?: () => void
+}
 /** A connection grants a conversation, whereas feishu: remains a single message closure. */
-export async function importFeishuConversation(value: string, state: string, signal: AbortSignal) {
+export async function importFeishuConversation(value: string, state: string, signal: AbortSignal, progress?: FeishuHistoryProgress) {
   if (!value.startsWith('feishu-chat:')) throw new Error('Explicit conversation authorization required')
   const anchor = feishuImportAnchor(value), reader = new FeishuMessageReader(serverFeishuOptions(state).options)
-  const history = await reader.history(anchor, signal)
+  const history = await reader.history(anchor, signal, 10, progress?.verified)
   const diagnostic = (content: string) => { try { return /^DeepTacit 连接测试 [a-f0-9]{24}$/.test(JSON.parse(content).text?.trim() ?? '') } catch { return false } }
   const messages = history.messages.filter(item => !item.deleted && item.sender?.sender_type !== 'app' && item.sender?.sender_type !== 'bot' && !diagnostic(item.body?.content ?? ''))
   const warnings = history.warnings.slice(), attempts: object[] = [], imported: Material[] = []
@@ -34,7 +40,9 @@ export async function importFeishuConversation(value: string, state: string, sig
     importedAt: new Date().toISOString(), parents: [], regions: [], warnings, coverage: history.unavailable ? 'permission_required' : 'partial', attachments: [], images: [], links: [],
     remote: { version: 1, provider: 'feishu', ...anchor } }
   let totalBytes = 0
-  for (const message of messages.slice(0, 100)) {
+  const selected = messages.slice(0, 100)
+  progress?.messages?.(0, selected.length)
+  for (const [index, message] of selected.entries()) {
     signal.throwIfAborted()
     try {
       const result = await importFeishuMessage('feishu:' + anchor.chatId + ':' + message.message_id, state, signal)
@@ -55,6 +63,7 @@ export async function importFeishuConversation(value: string, state: string, sig
       warnings.push('消息未展开：' + message.message_id + '；' + diagnostic.category)
       if (diagnostic.category === 'conversation_resource_size_limit') break
     }
+    progress?.messages?.(index + 1, selected.length)
   }
   source.regions = safeRegions([{ id: 'conversation-index', locator: 'conversation-index', text: JSON.stringify({
     scope: '仅当前授权会话；索引不是消息正文核读回执；测试消息不构成业务依据', partial: history.partial, ...(history.unavailable ? { unavailable: history.unavailable } : {}), messages: messages.map(item => ({
@@ -65,9 +74,12 @@ export async function importFeishuConversation(value: string, state: string, sig
   const cache = join(state, 'imports', 'feishu', domainDigest(['conversation', anchor])); mkdirSync(cache, { recursive: true, mode: 0o700 })
   const reportPath = join(cache, 'import-' + domainDigest(report) + '.json')
   writeFileSync(reportPath, JSON.stringify(report, null, 2), { flag: 'wx', mode: 0o600 })
+  progress?.coverage?.({ failedMessages: attempts.filter(item => 'state' in item && item.state === 'failed').length,
+    partial: history.partial || messages.length > 100 || attempts.length < selected.length, permissionRequired: !!history.unavailable })
   return { materials: [source, ...imported], report, reportPath }
 }
-const mimeKinds: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'application/pdf': 'pdf' }
+const mimeKinds: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'application/pdf': 'pdf',
+  'application/zip': 'zip', 'application/x-zip-compressed': 'zip' }
 /** Region identity denotes an occurrence, while messageKey retains the original identity. */
 export function feishuMessageRegions(messages: FeishuMessageSnapshot['messages']): Region[] {
   const counts = new Map<string, number>(), occurrences = new Map<string, number>()
@@ -88,8 +100,8 @@ function fixed(blobs: string, bytes: Buffer, kind: string) {
   if (bytesHash(readFileSync(blob)) !== hash) throw new Error('Feishu original snapshot digest mismatch')
   return { hash, blob, id: 'material-' + hash + '-' + kind }
 }
-export async function importFeishuMessage(value: string, state: string, signal: AbortSignal) {
-  const anchor = feishuImportAnchor(value), configuration = serverFeishuOptions(state), reader = new FeishuMessageReader(configuration.options)
+export async function importFeishuMessage(value: string, state: string, signal: AbortSignal, configuration = serverFeishuOptions(state)) {
+  const anchor = feishuImportAnchor(value), reader = new FeishuMessageReader(configuration.options)
   const snapshot = await reader.read(anchor, signal)
   const blobs = join(state, 'blobs'); mkdirSync(blobs, { recursive: true, mode: 0o700 })
   const original = Buffer.from(JSON.stringify({ version: snapshot.version, anchor, messages: snapshot.messages, resources: snapshot.resources, warnings: snapshot.warnings }, null, 2))

@@ -1,3 +1,15 @@
+/** The same button boxes and visible glyph bounds in server and embedded workbenches. */
+export const knowledgeToolbarStyles = `
+.dt-exact .dt-knowledge-tool-actions button{display:grid;place-items:center;width:32px;height:30px;min-height:30px;padding:0;border:0;border-radius:7px;background:transparent;color:#8b9986;transition:background .15s,color .15s}
+.dt-exact .dt-knowledge-tool-actions button:hover{background:#e1e9db;color:var(--green)}
+.dt-exact .dt-knowledge-tool-actions button:is([aria-pressed="true"],[aria-expanded="true"]){background:#fff;color:var(--green);box-shadow:0 1px 4px #263c3412}
+.dt-exact .dt-knowledge-tool-actions .icon{display:block;width:17px;height:17px}
+.dt-exact .dt-knowledge-tool-actions .icon>*{vector-effect:non-scaling-stroke;stroke-width:1.2px;transform-box:view-box;transform-origin:center}
+/* Fit the 20×16 tray and 17×17 magnifier to the other glyphs' centered 18×18 bounds. */
+.dt-exact .dt-knowledge-tool-actions [data-knowledge-lifecycle-filter="active"] .icon>*{transform:scale(.9,1.125)}
+.dt-exact .dt-knowledge-tool-actions [data-tacit-search-toggle] .icon>*{transform:scale(1.058824) translate(-.5px,-.5px)}
+`
+
 /** Shared by server-rendered pages and the embedded client, including older live documents. */
 export const currentWorkLoadingStyles = `
 .dt-work-card.running .dt-work-dot{box-sizing:border-box;width:20px;height:20px;margin-top:0;align-self:center;background:transparent;border:3px solid #d6e5db;border-top-color:#2e5946;border-right-color:#2e5946;box-shadow:0 0 0 4px #edf4ec;animation:dt-work-spin .85s linear infinite}
@@ -31,8 +43,6 @@ export const currentWorkLoadingStyles = `
 .dt-work-progress-inline progress{display:block;appearance:none;min-width:35px;max-width:125px;flex:1;height:4px;border:0;border-radius:4px;overflow:hidden;background:#e1e8dc;accent-color:#50755a}
 .dt-work-progress-inline progress::-webkit-progress-bar{background:#e1e8dc}.dt-work-progress-inline progress::-webkit-progress-value{background:#50755a}.dt-work-progress-inline progress::-moz-progress-bar{background:#50755a}
 .dt-work-progress-state{color:#909b87;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dt-work-strip-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0 0 22px;font-size:10px;line-height:18px}
-.dt-work-strip-actions .wb-actions{margin:0}.dt-work-strip-actions .button{font-size:10px;min-height:25px;padding:3px 8px}.dt-work-recovery-note{color:#927447}
 @media(max-width:540px){.dt-work-strip .dt-work-heading h2{display:none}.dt-work-strip .dt-work-heading{gap:8px}.dt-work-strip-nav{gap:8px}.dt-work-progress-inline{gap:7px}.dt-work-progress-state{font-size:9px}}
 .dt-notification-center{position:relative;margin:0;flex:none}
 .dt-notification-center>summary{position:relative;display:flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border-radius:7px;color:#718066;list-style:none;cursor:pointer}

@@ -7,14 +7,31 @@ import type { Runtime } from '../src/app/runtime.ts'
 import { Store } from '../src/app/store.ts'
 import { DomainRepository, domainDigest } from '../src/tacit/domain/repository.ts'
 import { DomainCommands } from '../src/tacit/domain/commands.ts'
+import { modelRecoveryPlans, recoverModelTask, sharedCoordinatorRecoveryPlan } from '../src/tacit/domain/model-recovery.ts'
 import { BudgetLedger } from '../src/tacit/domain/budget.ts'
 import { collectFeishuGroup } from '../src/tacit/domain/feishu-collection.ts'
 import { captureSubscribedTrigger, connectReadObservation, observationProgress, reconcileObservedInbox, sourceSubscriptionStatus, observations, recordObservedTrigger, observationCapability } from '../src/tacit/domain/observations.ts'
 import { observationRevisionImpact } from '../src/tacit/domain/impact.ts'
-import type { Trigger } from '../src/core/index.ts'
-import type { Material } from '../src/tacit/execution/types.ts'
+import { Engine, type Ticket, type Trigger } from '../src/core/index.ts'
+import { OutputSchema, type Material } from '../src/tacit/execution/types.ts'
 import { delegationEnvironment } from '../src/tacit/domain/delegation-view.ts'
 import type { WorkCase } from '../src/tacit/model.ts'
+import { JSDOM } from 'jsdom'
+import * as linkAccess from '../src/tacit/domain/link-access.ts'
+import { feishuTrigger, historyEvent } from '../src/sources/feishu-trigger.ts'
+import { observationAcquisition } from '../src/tacit/domain/observations.ts'
+import { revisionChanges } from '../src/tacit/domain/impact.ts'
+import { materialSnapshot } from '../src/tacit/domain/materials.ts'
+import { savedMaterials } from '../src/tacit/domain/workbench-materials.ts'
+import { skillResultCards } from '../src/tacit/skills/download-view.ts'
+import { revalidationSection } from '../src/tacit/domain/workbench-revalidation.ts'
+import { revalidationItems } from '../src/tacit/domain/revalidation.ts'
+import { delegationActions } from '../src/tacit/domain/delegation-actions.ts'
+import { domainTrigger } from '../src/tacit/domain/source.ts'
+import { domainTools } from '../src/tacit/domain/tools.ts'
+import { TacitBindings } from '../src/tacit/domain/bindings.ts'
+import { claimTargets } from '../src/tacit/domain/publication.ts'
+import type { DomainRevision } from '../src/tacit/domain/contracts.ts'
 vi.mock('../src/tacit/domain/link-access.ts', async original => ({ ...await original<typeof import('../src/tacit/domain/link-access.ts')>(),
   serverLinkOptions: () => ({ options: { app: { id: 'synthetic-app', secret: 'fixture-value' } }, generation: 'fixture' }) }))
 let directory: string, store: Store, repo: DomainRepository, commands: DomainCommands, runtime: Runtime, caseId: string
@@ -254,4 +271,187 @@ test('live source receipts do not load material bodies or traverse the full revi
   expect(sourceSubscriptionStatus(runtime,repo,caseId)[0]).toMatchObject({connection:'在线收件',pendingCount:1})
   expect(read.mock.calls.length).toBeGreaterThan(0)
   expect(read.mock.calls.every(([,kind])=>['source_observation','source_observation_message','source_observation_review'].includes(kind!))).toBe(true)
+})
+
+test.each(['support', 'counterexample'] as const)('Feishu %s reaches only its pinned conclusion, with original evidence and independent verification', async changeKind => {
+  direct = false
+  const watch = connect()
+  const scope = { process: '验收', product: '测试板卡', stage: '复验', batch: 'B2', sopVersion: '2', node: '复验意见' }
+  const oldCitation = { sourceId: 'source', regionId: 'om_anchor', quote: 'synthetic original' }
+  const finding = { key: 'acceptance', title: '复验意见', statement: '以当前实际参验名单为准。', kind: 'rule' as const,
+    scope, citations: [oldCitation], counterEvidence: [], uncertainty: '异常场景尚未核对', relation: 'new' as const, relatedKey: '', verification: 'candidate' as const }
+  const target = repo.write({ key: 'known-target', caseId, objectId: 'knowledge-' + domainDigest(['acceptance', finding.key, scope]), kind: 'knowledge',
+    expectedRevision: 0, inputSnapshot: 'old', actor: 'old-author', origin: 'agent', value: finding })
+  const sibling = repo.write({ key: 'known-sibling', caseId, objectId: 'unrelated-knowledge', kind: 'knowledge', expectedRevision: 0,
+    inputSnapshot: 'old', actor: 'old-author', origin: 'agent', value: { ...finding, key: 'label-format', title: '标签格式' } })
+  const output = { matters: [], knowledge: [finding, sibling.value], artifacts: [], questions: [], limitations: ['合成材料'] }
+  const owner = repo.write({ key: 'old-owner', caseId, objectId: 'original-candidate', kind: 'candidate', expectedRevision: 0,
+    inputSnapshot: materialSnapshot(repo, caseId, ['source']), actor: 'old-author', origin: 'agent',
+    value: { matterId: 'acceptance', inputSourceIds: ['source'], componentRevisionIds: [target.id, sibling.id], output } })
+  const skill = repo.write({ key: 'test-skill', caseId, objectId: 'skill-candidate-acceptance', kind: 'skill_candidate', expectedRevision: 0,
+    inputSnapshot: 'old', actor: 'old-author', origin: 'agent', value: { knowledgeRevisionIds: [target.id] } })
+  const attachmentBody = changeKind === 'support' ? '复验名单须额外记录发起时点。' : '返工复验必须另记现场见证人。'
+  const asset = { file_key: 'file_fix', file_name: '复验说明.txt' }
+  const closeTransport = vi.spyOn(linkAccess, 'serverFeishuOptions').mockReturnValue({ generation: 'synthetic-generation',
+    options: { profile: '', token: 'synthetic-token', addresses: async () => ['8.8.8.8'], transport: async url => {
+      if (String(url).includes('/resources/')) return new Response(attachmentBody, { headers: { 'Content-Type': 'text/plain' } })
+      return Response.json({ code: 0, data: { items: [{ message_id: 'om_followup', chat_id: 'oc_fixture', msg_type: 'file',
+        body: { content: JSON.stringify(asset) } }] } })
+    } } })
+  try {
+    // Seed another later, unrelated authorized source to detect accidental case-wide expansion.
+    const unrelated = repo.write({ key: 'other-intake', caseId, objectId: 'unrelated-material', kind: 'material', expectedRevision: 0,
+      inputSnapshot: 'fixture', actor: 'fixture', origin: 'user', value: { ...(repo.latest(caseId, 'source')!.value as Material), id: 'unrelated-material' } })
+    const current = repo.latest(caseId, caseId)!, originalMandate = repo.mandate((current.value as { mandateId: string }).mandateId)!
+    repo.authorize({ ...originalMandate, id: 'fixture-source-scope', coordinationOnly: undefined, sourceIds: ['source', unrelated.objectId] })
+    repo.write({ key: 'fixture-case-scope', caseId, objectId: caseId, kind: 'case', expectedRevision: current.revision,
+      inputSnapshot: current.inputSnapshot, actor: 'fixture', origin: 'user', value: { ...current.value as object, mandateId: 'fixture-source-scope' } })
+    const created = Date.now(), live = { message_id: 'om_followup', chat_id: 'oc_fixture', chat_type: 'group', sender_id: 'fixture-user',
+      sender_type: 'user', create_time: String(created), content: '旧附件通知' }
+    const first = feishuTrigger(live, 'fixture-bot', 'synthetic-app')!
+    collectFeishuGroup(runtime, repo, first)
+    const edited = feishuTrigger(historyEvent({ ...live, body: { content: JSON.stringify(asset) }, sender: { id: 'fixture-user', sender_type: 'user' },
+      update_time: String(created + 1000) }, 'oc_fixture', false), 'fixture-bot', 'synthetic-app')!
+    collectFeishuGroup(runtime, repo, edited); collectFeishuGroup(runtime, repo, edited); collectFeishuGroup(runtime, repo, first)
+    const receipts = repo.revisions(caseId, 'source_observation_message')
+    expect(receipts).toHaveLength(2)
+    expect(receipts[1]).toMatchObject({ objectId: receipts[0]!.objectId, revision: 2, value: { chatId: 'oc_fixture', contentVersion: String(created + 1000) } })
+    const eventId = 'evt-' + domainDigest([receipts[1]!.id, 'source.observed'])
+    await expect(commands.observe({ eventId: 'evt-' + domainDigest([receipts[0]!.id, 'source.observed']), action: 'acquire', reason: '过期版本' }, runtime.lifetime)).rejects.toThrow('已有新版本')
+    const assessment = { changeKind, relatedRevisionIds: [target.id], evidenceRevisionIds: [receipts[1]!.id], rationale: '飞书附件补充实际适用条件', unresolvedQuestions: [] }
+    const reply = await commands.observe({ eventId, action: 'acquire', reason: assessment.rationale, assessment }, runtime.lifetime)
+    expect(await commands.observe({ eventId, action: 'acquire', reason: assessment.rationale, assessment }, runtime.lifetime)).toMatchObject({ replayed: true })
+    const review = repo.revision(reply.reviewRevisionId!)!, acquired = observationAcquisition(review)!
+    expect(acquired.targetRevisionIds).toEqual([target.id])
+    const materials = acquired.materialRevisionIds.map(id => repo.revision(id)!)
+    const original = materials.find(row => (row.value as Material).remote?.messageId === 'om_followup' && !(row.value as Material).remote?.resourceKey)!
+    const attachment = materials.find(row => (row.value as Material).remote?.resourceKey === asset.file_key)!
+    expect((attachment.value as Material).parents[0]?.sourceId).toBe(original.objectId)
+    expect((attachment.value as Material).regions[0]?.text).toContain(attachmentBody)
+    expect(observationProgress(repo, caseId, watch.revision.objectId)).toMatchObject({ receivedCount: 2, acquiredCount: 1, readCount: 0, pendingCount: 0 })
+    expect(delegationEnvironment(repo, caseId, 'fixture', true, undefined, undefined, 'oc_fixture')).toContain('旧附件通知')
+    expect(Date.parse(review.at) - Date.parse(receipts[1]!.at)).toBeGreaterThanOrEqual(0)
+    const preview = new JSDOM(savedMaterials(repo, caseId, new URLSearchParams({ sourceCategory: 'feishu', sourceChat: 'oc_fixture', source: attachment.id }))).window.document
+    expect(preview.querySelector('#material-preview')?.textContent).toContain(attachmentBody)
+    expect(preview.querySelector('#material-preview a')?.getAttribute('href')).toContain('source=' + original.id)
+    expect(new JSDOM(revalidationSection(repo, caseId)).window.document.querySelector('a[href*="' + attachment.id + '"]')).not.toBeNull()
+    expect(revisionChanges(repo, caseId, sibling.id)).toHaveLength(0)
+    expect(revisionChanges(repo, caseId, skill.id)).toContainEqual(expect.objectContaining({ causeId: review.id }))
+    expect(skillResultCards(repo, caseId)).toContain('依据待复核')
+
+    const engine = new Engine({ repo: store, policy: () => ({ version: 'fixture', paused: false, evalTimeoutMs: 1000,
+      admitsInferred: () => true, revalidate: () => true, gate: () => ({ admissible: true, strength: 'explicit', basis: { via: 'listed' } }) }),
+      scope: runtime.sources, assessor: { request() {} }, executor: { start() {}, stop() {}, deliver() {} },
+      outbox: { send() {}, status: () => undefined, withdraw() {} } })
+    Object.assign(runtime, { engine, masterId: 'main' })
+    const toolsFor = (id: string, ticket?: Ticket) => {
+      const tools = domainTools(runtime, repo, {} as never, { id } as never, ticket, false, commands)
+      return (name: string, input: unknown) => {
+        const tool = tools.find(item => item.name === name)!
+        return tool.execute(tool.schema.parse(input), runtime.lifetime)
+      }
+    }
+    const main = toolsFor('main')
+    const updateEvent = repo.event('evt-' + domainDigest([acquired.result.revisionId, 'material.changed']))!
+    engine.receive(domainTrigger(updateEvent))
+    await expect(main('tacit_route', { triggerId: updateEvent.id, decision: 'accept', role: 'investigator', title: '范围过宽', reason: '不走全案调查' }))
+      .rejects.toThrow('已定位具体结论')
+    const projected = delegationActions(repo, updateEvent.id, runtime).nextActions
+    expect(projected.map(item => [item.tool, item.arguments.targetRevisionId])).toEqual([['tacit_advance', target.id]])
+    const request = (await main(projected[0]!.tool, projected[0]!.arguments) as { result: DomainRevision }).result
+    const requestEvent = repo.event('evt-' + domainDigest([request.id, 'investigation.requested']))!
+    engine.receive(domainTrigger(requestEvent))
+    const bindings = new TacitBindings()
+    Object.assign(bindings, { repository: repo, runtime })
+    const launch = async (arguments_: unknown) => {
+      const { ticketId } = await main('tacit_route', arguments_) as { ticketId: string }
+      const ticket = store.tickets.get(ticketId)!, assignment = ticket.assignments.at(-1)!
+      bindings.beforeLaunch(ticket, assignment); engine.assignmentStarted(ticket.id, assignment.id)
+      const binding = repo.binding(ticket.id, assignment.id)!
+      return { binding, call: toolsFor(binding.sessionId, store.tickets.get(ticketId)) }
+    }
+    const route = delegationActions(repo, updateEvent.id, runtime).nextActions[0]!
+    expect(route.arguments).toMatchObject({ triggerId: requestEvent.id, role: 'investigator' })
+    const investigator = await launch(route.arguments)
+    expect(investigator.binding.sourceIds?.sort()).toEqual(['source', ...materials.map(item => item.objectId)].sort())
+    expect(investigator.binding.revalidationRevisionId).toBe(target.id)
+    const newRegion = (attachment.value as Material).regions[0]!
+    const evidence = { sourceId: attachment.objectId, regionId: newRegion.id, quote: attachmentBody }
+    const revised = { ...output, knowledge: [{ ...finding, statement: attachmentBody, citations: [evidence, oldCitation],
+      relation: 'corrects', relatedKey: finding.key }] }
+    const proposal = { key: 'new-conclusion', objectId: owner.objectId, expectedRevision: owner.revision, output: revised }
+    await expect(investigator.call('tacit_propose', { ...proposal, output: { ...revised, knowledge: [...revised.knowledge, sibling.value] } })).rejects.toThrow('只复核指定结论')
+    await expect(investigator.call('tacit_propose', proposal)).rejects.toThrow('Read each')
+    await investigator.call('tacit_read', { sourceId: attachment.objectId, regionId: newRegion.id })
+    await investigator.call('tacit_read', { sourceId: 'source', regionId: oldCitation.regionId })
+    const proposed = await investigator.call('tacit_propose', proposal) as DomainRevision
+    expect(revalidationItems(repo, caseId).some(item => item.revisionId === target.id)).toBe(true)
+    const verifyEvent = repo.event('evt-' + domainDigest([proposed.id, 'candidate.submitted']))!
+    engine.receive(domainTrigger(verifyEvent))
+    const verifier = await launch({ triggerId: verifyEvent.id, decision: 'accept', role: 'verifier', title: '独立核验', reason: '核读飞书附件' })
+    expect(verifier.binding.sessionId).not.toBe(investigator.binding.sessionId)
+    const verification = { key: 'verify-conclusion', candidateRevisionId: proposed.id, verdict: 'supported', reason: '样本逐项核验',
+      citations: [evidence, oldCitation], checks: claimTargets(OutputSchema.parse(revised)).map(item => ({ ...item, verdict: 'supported', reasoning: '官方附件与原规则', citations: [evidence, oldCitation] })) }
+    await expect(verifier.call('tacit_verify', verification)).rejects.toThrow('Read each')
+    await verifier.call('tacit_read', { sourceId: 'source', regionId: oldCitation.regionId })
+    await verifier.call('tacit_read', { sourceId: attachment.objectId, regionId: newRegion.id })
+    await verifier.call('tacit_verify', verification)
+    expect(revalidationItems(repo, caseId).map(item => item.revisionId)).not.toContain(target.id)
+    expect(revalidationItems(repo, caseId).map(item => item.revisionId)).toContain(skill.id)
+    expect(repo.latest(caseId, sibling.objectId)?.id).toBe(sibling.id)
+    expect(observationProgress(repo, caseId, watch.revision.objectId).readCount).toBeGreaterThan(0)
+    const dispatched = store.tickets.list().map(item => item.origin.triggerId)
+    expect(dispatched.sort()).toEqual([requestEvent.id, verifyEvent.id].sort())
+  } finally { closeTransport.mockRestore() }
+})
+
+test('a received Feishu message exposes the official read failure without saving a body or dispatching a review', async () => {
+  direct = false
+  const watch = connect()
+  const transport = vi.spyOn(linkAccess, 'serverFeishuOptions').mockReturnValue({ generation: 'synthetic-generation',
+    options: { profile: '', token: 'synthetic-token', addresses: async () => ['8.8.8.8'],
+      transport: async () => new Response(null, { status: 403 }) } })
+  try {
+    collectFeishuGroup(runtime, repo, incoming())
+    const receipt = repo.revisions(caseId, 'source_observation_message')[0]!
+    const input = { eventId: 'evt-' + domainDigest([receipt.id, 'source.observed']), action: 'acquire', reason: '需要正式原件' }
+    const result = await commands.observe(input, runtime.lifetime)
+    expect(result.acquisitionFailure).toContain('飞书未授予该消息的读取权限')
+    expect(await commands.observe(input, runtime.lifetime)).toEqual(result)
+    expect(repo.revisions(caseId, 'material')).toHaveLength(1)
+    expect(observationProgress(repo, caseId, watch.revision.objectId)).toMatchObject({ acquiredCount: 0, readCount: 0 })
+    expect(delegationEnvironment(repo, caseId, 'fixture', true, undefined, undefined, 'oc_fixture')).toContain('飞书未授予该消息的读取权限')
+    expect(revalidationItems(repo, caseId)).toHaveLength(0)
+  } finally { transport.mockRestore() }
+})
+
+test('a foreign unknown coordinator call blocks B coordination only; B still captures events and runs a separately bound worker', () => {
+  direct = false
+  const watch = connect(), caseB = caseId
+  const caseA = commands.delegate({ key: 'isolation-other-goal', expectedRevision: 0, message: '另一个事项', actor: 'operator' }).caseId
+  const ledger = new BudgetLedger(store), budgetA = ledger.forCase(caseA)[0]!, budgetB = ledger.forCase(caseB)[0]!
+  const activity = () => ({ running: false })
+  const relay = vi.fn()
+  Object.assign(runtime, { masterId: 'main', sessions: { activity }, effects: { enqueue: relay } })
+  ledger.reserve({ callId: 'case-a-unknown', caseId: caseA, budgetId: budgetA.id, sessionId: 'main' }, 10, 5)
+  ledger.dispatch('case-a-unknown', 'fixture', 'fixture')
+  ledger.unknown('case-a-unknown')
+  expect(collectFeishuGroup(runtime, repo, incoming())).toBe('stored')
+  expect(observationProgress(repo, caseB, watch.revision.objectId)).toMatchObject({ pendingCount: 1, receivedCount: 1 })
+  expect(sourceSubscriptionStatus(runtime, repo, caseB)[0]).toMatchObject({ connection: '在线收件', processing: '收件继续 · 主 Agent 等待恢复授权' })
+  expect(repo.revisions(caseA, 'source_observation_message')).toHaveLength(0)
+  expect(sharedCoordinatorRecoveryPlan(runtime, repo, ledger, caseB)?.calls).toMatchObject([{ callId: 'case-a-unknown', caseId: caseA }])
+  expect(() => ledger.reserve({ callId: 'b-coordinator', caseId: caseB, budgetId: budgetB.id, sessionId: 'main' }, 10, 5)).toThrow(/unresolved provider result/)
+  expect(() => ledger.reserve({ callId: 'b-existing-worker', caseId: caseB, budgetId: budgetB.id, sessionId: 'worker-b', ticketId: 'ticket-b', assignmentId: 'assignment-b' }, 10, 5)).not.toThrow()
+  const access = { principalId: 'operator', principalLabel: 'operator', roles: ['approver'] as const }
+  const oldUnknown = ledger.call('case-a-unknown')!
+  recoverModelTask(runtime, repo, ledger, { key: 'isolated-allow-once', caseId: caseA, sessionId: 'main', actor: access.principalLabel,
+    expectedDigest: modelRecoveryPlans(runtime, repo, ledger, caseA)[0]!.digest, confirmation: 'retain-unknown-and-continue',
+    signature: { principalId: 'operator', principalLabel: 'operator', peerId: 'fixture', authenticator: 'harness-browser-session',
+      assurance: 'authenticated_local_operator', signedAt: new Date().toISOString() } }, access)
+  expect(ledger.call('case-a-unknown')).toMatchObject({ ...oldUnknown, retryAuthorization: { actor: access.principalLabel } })
+  expect(sharedCoordinatorRecoveryPlan(runtime, repo, ledger, caseB)).toBeUndefined()
+  expect(relay).toHaveBeenCalledTimes(1)
+  expect(relay.mock.calls[0]?.[2].text).toContain(caseA)
+  expect(relay.mock.calls[0]?.[2].text).not.toContain(caseB)
 })

@@ -87,7 +87,7 @@ export class Runtime extends Service implements SourceHost {
   private quiet = 0
   /** Recheck synchronously after account validation and before any settings commit. */
   assertRestartSafe(): void {
-    if (this.executor?.activeCount() || this.sessions && [this.masterId, ...this.sessions.status().sessions.map(s => s.sessionId)].some(id => this.sessions.activity(id).running))
+    if (this.executor?.activeCount() || this.sessions && [this.masterId, ...this.sessions.managedSessionIds()].some(id => this.sessions.activity(id).running))
       throw new Error('当前任务仍在运行，请待任务结束后连接或更换应用；已有连接保持不变')
     const db = this.store.db
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tacit_model_call'").get()
@@ -134,10 +134,11 @@ export class Runtime extends Service implements SourceHost {
         lifetime: this.lifetime,
         closing: () => this.closing(), environment,
         tools: (agent, ticket) => bindings
-          ? [...!ticket && bindings.coreMainTools ? mainTools(this.toolHost, agent) : [], ...bindings.tools(this, agent, ticket)]
+          ? [...!ticket && bindings.coreMainTools && !bindings.coordinatorCase?.(agent.id) ? mainTools(this.toolHost, agent) : [], ...bindings.tools(this, agent, ticket)]
           : ticket ? executorTools(this.toolHost, ticket) : mainTools(this.toolHost, agent),
         ...bindings ? { prompt: (agent: Agent, ticket?: Ticket) => bindings.prompt(this, agent, ticket), inheritedTools: bindings.inheritedTools,
-          decorateSession: bindings.decorateSession?.bind(bindings), admitRelay: bindings.admitRelay?.bind(bindings), skillEntries: () => [] } : {} })
+          decorateSession: bindings.decorateSession?.bind(bindings), admitRelay: bindings.admitRelay?.bind(bindings), skillEntries: () => [],
+          coordinatorCase: bindings.coordinatorCase?.bind(bindings), coordinatorRelay: bindings.coordinatorRelay?.bind(bindings), coordinatorDirectory: machine.stateDir } : {} })
       const policyChanged: EngineForSettings['policyChanged'] = (from, to, effects) => { this.engine.policyChanged(from, to, effects) }
       this.settings = new Settings({ store, sources, engine: { policyChanged }, health: board, context: ctx, lifetime: this.lifetime, sessions,
         ...bindings ? { policyFactory: (settings: import('../policy.ts').Settings) => bindings.policy(settings),
@@ -152,7 +153,7 @@ export class Runtime extends Service implements SourceHost {
           beforeLaunch: (ticket: Ticket, assignment: import('../core/index.ts').Assignment) => bindings.beforeLaunch(ticket, assignment) } : {} })
       this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, get deployment() { return setup.deployment }, effects,
         settings: () => store.settings(), paused: () => this.paused(), threadContext: trigger => sources.threadContext(trigger),
-        deliver: (id, text) => sessions.prompt(masterId, id, text, 'steer'),
+        deliver: (id, text, eventId) => sessions.steerCoordinator(id, text, eventId),
         candidateCard: candidate => bindings ? bindings.candidate(candidate) : candidateCard(links, candidate) })
       const outbox = this.outbox = new Outbox({ store, effects, sources, commands, paused: () => this.paused() })
       const { assessor, executor } = this
@@ -253,13 +254,15 @@ export class Runtime extends Service implements SourceHost {
       checkSetup: () => { setup.check() }, requestPass: () => { passes.request() }, models: () => this.ctx.sessionController.modelCatalog(),
       operations: () => this.bindings?.operations?.(this) ?? Promise.resolve(null) }
   }
+  /** Stable orchestration owner for a domain case. */
+  coordinatorId(caseId: string) { return this.bindings?.coordinatorId?.(caseId) ?? this.masterId }
   /** Idempotent stop; concurrent or repeated calls share the same shutdown promise. */
   stop(): Promise<void> { return this.stopping ??= this.shutdown() }
   private async shutdown(): Promise<void> {
     this.closingFlag = true; const passes = this.passes.stop(); this.stopped.abort()
     try {
       this.assessor.stop()
-      const ids = [this.masterId, ...this.store.tickets.list().map(ticket => workerSessionId(ticket.id))]
+      const ids = [...new Set([this.masterId, ...this.sessions.managedSessionIds(), ...this.store.tickets.list().map(ticket => workerSessionId(ticket.id))])]
       const agents = ids.map(id => this.ctx.agents.get(id as SessionId)).filter((agent): agent is Agent => agent !== undefined)
       for (const agent of agents) agent.cancel({ kind: 'user' }, { keepInbox: true })
       await Promise.allSettled([passes, this.effects.drain(), ...agents.map(agent => agent.whenIdle())])

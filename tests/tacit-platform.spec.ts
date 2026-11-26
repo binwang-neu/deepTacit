@@ -2,10 +2,12 @@ import * as feishuSetup from '../src/tacit/domain/feishu-connection.ts'
 import { draftScore } from '../src/tacit/media/score.ts'
 import * as skillViews from '../src/tacit/skills/view.ts'
 import * as coverageReads from '../src/tacit/domain/coverage.ts'
+import * as skillRecovery from '../src/tacit/domain/skill-recovery.ts'
 import type { ProviderReadiness } from '../src/tacit/domain/provider-readiness.ts'
 import { expect, test, vi } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
@@ -16,6 +18,10 @@ import { Store } from '../src/app/store.ts'
 import { DomainRepository, domainDigest } from '../src/tacit/domain/repository.ts'
 import { BudgetLedger } from '../src/tacit/domain/budget.ts'
 import { DomainCommands } from '../src/tacit/domain/commands.ts'
+import { advanceDelegation, delegationRoutingBlockers, withDelegationRoute } from '../src/tacit/domain/delegation.ts'
+import { delegationActions } from '../src/tacit/domain/delegation-actions.ts'
+import { invalidateDependents } from '../src/tacit/domain/impact.ts'
+import { revalidationContext } from '../src/tacit/domain/revalidation-context.ts'
 import { workspaceHttp } from '../src/tacit/domain/workspace-http.ts'
 import { domainHttp } from '../src/tacit/domain/http.ts'
 import { initialWorkspaceTarget, platformLink, workspaceTarget, workspaceDocumentEntry } from '../src/tacit/platform-navigation.ts'
@@ -174,7 +180,7 @@ function fixture(options: { rejection?: 401 | 403; roles?: ('viewer' | 'operator
   return { root, routes, request, store, repository, commands, runtime, close: () => { releaseApi(); release(); store.close(); rmSync(root, { recursive: true, force: true }) } }
 }
 
-test.each(['continue', 'continue-group'])('native recovery %s requires unchecked consent, approver, origin and CSRF; receipt returns to the conversation', async endpoint => {
+test.each(['continue', 'continue-group'])('native recovery %s requires consent, approver, origin and CSRF and returns to work details', async endpoint => {
   const path = '/tacit/recovery/' + endpoint
   for (const roles of [['operator'], ['viewer']] as const) {
     const f = fixture({ roles: [...roles] })
@@ -201,13 +207,24 @@ test.each(['continue', 'continue-group'])('native recovery %s requires unchecked
     expect(ledger.call('unknown-native')!.retryAuthorization).toBeUndefined(); expect(enqueue).not.toHaveBeenCalled()
     fields.set('actor', 'forged-browser-name')
     const restored = await f.request(path, 'POST', fields)
-    expect(restored.status).toBe(303); expect(restored.headers.location).toBe('/tacit/workbench?case=' + delegated.caseId + '&view=overview#delegation-conversation')
+    const progress = '/tacit/workbench?case=' + delegated.caseId + '&view=progress'
+    expect(restored.status).toBe(303); expect(restored.headers.location).toBe(progress + '#model-recovery')
     expect(ledger.call('unknown-native')).toMatchObject({ state: 'unknown', retryAuthorization: { actor: 'Harness 本地操作员' } })
     expect(enqueue).toHaveBeenCalledTimes(1); expect(enqueue.mock.calls[0]![0]).toBe('relay')
     expect((await f.request(path, 'POST', fields)).status).toBe(303)
+    const inlineHeaders = { accept: 'application/json', 'x-tacit-request': '1' }
+    const inline = await f.request(path, 'POST', fields, inlineHeaders)
+    expect(inline.status).toBe(200); expect(inline.headers.location).toBeUndefined()
+    expect(JSON.parse(inline.body)).toEqual({ caseId: delegated.caseId })
+    const badOrigin = await f.request(path, 'POST', fields, { ...inlineHeaders, origin: 'https://foreign.invalid' })
+    expect(badOrigin.status).toBe(400); expect(JSON.parse(badOrigin.body).error).toContain('来源')
     expect(enqueue).toHaveBeenCalledTimes(1)
-    const conversation = await f.request(restored.headers.location!)
-    expect(conversation.body).toContain('已保留 1 笔未知调用的结果与费用记录')
+    const workbench = await f.request(progress, 'GET', undefined, { 'sec-fetch-dest': 'iframe' })
+    expect(new JSDOM(workbench.body).window.document.querySelector('main')?.getAttribute('data-tacit-initial-detail')).toBe(progress)
+    expect(workbench.body).toContain('已保留 1 笔未知调用的结果与费用记录')
+    const panel = new JSDOM((await f.request(progress + '&panel=1')).body).window.document
+    expect(panel.querySelector('#investigation-progress')).not.toBeNull()
+    expect(panel.querySelector('#model-recovery')).toBeNull()
   } finally { f.close() }
 })
 
@@ -928,6 +945,38 @@ test('credential forms enforce admin, origin and CSRF; secret never appears in r
   } finally { save.mockRestore(); f.close() }
 })
 
+test.each([
+  { path: '/tacit/tasks/continue', command: 'continueBlockedTask', anchor: '#investigation-progress' },
+  { path: '/tacit/skills/repair-and-continue', command: 'continueSkillRepair', anchor: '#delegation-continuation' },
+] as const)('$path keeps work details open for native and inline submissions', async ({ path, command, anchor }) => {
+  const f = fixture()
+  const resume = vi.spyOn(skillRecovery, command)
+  try {
+    const revision = f.commands.delegate({ key: 'blocked-work', expectedRevision: 0, actor: 'human', message: '恢复合成调查任务' })
+    resume.mockReturnValue(revision)
+    const progress = '/tacit/workbench?case=' + revision.caseId + '&view=progress'
+    const page = new JSDOM((await f.request(progress)).body).window.document
+    const token = page.querySelector<HTMLInputElement>('input[name=token]')!.value
+    const fields = new URLSearchParams({ token, key: 'resume', caseId: revision.caseId,
+      ticketId: 'fixture-ticket', expectedDigest: 'a'.repeat(64) })
+    const resumed = await f.request(path, 'POST', fields)
+    expect(resumed.status).toBe(303)
+    expect(resumed.headers.location).toBe(progress + anchor)
+    expect(resume).toHaveBeenCalledOnce()
+    const workbench = new JSDOM((await f.request(progress, 'GET', undefined, { 'sec-fetch-dest': 'iframe' })).body).window.document
+    expect(workbench.querySelector('main')?.getAttribute('data-tacit-initial-detail')).toBe(progress)
+    const panel = new JSDOM((await f.request(progress + '&panel=1')).body).window.document
+    expect(panel.querySelector('#investigation-progress')).not.toBeNull()
+    const headers = { accept: 'application/json', 'x-tacit-request': '1' }
+    const inline = await f.request(path, 'POST', fields, headers)
+    expect(inline.status).toBe(200); expect(inline.headers.location).toBeUndefined()
+    expect(JSON.parse(inline.body)).toEqual({ caseId: revision.caseId })
+    resume.mockImplementationOnce(() => { throw new Error('工作状态已变化，请刷新。') })
+    const stale = await f.request(path, 'POST', fields, headers)
+    expect(stale.status).toBe(400); expect(JSON.parse(stale.body)).toMatchObject({ error: '工作状态已变化，请刷新。' })
+  } finally { resume.mockRestore(); f.close() }
+})
+
 test('unfinished delegation offers product continuation with fresh CAS and authenticated, idempotent same-origin submission', async () => {
   const f = fixture()
   try {
@@ -940,7 +989,8 @@ test('unfinished delegation offers product continuation with fresh CAS and authe
     expect(form.textContent).toContain('继续已保存任务')
     expect(f.repository.revisions(message.caseId)).toHaveLength(before)
     const overview = new JSDOM((await f.request('/tacit/workbench?case=' + message.caseId + '&view=overview')).body).window.document
-    expect(overview.querySelector('.dt-work-strip-actions .wb-actions a')?.textContent).toContain('检查原因并继续')
+    expect([...overview.querySelectorAll('.dt-work-strip a')].map(link => link.textContent)).toEqual(['详情 ↗'])
+    expect(overview.querySelector('.dt-work-detail')?.getAttribute('href')).toBe(url)
     const fields = new URLSearchParams(Array.from(form.querySelectorAll<HTMLInputElement>('input[type=hidden]')).map(input => [input.name, input.value]))
     const noToken = new URLSearchParams(fields); noToken.delete('token')
     expect((await f.request('/tacit/delegation/continue', 'POST', noToken)).status).toBe(400)
@@ -948,9 +998,13 @@ test('unfinished delegation offers product continuation with fresh CAS and authe
     fields.set('actor', 'untrusted-browser-name')
     const continued = await f.request('/tacit/delegation/continue', 'POST', fields)
     expect(continued.status).toBe(303)
+    expect(continued.headers.location).toBe(url + '#delegation-continuation')
     const current = f.repository.latest(message.caseId, 'delegation-' + message.caseId)!
     expect(current.value).toMatchObject({ objective: '继续', actor: 'Harness 本地操作员' })
-    expect((await f.request('/tacit/delegation/continue', 'POST', fields)).status).toBe(303)
+    const inlineHeaders = { accept: 'application/json', 'x-tacit-request': '1' }
+    const inline = await f.request('/tacit/delegation/continue', 'POST', fields, inlineHeaders)
+    expect(inline.status).toBe(200); expect(inline.headers.location).toBeUndefined()
+    expect(JSON.parse(inline.body)).toEqual({ caseId: message.caseId })
     expect(f.repository.latest(message.caseId, 'delegation-' + message.caseId)!.id).toBe(current.id)
     const otherTab = new URLSearchParams(fields); otherTab.set('key', 'second-tab')
     const stale = await f.request('/tacit/delegation/continue', 'POST', otherTab)
@@ -958,9 +1012,76 @@ test('unfinished delegation offers product continuation with fresh CAS and authe
     const stalePage = new JSDOM(stale.body).window.document
     expect(stalePage.querySelector('[data-tacit-submit-error]')?.getAttribute('data-tacit-return-target')).toContain(message.caseId)
     expect(stalePage.body.textContent).toContain('重新检查原因与续跑')
+    const staleInline = await f.request('/tacit/delegation/continue', 'POST', otherTab, inlineHeaders)
+    expect(staleInline.status).toBe(400); expect(JSON.parse(staleInline.body).error).toContain('事项版本已变化')
   } finally { f.close() }
   const viewer = fixture({ roles: ['viewer'] })
   try { expect((await viewer.request('/tacit/delegation/continue', 'POST', new URLSearchParams())).status).toBe(403) } finally { viewer.close() }
+})
+
+test.each(['no unknown call', 'unknown call'] as const)('continuation restores roots lost by a legacy scoped routing failure without widening the old task (%s)', async mode => {
+  const f = fixture()
+  try {
+    const initial = f.commands.delegate({ key: 'scope-goal', expectedRevision: 0, actor: 'human', message: '核对已有工艺材料' })
+    const caseId = initial.caseId, root = f.repository.latest(caseId, caseId)!
+    const original = f.repository.mandate((root.value as { mandateId: string }).mandateId)!
+    const write = (objectId: string, kind: 'case' | 'material' | 'knowledge' | 'candidate', expectedRevision: number, value: unknown, event?: { mandateId: string; kind: 'investigation.requested'; source: 'user'; actor: string; summary: string }) =>
+      f.repository.write({ key: objectId + '-' + expectedRevision, caseId, objectId, kind, expectedRevision, value, event, inputSnapshot: 'fixed', origin: 'user', actor: 'test' })
+    for (const id of ['narrow-source', 'omitted-source']) write(id, 'material', 0, { id, kind: 'txt', paths: [], parents: [], regions: [], title: id, coverage: 'complete' })
+    const parent = f.repository.authorize({ ...original, id: 'scope-parent', coordinationOnly: undefined, sourceIds: ['narrow-source', 'omitted-source'] })
+    const wide = write(caseId, 'case', root.revision, { ...(root.value as object), mandateId: parent.id })
+    const child = f.repository.authorize({ ...parent, id: 'narrow-handoff', parentId: parent.id, sourceIds: ['narrow-source'] })
+    const narrow = write(caseId, 'case', wide.revision, { ...(wide.value as object), mandateId: child.id, workRequest: { continuation: { ticketId: 'old-ticket' } } },
+      { mandateId: child.id, kind: 'investigation.requested', source: 'user', actor: 'test', summary: '旧版局部续跑' })
+    const target = write('prior-conclusion', 'knowledge', 0, { title: '受影响结论' })
+    const owner = write('prior-result', 'candidate', 0, { inputSourceIds: ['omitted-source'], componentRevisionIds: [target.id] })
+    invalidateDependents(f.repository, caseId, [target.id], owner.id, '合成材料更正')
+    const eventId = 'evt-' + domainDigest([initial.id, 'delegation.submitted'])
+    const advance = { eventId, action: 'revalidate', targetRevisionId: target.id, message: '复核受影响的结论' }
+    const request = (await advanceDelegation(f.commands, f.repository, advance, f.runtime.lifetime)).result as typeof root
+    const triggerId = 'evt-' + domainDigest([request.id, 'investigation.requested'])
+    const event = f.repository.event(triggerId)!
+    expect(() => withDelegationRoute(f.repository, { triggerId, role: 'investigator', decision: 'accept' }, () => revalidationContext(f.repository, event)))
+      .toThrow('Revalidation owner exceeds authorized material scope')
+    const ledger = new BudgetLedger(f.store)
+    if (mode === 'unknown call') {
+      Object.assign(f.runtime, { sessions: { activity: () => ({ running: false }) } })
+      ledger.reserve({ callId: 'unknown-scope-gate', budgetId: original.budgetId, caseId, sessionId: 'master' }, 10, 5)
+      ledger.dispatch('unknown-scope-gate', 'fixture', 'fixture'); ledger.unknown('unknown-scope-gate')
+    }
+    const calls = ledger.calls(caseId), events = () => f.store.db.prepare('SELECT id FROM tacit_domain_event WHERE case_id=? ORDER BY rowid').all(caseId)
+    const beforeEvents = events()
+    const page = await f.request('/tacit/workbench?case=' + caseId + '&view=progress')
+    expect(page.status).toBe(200)
+    const form = new JSDOM(page.body).window.document.querySelector('#delegation-continuation form')!
+    expect(form.querySelector('button')?.textContent).toBe(mode === 'unknown call' ? '恢复材料范围' : '恢复材料范围并继续')
+    const fields = new URLSearchParams([...form.querySelectorAll('input')].map(input => [input.name, input.value]))
+    expect(fields.has('scopeOnly')).toBe(mode === 'unknown call')
+    const repaired = await f.request('/tacit/delegation/continue', 'POST', fields, { accept: 'application/json', 'x-tacit-request': '1' })
+    expect(repaired.status).toBe(200); expect(JSON.parse(repaired.body)).toEqual({ caseId })
+    const current = f.repository.latest(caseId, caseId)!
+    expect(f.repository.mandate((current.value as { mandateId: string }).mandateId)?.sourceIds).toEqual(['narrow-source', 'omitted-source'])
+    expect(f.repository.mandate(child.id)?.sourceIds).toEqual(['narrow-source'])
+    expect(f.repository.revision(narrow.id)).toEqual(narrow)
+    expect((await f.request('/tacit/delegation/continue', 'POST', fields)).status).toBe(303)
+    expect(f.repository.latest(caseId, caseId)?.id).toBe(current.id)
+    expect(ledger.calls(caseId)).toEqual(calls)
+    if (mode === 'unknown call') {
+      expect(events()).toEqual(beforeEvents)
+      expect(delegationRoutingBlockers(f.repository, caseId)).toEqual([])
+      expect(current.value).toMatchObject({ caseScopeRepair: { blockedRequestRevisionId: request.id, targetRevisionId: target.id } })
+      // Exercise the coordinator step in isolation, with no Harness/model runner.
+      const projected = delegationActions(f.repository, eventId, f.runtime).nextActions[0]!
+      expect(projected).toMatchObject({ tool: 'tacit_advance', arguments: { eventId, action: 'revalidate', targetRevisionId: target.id } })
+      const retried = (await advanceDelegation(f.commands, f.repository, projected.arguments, f.runtime.lifetime)).result as typeof root
+      expect(retried.id).not.toBe(request.id)
+      const retryTrigger = 'evt-' + domainDigest([retried.id, 'investigation.requested'])
+      expect(revalidationContext(f.repository, f.repository.event(retryTrigger)!)).toMatchObject({ target: { id: target.id }, sourceIds: ['omitted-source'] })
+      expect(delegationActions(f.repository, eventId, f.runtime).nextActions[0]).toMatchObject({ tool: 'tacit_route', arguments: { triggerId: retryTrigger } })
+      expect(await advanceDelegation(f.commands, f.repository, projected.arguments, f.runtime.lifetime)).toMatchObject({ replayed: true })
+      expect(ledger.calls(caseId)).toEqual(calls)
+    }
+  } finally { f.close() }
 })
 
 test('unified case stop requires same-origin operator intent; unknown-cost resume requires product consent and approver', async () => {
@@ -1062,7 +1183,7 @@ test('inline message submission preserves native CSRF/origin checks and returns 
   } finally { f.close() }
 })
 
-test('binding a Feishu source awaits actual material acquisition and keeps the parent workbench in place', async () => {
+test('binding returns promptly, survives reopening the guide, and separates the history outcome', async () => {
   const f = fixture()
   Object.assign(f.runtime, { sources: { instance: () => undefined }, deployment: {} })
   const created = f.commands.delegate({ key: 'bind-route-initial', actor: 'human', message: '原业务目标', source: '/synthetic/local', expectedRevision: 0 })
@@ -1070,25 +1191,101 @@ test('binding a Feishu source awaits actual material acquisition and keeps the p
   const bind = vi.spyOn(feishuSetup, 'bindFeishuConnection').mockImplementation(() => f.commands.delegate({ key: 'bind-route-grant', actor: 'human', message: '继续', source, caseId: created.caseId, expectedRevision: 1 }))
   const connection = vi.spyOn(feishuSetup, 'connectionSource').mockReturnValue(source)
   let finish!: (value: any) => void
-  const acquire = vi.spyOn(f.commands, 'updateMaterials').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+  let fail!: (error: Error) => void
+  const acquire = vi.spyOn(f.commands, 'updateMaterials').mockImplementation(() => new Promise((resolve, reject) => { finish = resolve; fail = reject }))
   try {
     const html = (await f.request('/tacit/workbench?case=' + created.caseId)).body
     const token = /name="token" value="([^"]+)"/.exec(html)![1]!
     const fields = new URLSearchParams({ token, key: 'bind-route', caseId: created.caseId, expectedRevision: '1', testId: 'a'.repeat(24) })
     expect((await f.request('/tacit/connections/feishu/bind', 'POST', new URLSearchParams({ ...Object.fromEntries(fields), token: 'wrong' }))).status).toBe(400)
     expect(bind).not.toHaveBeenCalled()
-    let settled = false
-    const result = f.request('/tacit/connections/feishu/bind', 'POST', fields).then(value => { settled = true; return value })
-    await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce())
-    expect(settled).toBe(false)
-    expect(acquire.mock.calls[0]![0]).toMatchObject({ caseId: created.caseId, expectedRevision: 2, directory: source, key: 'feishu-bind-read-bind-route' })
-    finish({ caseId: created.caseId, revision: 3, materialCount: 1, revisionId: 'fixture', mandateId: 'fixture' })
-    const response = await result
+    const statusPath = '/tacit/connections/feishu/history-status?case=' + created.caseId
+    const response = await f.request('/tacit/connections/feishu/bind', 'POST', fields)
     expect(response.status).toBe(200)
     expect(response.headers.location).toBeUndefined()
-    expect(response.body).toContain('data-tacit-feishu-bound="' + created.caseId + '"')
-    expect(response.body).toContain('实际读取结果')
+    expect(response.body).toContain('正在核对飞书原消息')
+    expect(acquire).toHaveBeenCalledOnce()
+    expect(acquire.mock.calls[0]![0]).toMatchObject({ caseId: created.caseId, expectedRevision: 2, directory: source, key: 'feishu-bind-read-bind-route' })
+    const progress = acquire.mock.calls[0]![2]!.feishuHistory!
+    progress.verified!(); progress.messages!(7, 12)
+    expect(JSON.parse((await f.request(statusPath)).body)).toMatchObject({ phase: 'loading', text: expect.stringContaining('7 / 12') })
+    expect((await f.request('/tacit/connections/feishu?case=' + created.caseId)).body).toContain('7 / 12')
+    expect((await f.request('/tacit/connections/feishu/bind', 'POST', fields)).status).toBe(200)
+    expect(bind).toHaveBeenCalledOnce()
+    expect(acquire).toHaveBeenCalledOnce()
+    progress.parsing!()
+    expect(JSON.parse((await f.request(statusPath)).body).phase).toBe('parsing')
+    finish({ caseId: created.caseId, revision: 3, materialCount: 1, revisionId: 'fixture', mandateId: 'fixture' })
+    await vi.waitFor(async () => expect(JSON.parse((await f.request(statusPath)).body).phase).toBe('complete'))
+    fields.set('key', 'bind-route-retry')
+    bind.mockImplementation(() => f.repository.latest(created.caseId, 'delegation-' + created.caseId)!)
+    await f.request('/tacit/connections/feishu/bind', 'POST', fields)
+    fail(new Error('raw provider secret must not leak'))
+    await vi.waitFor(async () => expect(JSON.parse((await f.request(statusPath)).body)).toMatchObject({
+      phase: 'failed', text: '历史读取未完成。材料准备失败，请检查飞书连接或稍后重试。',
+    }))
   } finally { bind.mockRestore(); connection.mockRestore(); acquire.mockRestore(); f.close() }
+})
+
+test('a saved Feishu ZIP is reparsed locally and its readable child links back to the message', async () => {
+  const f = fixture()
+  try {
+    const caseId = 'archive-case', chatId = 'oc_archive', messageId = 'om_archive'
+    const markdown = '可引用的规则正文'
+    const fixtureFiles = { 'docs/rule.md': markdown,
+      '流程图.svg': '<svg xmlns="http://www.w3.org/2000/svg"><title>验证流程</title><desc>先核读再确认</desc><text>输入<tspan>材料</tspan><script>ignore svg script</script></text></svg>',
+      '资料包.html': '<!DOCTYPE html><html><head><title>测试资料</title><style>ignore style</style></head><body><h1>操作说明</h1><script>ignore script</script><table><tr><th>步骤</th><th>要求</th></tr><tr><td>核读</td><td><p>原件</p><p>与回执</p></td></tr></table><iframe src="https://example.invalid/"></iframe><p>最后确认</p></body></html>',
+      'legacy.svg': '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE svg><svg><text>应拦截</text></svg>' }
+    const bytes = execFileSync('python3', ['-c', [
+      'import io,json,sys,zipfile', 'b=io.BytesIO()', 'with zipfile.ZipFile(b,"w") as z:',
+      ' for name,text in json.loads(sys.argv[1]).items(): z.writestr(name,text.encode("utf-16") if name=="legacy.svg" else text)',
+      'sys.stdout.buffer.write(b.getvalue())',
+    ].join('\n'), JSON.stringify(fixtureFiles)])
+    const hash = createHash('sha256').update(bytes).digest('hex'), blob = join(f.root, hash + '.zip')
+    writeFileSync(blob, bytes)
+    const zipId = 'material-' + hash + '-zip', messageSource = 'official-message'
+    const existingHash = createHash('sha256').update(markdown).digest('hex'), existingId = 'material-' + existingHash + '-md'
+    const remote = { version: 1 as const, provider: 'feishu' as const, chatId, messageId }
+    const common = { importedAt: new Date().toISOString(), paths: [], warnings: [], links: [], images: [], attachments: [] }
+    const write = (objectId: string, kind: import('../src/tacit/domain/contracts.ts').ObjectKind, value: unknown) => f.repository.write({
+      key: objectId, caseId, objectId, kind, expectedRevision: 0, inputSnapshot: 'fixture', origin: 'user', actor: 'fixture', value,
+    })
+    f.repository.authorize({ id: 'archive-mandate', caseId, objective: '附件核读', sourceIds: [zipId, messageSource],
+      operations: ['read', 'propose', 'verify'], budgetId: 'archive-budget', actor: 'fixture', active: true })
+    write(caseId, 'case', { title: '附件试点', objective: '附件核读', scope: '', mandateId: 'archive-mandate' })
+    write(messageSource, 'material', { ...common, id: messageSource, kind: 'json', hash: domainDigest('message'),
+      blob: 'fixture', title: '飞书原消息', remote, parents: [], coverage: 'partial', regions: [{ id: messageId, locator: 'message:' + messageId, text: '原消息附件' }] })
+    const original = write(zipId, 'material', { ...common, id: zipId, hash, blob, kind: 'zip',
+      title: '资料包.zip', remote: { ...remote, resourceKey: 'file_archive' }, parents: [{ sourceId: messageSource, locator: 'message:' + messageId + '/resource:file_archive' }],
+      coverage: 'partial', regions: [], parserVersion: 5, attachments: [{ name: 'docs/rule.md', locator: 'zip:docs/rule.md', materialId: existingId }],
+      warnings: ['暂不支持该文件格式：流程图.svg', '暂不支持该文件格式：资料包.html'] })
+    const existing = write(existingId, 'material', { ...common, id: existingId, hash: existingHash, kind: 'md', title: 'docs/rule.md',
+      blob: join(f.root, 'blobs', existingHash + '.md'), parents: [{ sourceId: zipId, locator: 'zip:docs/rule.md' }],
+      coverage: 'complete', regions: [{ id: 'L000001', locator: 'L000001', text: markdown }], parserVersion: 5 })
+    const base = '/tacit/workbench?case=' + caseId + '&view=materials&sourceCategory=feishu&sourceChat=' + chatId
+    const doc = new JSDOM((await f.request(base + '&source=' + original.id)).body).window.document
+    const form = doc.querySelector('form[action="/tacit/material/reparse-archive"]')!
+    const fields = new URLSearchParams([...form.querySelectorAll('input')].map(input => [input.name, input.value]))
+    const posted = await f.request('/tacit/material/reparse-archive', 'POST', fields)
+    expect(posted.status).toBe(303)
+    const packaged = f.repository.latest(caseId, zipId)!
+    const item = (packaged.value as Material).attachments[0]!
+    const child = f.repository.latest(caseId, item.materialId!)!
+    expect(child.id).toBe(existing.id)
+    expect((child.value as Material).regions[0]!.text).toBe(markdown)
+    const entries = new Map((packaged.value as Material).attachments.map(item => [item.name, f.repository.latest(caseId, item.materialId!)!]))
+    expect((entries.get('流程图.svg')!.value as Material).regions.map(region => region.text)).toEqual(['验证流程', '先核读再确认', '输入材料'])
+    expect((entries.get('资料包.html')!.value as Material).regions.map(region => region.text)).toEqual(['测试资料', '操作说明', '步骤 | 要求', '核读 | 原件 与回执', '最后确认'])
+    expect(entries.get('legacy.svg')!.value).toMatchObject({ coverage: 'unreadable', regions: [], warnings: ['SVG 含不支持的文档类型声明，未展开实体。'] })
+    expect((await f.request(base + '&source=' + entries.get('资料包.html')!.id)).body).toContain('核读 | 原件 与回执')
+    expect((await f.request(base + '&source=' + entries.get('流程图.svg')!.id)).body).toContain('先核读再确认')
+    expect(f.repository.sourceAllowed((f.repository.latest(caseId, caseId)!.value as { mandateId: string }).mandateId, child.objectId)).toBe(true)
+    expect((await f.request(base + '&source=' + packaged.id)).body).toContain('查看附件所在飞书消息')
+    expect((await f.request(base + '&source=' + child.id)).body).toContain('查看所在 ZIP 原件')
+    const count = f.repository.revisions(caseId).length
+    expect((await f.request('/tacit/material/reparse-archive', 'POST', fields)).status).toBe(303)
+    expect(f.repository.revisions(caseId)).toHaveLength(count)
+  } finally { f.close() }
 })
 
 test('knowledge management native and inline commands enforce origin, CSRF and operator and preserve authenticated actor', async () => {

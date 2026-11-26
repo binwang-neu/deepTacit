@@ -71,10 +71,11 @@ export class FeishuMessageReader {
     return JSON.parse(text)
   }
   /** Only an explicitly granted conversation may use this; a message read never calls it implicitly. */
-  async history(raw: FeishuAnchor, signal: AbortSignal, maxPages = 10) {
+  async history(raw: FeishuAnchor, signal: AbortSignal, maxPages = 10, onVerified?: () => void) {
     const anchor = FeishuAnchorSchema.parse(raw)
     // Prove that the supplied receipt anchor belongs to this conversation before listing it.
     const verified = await this.read(anchor, signal)
+    onVerified?.()
     const messages: OfficialFeishuMessage[] = [], tokens = new Set<string>()
     let page: string | undefined, partial = false
     const end = String(Math.ceil(Date.now() / 1000))

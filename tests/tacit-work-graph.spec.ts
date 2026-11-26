@@ -603,11 +603,15 @@ test('baseline inventory never promotes parsing or links to business readiness',
 test('work commands use source events with idempotency, current scope and the original budget', () => {
   const f = fixture()
   try {
-    const command = { key: 'work', caseId: 'c', expectedRevision: f.initial.revision, actor: 'human', purpose: 'acceptance_precheck', note: '本批缺少岗位记录' }
+    const command = { key: 'work', caseId: 'c', expectedRevision: f.initial.revision, actor: 'human', purpose: 'acceptance_precheck', note: '本批缺少岗位记录', sourceIds: ['s'] }
     const result = requestWorkTask(f.repository, command)
     expect(requestWorkTask(f.repository, command).id).toBe(result.id)
-    const mandate = f.repository.mandate((result.value as { mandateId: string }).mandateId)!
-    expect(mandate).toMatchObject({ budgetId: 'b', parentId: 'm', sourceIds: ['s', 'other'] })
+    expect(result.value).toMatchObject({ mandateId: 'm' })
+    expect(f.repository.sourceAllowed('m', 'other')).toBe(true)
+    const event = f.repository.event('evt-' + domainDigest([result.id, 'investigation.requested']))!
+    const mandate = f.repository.mandate(event.mandateId)!
+    expect(mandate).toMatchObject({ budgetId: 'b', parentId: 'm', sourceIds: ['s'] })
+    expect(f.repository.sourceAllowed(mandate.id, 'other')).toBe(false)
     expect(f.effects).toHaveLength(2)
     expect(() => requestWorkTask(f.repository, { ...command, note: 'different' })).toThrow(/idempotency/)
   } finally { f.close() }
@@ -621,7 +625,7 @@ test('targeted revalidation preserves scope, budget, immutable warnings and even
     const command = { key: 'targeted', caseId: 'c', expectedRevision: f.initial.revision, actor: 'human', purpose: 'build_work_graph', note: '仅复核此项', revalidationRevisionId: rule.id }
     const result = requestWorkTask(f.repository, command)
     expect(requestWorkTask(f.repository, command).id).toBe(result.id)
-    const mandate = f.repository.mandate((result.value as { mandateId: string }).mandateId)!
+    const mandate = f.repository.mandate(f.repository.event('evt-' + domainDigest([result.id, 'investigation.requested']))!.mandateId)!
     expect(mandate).toMatchObject({ parentId: 'm', budgetId: 'b', sourceIds: ['s', 'other'], operations: ['read', 'propose', 'verify'] })
     expect(mandate.objective).toContain(rule.id); expect(mandate.objective).toContain('参验意见不能从底色推断')
     expect(mandate.objective).toContain('独立 Session'); expect(mandate.objective).toContain('不直接清除')
@@ -643,7 +647,7 @@ test('generic follow-up preserves source scope and budget without importing acce
       note: '只核对已保存视频的操作变体及替代解释，不重复导入。' }
     const revision = requestWorkTask(f.repository, input)
     expect(requestWorkTask(f.repository, input).id).toBe(revision.id)
-    const mandate = f.repository.mandate((revision.value as { mandateId: string }).mandateId)!
+    const mandate = f.repository.mandate(f.repository.event('evt-' + domainDigest([revision.id, 'investigation.requested']))!.mandateId)!
     expect(mandate).toMatchObject({ sourceIds: ['s', 'other'], budgetId: 'b', parentId: 'm', operations: ['read', 'propose', 'verify'] })
     expect(mandate.objective).toContain(input.note)
     expect(mandate.objective).not.toContain('实际验收轨迹')

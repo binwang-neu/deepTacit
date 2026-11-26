@@ -39,7 +39,8 @@ export function requestWorkTask(repository: DomainRepository, raw: unknown, cont
       target.paths.map(path => path.causeId).sort(), parent.sourceIds.slice().sort()]) : undefined
     // Fresh form keys must not create duplicate investigation work for identical input.
     const duplicate = requestIdentity && repository.revisions(input.caseId).findLast(item => item.kind === 'case'
-      && (item.value as { workRequest?: { identity?: string } }).workRequest?.identity === requestIdentity)
+      && (item.value as { workRequest?: { identity?: string } }).workRequest?.identity === requestIdentity
+      && repository.event('evt-' + domainDigest([item.id, 'investigation.requested'])))
     if (duplicate) return duplicate
     if (current.revision !== input.expectedRevision) throw new Error('Current case authorization or revision changed')
     const mandateId = 'work-mandate-' + domainDigest([input.caseId, input.key])
@@ -55,7 +56,7 @@ export function requestWorkTask(repository: DomainRepository, raw: unknown, cont
       operations: ['read', 'propose', 'verify'], budgetId: parent.budgetId, actor: input.actor, objective, active: true })
     return repository.write({ key: 'work-task:' + input.key, caseId: input.caseId, objectId: input.caseId, kind: 'case',
       expectedRevision: input.expectedRevision, inputSnapshot: snapshot, actor: input.actor, origin: 'user',
-      value: { ...(current.value as object), mandateId, purpose: input.purpose,
+      value: { ...(current.value as object), mandateId: parent.id, purpose: input.purpose,
         workRequest: { note: input.note, ...(continuation ? { continuation } : {}), ...(target ? { revalidationRevisionId: target.revisionId, identity: requestIdentity,
           ...(refinement ? { targetPurpose: 'refinement' } : {}) } : {}) } },
       event: { kind: 'investigation.requested', mandateId, source: 'user', actor: input.actor, summary: objective.slice(0, 2000) } })

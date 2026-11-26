@@ -233,11 +233,15 @@ test('another case, another Session and a forged identity cannot borrow this rec
   expect(ledger.call('foreign-call')!.retryAuthorization).toBeUndefined()
 })
 
-test('compact status exposes recovery directly; composer uses the requested neutral prompt', () => {
-  const status: WorkbenchStatus = { caseId: 'case', title: '模型连接中断，结果待核对', description: '调用未知', tone: 'warning',
+test('compact status uses one details link and the progress drawer retains recovery consent', () => {
+  unknown('main-unknown')
+  const status: WorkbenchStatus = { caseId, title: '模型连接中断，结果待核对', description: '调用未知', tone: 'warning',
     configured: true, needsRevalidation: false, revalidationCount: 0, activities: [], callHistory: { unknownCount: 2, authorizedUnknownCount: 1, terminalCount: 0 } }
   const document = new JSDOM(renderCurrentWorkStatus(status)).window.document
-  expect(document.querySelector('.dt-work-strip-actions a[href$="#model-recovery"]')?.getAttribute('href')).toBe('/tacit/workbench?case=case&view=progress#model-recovery')
+  expect([...document.querySelectorAll('.dt-work-strip a')].map(link => link.textContent)).toEqual(['详情 ↗'])
+  expect(document.querySelector('.dt-work-detail')?.getAttribute('href')).toBe('/tacit/workbench?case=' + caseId + '&view=progress')
+  const progress = new JSDOM(modelRecoverySection(runtime, repo, ledger, caseId, 'csrf', access)).window.document
+  expect(progress.querySelector<HTMLInputElement>('#model-recovery input[type=checkbox][name=confirmation]')?.checked).toBe(false)
   expect(new JSDOM(delegationForm('csrf')).window.document.querySelector('textarea[name=message]')?.getAttribute('placeholder')).toBe('和DeepTacit一起工作')
 })
 

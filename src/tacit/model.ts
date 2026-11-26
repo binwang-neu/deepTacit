@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 
 export interface WorkCase {
   id: string; project: string; revision: number; title: string; objective: string; scope: string; createdAt: string; updatedAt: string
+  titleRevision?: number
 }
 export interface WorkResult {
   id: string; project: string; caseId: string; at: string; workCase: WorkCase; actor: string;
@@ -27,7 +28,7 @@ export interface WorkAnalysis {
   limitations: string[]
 }
 export type WorkInput = { key: string; actor: string; note: string } & (
-  { action: 'save'; caseId: string; expectedRevision: number; title: string; objective: string; scope: string }
+  { action: 'save'; caseId: string; expectedRevision: number; expectedTitleRevision?: number; title: string; objective: string; scope: string }
   | { action: 'result'; caseId: string; expectedRevision: number; content: string; limitations: string }
   | { action: 'feedback'; resultId: string; outcome: keyof typeof outcomeLabels; reference: string }
   | { action: 'source'; caseId: string; expectedRevision: number; title: string; text: string }
@@ -55,7 +56,7 @@ export function digest(value: unknown): string { return createHash('sha256').upd
 export function parseInput(raw: unknown, sourceAllowed: (id: string) => boolean = id => /^source-[a-f0-9]{64}$/.test(id)): WorkInput {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('工作事项参数无效。')
   const v = structuredClone(raw) as Record<string, unknown>
-  const fields = v.action === 'save' ? ['caseId', 'expectedRevision', 'title', 'objective', 'scope']
+  const fields = v.action === 'save' ? ['caseId', 'expectedRevision', 'expectedTitleRevision', 'title', 'objective', 'scope']
     : v.action === 'result' ? ['caseId', 'expectedRevision', 'content', 'limitations']
       : v.action === 'feedback' ? ['resultId', 'outcome', 'reference']
         : v.action === 'source' ? ['caseId', 'expectedRevision', 'title', 'text']
@@ -74,7 +75,11 @@ export function parseInput(raw: unknown, sourceAllowed: (id: string) => boolean 
   } else {
     text('caseId', 100, v.action === 'save')
     if (!Number.isSafeInteger(v.expectedRevision) || Number(v.expectedRevision) < 0) throw new Error('事项版本无效。')
-    if (v.action === 'save') { text('title', 160); text('objective', 3000); text('scope', 3000) }
+    if (v.action === 'save') {
+      text('title', 160); text('objective', 3000); text('scope', 3000)
+      if (v.expectedTitleRevision !== undefined && (!Number.isSafeInteger(v.expectedTitleRevision) || Number(v.expectedTitleRevision) < 1))
+        throw new Error('名称版本无效')
+    }
     else if (v.action === 'result') { text('content', 20_000); text('limitations', 5000) }
     else if (v.action === 'source') { text('title', 160); text('text', 30_000) }
     else {

@@ -93,6 +93,39 @@ test('DOCX extracts message time, exact paragraph relationships, image parents, 
     await assert.rejects(() => parseMaterial(raw, join(f.state, 'blobs'), signal()), /哈希/)
   } finally { await f.service.close(); f.store.close() }
 })
+test('ZIP children retain their exact paths and are parsed without extracting arbitrary files', async () => {
+  const f = fixture('zip'), blobs = join(f.state, 'snapshots')
+  try {
+    execFileSync('python3', ['-c', [
+      'import io,stat,sys,zipfile',
+      'nested=io.BytesIO()',
+      'with zipfile.ZipFile(nested,"w") as z: z.writestr("表/记录.md","包内第二份可核对正文")',
+      'with zipfile.ZipFile(sys.argv[1],"w") as z:',
+      ' z.writestr("docs/说明.md","包内第一份可核对正文")',
+      ' z.writestr("nested.zip",nested.getvalue())',
+      ' z.writestr("../escape.txt","不得落盘")',
+      ' z.writestr("/absolute.txt","不得落盘")',
+      ' z.writestr("something.exe","不得执行")',
+      ' link=zipfile.ZipInfo("alias.txt"); link.create_system=3; link.external_attr=(stat.S_IFLNK | 0o777)<<16',
+      ' z.writestr(link,"/etc/passwd")',
+    ].join('\n'), join(f.input, '资料.zip')])
+    const original = inventory(f.input, blobs).find(source => source.kind === 'zip')!
+    const result = await parseMaterial(original, blobs, signal())
+    assert.equal(result.method, 'bounded-zip')
+    assert.equal(result.source.regions.length, 0)
+    assert.deepEqual(result.assets.map(item => item.parents[0]), [
+      { sourceId: original.id, locator: 'zip:docs/说明.md' }, { sourceId: original.id, locator: 'zip:nested.zip!/表/记录.md' },
+    ])
+    for (const [i, child] of result.assets.entries()) {
+      assert.equal((await parseMaterial(child, blobs, signal())).source.regions[0]!.text, '包内第' + (i ? '二' : '一') + '份可核对正文')
+      assert.ok(result.source.attachments.some(item => item.materialId === child.id))
+    }
+    assert.ok(result.source.warnings.some(warning => warning.includes('异常路径或非普通文件')))
+    assert.ok(result.source.warnings.some(warning => warning.includes('something.exe')))
+    assert.equal(readdirSync(blobs).length, 4)
+    assert.equal(bytesHash(readFileSync(original.blob)), original.hash)
+  } finally { await f.service.close(); f.store.close() }
+})
 test('XLSX preserves cell locators and reports missing formula cache instead of inventing values', async () => {
   const f = fixture('xlsx')
   try {

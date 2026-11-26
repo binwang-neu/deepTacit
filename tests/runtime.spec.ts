@@ -11,6 +11,10 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { Runtime } from '../src/app/runtime.ts'
 import { TacitBindings } from '../src/tacit/domain/bindings.ts'
+import { domainDigest } from '../src/tacit/domain/repository.ts'
+import { modelRecoveryPlans, recoverModelTask, sharedCoordinatorRecoveryPlan } from '../src/tacit/domain/model-recovery.ts'
+import { workbenchState } from '../src/tacit/domain/workbench-state.ts'
+import type { CallAttribution } from '../src/tacit/domain/budget.ts'
 import { continueDelegation } from '../src/tacit/domain/delegation-continuation.ts'
 import { jobRegistry } from './fixtures/host.ts'
 import { evalsHealth } from '../src/app/views/overview.ts'
@@ -2040,7 +2044,8 @@ it('runs DeepTacit through Feishu direct replies and the shared investigation ru
     event: { mandateId: 'mandate', kind: 'investigation.requested', source: 'user', actor: 'user', summary: '调查生产流程及缺失条件' } })
   await runtime.idle()
   const trigger = runtime.store.db.prepare("SELECT id FROM tacit_domain_event WHERE json_extract(value,'$.kind')='investigation.requested'").get()!
-  const routed = await runTool(runtime.masterId, 'tacit_route', { triggerId: trigger.id, decision: 'accept', role: 'investigator', title: '调查生产', reason: '信息不完整，需核读原件' })
+  const coordinator = runtime.coordinatorId('case')
+  const routed = await runTool(coordinator, 'tacit_route', { triggerId: trigger.id, decision: 'accept', role: 'investigator', title: '调查生产', reason: '信息不完整，需核读原件' })
   const ticketId = String(routed.ticketId), ticket = runtime.store.tickets.get(ticketId)!, sessionId = `worker-${ticketId}`
   expect(ticket.assignments.at(-1)!.state).toBe('running')
   expect(repo.binding(ticketId, ticket.assignments.at(-1)!.id)).toMatchObject({ caseId: 'case', role: 'investigator', sessionId })
@@ -2070,7 +2075,7 @@ it('runs DeepTacit through Feishu direct replies and the shared investigation ru
   await runtime.idle()
   // Domain ready reports must reach the waking relay inbox, not only the
   // ticket-ended notice. Otherwise an idle coordinator never advances the work.
-  expect(relays(runtime.masterId)).toContainEqual(expect.objectContaining({
+  expect(relays(coordinator)).toContainEqual(expect.objectContaining({
     kind: 'worker_report', state: 'ready', trigger_id: ticket.origin.triggerId,
     summary: '已提交候选，等待独立核验',
   }))
@@ -2081,7 +2086,7 @@ it('runs DeepTacit through Feishu direct replies and the shared investigation ru
     ? { active: true, caseId: 'other-case', budgetId: 'other-budget' } as never : nativeMandate(id))
   try {
     const message = (value: unknown) => ({ role: 'user', content: [{ type: 'text', text: JSON.stringify(value) }] })
-    const reportCard = relays(runtime.masterId).find(card => card.kind === 'worker_report')!
+    const reportCard = relays(coordinator).find(card => card.kind === 'worker_report')!
     const attribute = (bindings as unknown as { attribution(id: string, options: unknown): { caseId: string; budgetId: string } }).attribution.bind(bindings)
     expect(attribute(runtime.masterId, { messages: [message({ kind: 'candidate', trigger_id: 'earlier-other-case' }), message(reportCard)] }))
       .toMatchObject({ caseId: 'case', budgetId: 'budget' })
@@ -2090,7 +2095,7 @@ it('runs DeepTacit through Feishu direct replies and the shared investigation ru
       .toMatchObject({ caseId: 'other-case', budgetId: 'other-budget' })
   } finally { eventRead.mockRestore(); mandateRead.mockRestore() }
   const event = runtime.store.db.prepare("SELECT id FROM tacit_domain_event WHERE json_extract(value,'$.kind')='candidate.submitted'").get()!
-  const verified = await runTool(runtime.masterId, 'tacit_route', { triggerId: event.id, decision: 'accept', role: 'verifier', title: '独立核验', reason: '核读候选和原件' })
+  const verified = await runTool(coordinator, 'tacit_route', { triggerId: event.id, decision: 'accept', role: 'verifier', title: '独立核验', reason: '核读候选和原件' })
   const verifierId = `worker-${verified.ticketId}`
   expect(verifierId).not.toBe(sessionId)
   expect((await runTool(verifierId, 'tacit_candidate', {})).id).toBe(candidate.id)
@@ -2108,7 +2113,7 @@ it('runs DeepTacit through Feishu direct replies and the shared investigation ru
   expect(continueDelegation(runtime, repo, bindings.ledger, bindings.commands, continuationInput)).toEqual(continued)
   await runtime.idle()
   const continuationEvent = repo.store.db.prepare("SELECT id FROM tacit_domain_event WHERE json_extract(value,'$.objectId')=? AND case_id=?").get(continued.objectId, continued.caseId)!
-  expect(relays(runtime.masterId).filter(card => card.trigger_id === continuationEvent.id)).toHaveLength(1)
+  expect(relays(runtime.coordinatorId(mandate.caseId)).filter(card => card.trigger_id === continuationEvent.id)).toHaveLength(1)
   expect(runtime.store.db.prepare("SELECT json_extract(value,'$.evalId') evalId FROM disposition WHERE id=?").get(String(continuationEvent.id))?.evalId).toBeDefined()
 })
 
@@ -2158,4 +2163,62 @@ it('does not confirm stopping while a native child remains after the parent turn
   expect(runtime.executor.stopPending(ticket.id)).toBe(true)
   agents.delete('draining-child')
   expect(runtime.executor.stopPending(ticket.id)).toBe(false)
+})
+
+it('delivers B work to its own coordinator while A keeps an unknown legacy call, then resumes only A with consent', async () => {
+  const bindings = await startTacitRuntime(), { commands, repository, ledger } = bindings
+  const a = commands.delegate({ key: 'isolation-a', expectedRevision: 0, actor: 'operator', message: '事项 A' })
+  const b = commands.delegate({ key: 'isolation-b', expectedRevision: 0, actor: 'operator', message: '事项 B' })
+  const eventA = 'evt-' + domainDigest([a.id, 'delegation.submitted'])
+  const eventB = 'evt-' + domainDigest([b.id, 'delegation.submitted'])
+  const sessionA = runtime.coordinatorId(a.caseId), sessionB = runtime.coordinatorId(b.caseId)
+  expect(new Set([runtime.masterId, sessionA, sessionB]).size).toBe(3)
+  const budgetA = ledger.forCase(a.caseId)[0]!, budgetB = ledger.forCase(b.caseId)[0]!
+  ledger.reserve({ callId: 'prior-a-unknown', sessionId: runtime.masterId, caseId: a.caseId, budgetId: budgetA.id }, 10, 5)
+  ledger.dispatch('prior-a-unknown', 'fixture', 'fixture'); ledger.unknown('prior-a-unknown')
+  const legacy = ledger.call('prior-a-unknown')
+  const caseB = repository.latest(b.caseId, b.caseId)!, mandateB = repository.mandate(repository.event(eventB)!.mandateId)!
+  repository.write({ key: 'isolated-source', caseId: b.caseId, objectId: 'isolated-source', kind: 'material', expectedRevision: 0,
+    inputSnapshot: 'source', origin: 'user', actor: 'operator', value: { id: 'isolated-source', kind: 'txt', title: '已授权正文',
+      hash: domainDigest('原文'), blob: '', importedAt: new Date().toISOString(), coverage: 'complete', paths: [], parents: [],
+      regions: [{ id: 'r1', locator: 'L1', text: '原文' }], links: [], attachments: [], warnings: [], images: [] } })
+  repository.authorize({ ...mandateB, id: 'isolated-material-mandate', coordinationOnly: undefined, sourceIds: ['isolated-source'] })
+  repository.write({ key: 'bind-isolated-source', caseId: b.caseId, objectId: b.caseId, kind: 'case', expectedRevision: caseB.revision,
+    inputSnapshot: 'source', origin: 'user', actor: 'operator', value: { ...caseB.value as object, mandateId: 'isolated-material-mandate' } })
+  const request = commands.requestWorkTask({ key: 'isolated-work', caseId: b.caseId, expectedRevision: caseB.revision + 1,
+    actor: 'operator', purpose: 'investigation', note: '核读原文' })
+  const workEvent = 'evt-' + domainDigest([request.id, 'investigation.requested'])
+  await runtime.idle()
+  expect(relays(sessionB).map(card => card.trigger_id)).toEqual(expect.arrayContaining([eventB, workEvent]))
+  expect(relays(sessionA)).toEqual([])
+  expect(relays(runtime.masterId).map(card => card.trigger_id)).not.toContain(eventA)
+  expect(workbenchState(runtime, repository, ledger, b.caseId, true).callHistory?.unknownCount).toBe(0)
+  expect(sharedCoordinatorRecoveryPlan(runtime, repository, ledger, b.caseId)).toBeUndefined()
+  expect([...tools.get(sessionB)!.keys()]).not.toContain('orchestrator_direct_reply')
+  await expect(runTool(sessionB, 'tacit_delegation', { eventId: eventA })).rejects.toThrow('只能处理本事项')
+  await expect(runTool(sessionB, 'tacit_publish', { caseId: a.caseId, expectedRevision: 0, key: 'bad', candidateRevisionId: a.id })).rejects.toThrow('只能处理本事项')
+  const attribution = (bindings as unknown as { attribution(id: string, options: unknown): Omit<CallAttribution, 'callId'> }).attribution.bind(bindings)
+  const message = (id: string) => ({ role: 'user', source: { kind: 'dsh-superagent', form: 'relay' }, content: [{ type: 'text', text: JSON.stringify({ kind: 'candidate', trigger_id: id }) }] })
+  expect(() => attribution(sessionB, { messages: [message(eventA)] })).toThrow('跨事项')
+  const bCall = attribution(sessionB, { messages: [message(workEvent)] })
+  expect(bCall).toMatchObject({ sessionId: sessionB, caseId: b.caseId, budgetId: budgetB.id, eventId: workEvent })
+  ledger.reserve({ ...bCall, callId: 'new-b-coordinator' }, 10, 5)
+  ledger.dispatch('new-b-coordinator', 'fixture', 'fixture')
+  ledger.settle('new-b-coordinator', 3, 1)
+  const decision = await runTool(sessionB, 'tacit_route', { triggerId: workEvent, decision: 'accept', role: 'investigator', title: '核读 B 的材料', reason: 'B 已授权' })
+  const ticket = runtime.store.tickets.get(String(decision.ticketId))!
+  expect(repository.binding(ticket.id, ticket.assignments.at(-1)!.id)).toMatchObject({ caseId: b.caseId })
+  expect(ledger.call('prior-a-unknown')).toEqual(legacy)
+
+  const access = { principalId: 'operator', principalLabel: 'operator', roles: ['approver'] as const }
+  const plan = modelRecoveryPlans(runtime, repository, ledger, a.caseId)[0]!
+  expect(plan.sessionId).toBe(runtime.masterId)
+  const recovery = recoverModelTask(runtime, repository, ledger, { key: 'allow-a', caseId: a.caseId, sessionId: plan.sessionId, expectedDigest: plan.digest,
+    confirmation: 'retain-unknown-and-continue', actor: access.principalLabel,
+    signature: { principalId: access.principalId, principalLabel: access.principalLabel, peerId: 'fixture', authenticator: 'harness-browser-session',
+      assurance: 'authenticated_local_operator', signedAt: new Date().toISOString() } }, access)
+  await runtime.idle()
+  expect(relays(sessionA)).toContainEqual(expect.objectContaining({ kind: 'case_recovery', trigger_id: eventA, text: expect.stringContaining(recovery.id) }))
+  expect(relays(sessionB).every(card => card.trigger_id !== eventA)).toBe(true)
+  expect(ledger.call('prior-a-unknown')).toMatchObject({ state: 'unknown', retryAuthorization: { actor: 'operator' } })
 })

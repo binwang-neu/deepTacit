@@ -4,6 +4,7 @@ import { domainDigest, type DomainRepository } from './repository.ts'
 import { materialSnapshot } from './materials.ts'
 import { revisionChanges } from './impact.ts'
 import { caseImpact } from './impact.ts'
+import { observationAcquisition } from './observations.ts'
 
 export function revalidationContext(repository: DomainRepository, event: TacitDomainEvent) {
   if (event.kind !== 'investigation.requested') return undefined
@@ -22,21 +23,28 @@ export function revalidationContext(repository: DomainRepository, event: TacitDo
   const value = originalOwner?.value as { matterId?: string; inputSourceIds?: string[] } | undefined
   const originalSources = value?.inputSourceIds ?? mandate.sourceIds
   const ownerIndex = originalOwner ? atRequest.findIndex(item => item.id === originalOwner.id) : -1
+  const impact = caseImpact(repository, event.caseId)
+  const dependencies = impact.dependencies.filter(item => item.revisionId === target.id)
+  const changes = impact.affected.filter(item => item.revisionId === target.id)
+  const causeIds = new Set(changes.map(item => item.causeId))
+  const observationMaterials = [...new Set(atRequest.filter(item => causeIds.has(item.id))
+    .flatMap(item => observationAcquisition(item)?.materialRevisionIds ?? []))]
+  const observationSourceIds = [...new Set(observationMaterials.flatMap(id => {
+    const material = repository.revision(id)
+    return material?.kind === 'material' && material.caseId === event.caseId ? [material.objectId] : []
+  }))]
   // Keep the original task subset, adding only material identities acquired AFTER
   // that owner. Existing unrelated case materials do not silently widen the task.
   const firstMaterials = new Map<string, number>()
   atRequest.forEach((item, index) => { if (item.kind === 'material' && !firstMaterials.has(item.objectId)) firstMaterials.set(item.objectId, index) })
   const acquired = ownerIndex < 0 ? [] : mandate.sourceIds.filter(id => (firstMaterials.get(id) ?? -1) > ownerIndex)
-  const sourceIds = [...new Set([...originalSources, ...acquired])].sort()
+  const sourceIds = [...new Set([...originalSources, ...(observationSourceIds.length ? observationSourceIds : acquired)])].sort()
   if (sourceIds.some(id => !repository.sourceAllowed(mandate.id, id))) throw new Error('Revalidation owner exceeds authorized material scope')
-  const impact = caseImpact(repository, event.caseId)
-  const dependencies = impact.dependencies.filter(item => item.revisionId === target.id)
-  const changes = impact.affected.filter(item => item.revisionId === target.id)
-  const referenced = new Set([...dependencies.map(item => item.dependsOn), ...changes.flatMap(item => [item.causeId, ...item.path])])
+  const referenced = new Set([...observationMaterials, ...dependencies.map(item => item.dependsOn), ...changes.flatMap(item => [item.causeId, ...item.path])])
   const scope = (target.value as { scope?: unknown }).scope
   return { schema: 'deeptacit.revalidation-handoff.v1', purpose, target, owner: owner ?? null, originalOwner: originalOwner ?? null,
     current: repository.latest(event.caseId, target.objectId)?.id === target.id,
-    matterId: value?.matterId ?? originalOwner?.objectId ?? event.objectId, sourceIds,
+    matterId: value?.matterId ?? originalOwner?.objectId ?? event.objectId, sourceIds, observationSourceIds,
     componentIdentity: { objectId: target.objectId, kind: target.kind,
       key: (target.value as { key?: string }).key, ...(scope !== undefined ? { scope } : {}), expectedRevision: target.revision },
     dependencies, changes, context: revisions.filter(item => referenced.has(item.id)),
@@ -79,6 +87,7 @@ export function revalidationVerificationContext(repository: DomainRepository, ev
 export function revalidationRequest(repository: DomainRepository, revision: DomainRevision) {
   if (revision.kind !== 'case') return undefined
   const id = (revision.value as { workRequest?: { revalidationRevisionId?: string } }).workRequest?.revalidationRevisionId
+  if (!id || !repository.event('evt-' + domainDigest([revision.id, 'investigation.requested']))) return undefined
   const target = id && repository.revision(id)
   return target && target.caseId === revision.caseId ? target : undefined
 }
@@ -120,6 +129,12 @@ export function reviewableRevalidationCandidate(repository: DomainRepository, ca
     return change.rootRevisionId === candidate.id && newer?.kind === 'candidate' && newer.objectId === candidate.objectId && newer.revision > candidate.revision
       && change.reason === '候选已有较新修订，原发布不能作为当前结论'
   })
+}
+
+/** Same evidence gate for dispatch planning and an independent verification handoff. */
+export function verificationEvidenceCurrent(repository: DomainRepository, candidate: DomainRevision, sourceIds: readonly string[]) {
+  return candidate.inputSnapshot === materialSnapshot(repository, candidate.caseId, sourceIds) &&
+    (!revisionChanges(repository, candidate.caseId, candidate.id).length || reviewableRevalidationCandidate(repository, candidate))
 }
 
 /** A verifier may finish exact component assurance despite structural package replacement.

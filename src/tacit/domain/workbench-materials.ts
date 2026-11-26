@@ -85,8 +85,10 @@ function feishuChatMaterials(rows: DomainRevision[], inputs: string[], subscribe
     if (!chats.size && (material.remote?.provider === 'feishu' || paths.some(path => locatorCategory(path) === 'feishu'))) chats.add('unassigned')
     if (chats.size) {
       for (const chat of chats) pending.push({ chat, row })
-    } else if (!paths.length && material.kind !== 'remote' && !material.regions?.some(region => region.locator === 'url-reference')) {
+    }
+    if (material.kind !== 'remote' && !material.regions?.some(region => region.locator === 'url-reference')) {
       for (const parent of material.parents ?? []) {
+        if ((paths.length || chats.size) && !parent.locator?.startsWith('zip:')) continue
         const siblings = children.get(parent.sourceId) ?? []
         siblings.push(row)
         children.set(parent.sourceId, siblings)
@@ -103,13 +105,15 @@ function feishuChatMaterials(rows: DomainRevision[], inputs: string[], subscribe
 }
 
 export function savedMaterials(repository: DomainRepository, caseId: string, params: URLSearchParams,
-  controls: { local?: () => string; feishu?: (chat: string) => string; settings?: () => string; reception?: (chat: string, name: string) => string } = {}): string {
+  controls: { local?: () => string; feishu?: (chat: string) => string; settings?: () => string; reception?: (chat: string, name: string) => string; reparse?: (revision: DomainRevision) => string } = {}): string {
   const rows = repository.revisions(caseId, 'material')
   const latest = new Map(rows.map(revision => [revision.objectId, revision]))
   const materials = [...latest.values()]
   const categories = materialCategories(materials.map(row => row.value as Material))
   const query = (params.get('q') ?? '').trim().slice(0, 500)
-  let chosen = latest.get(params.get('source') ?? '')
+  const selected = params.get('source')
+  const exact = selected?.startsWith('rev-') ? repository.revision(selected) : undefined
+  let chosen = exact?.caseId === caseId && exact.kind === 'material' ? exact : latest.get(selected ?? '')
   const requestedCategory = params.get('sourceCategory') as SourceCategory | null
   const category = requestedCategory ?? (chosen && categories.get((chosen.value as Material).id))
   const categoryUrl = (key: SourceCategory) => viewUrl(caseId, 'materials', { sourceCategory: key })
@@ -142,7 +146,9 @@ export function savedMaterials(repository: DomainRepository, caseId: string, par
   if (category === 'feishu') {
     if (!chat && chosen) {
       const source = chosen
-      chat = [...chats].find(([, entries]) => entries.get(source.objectId)?.id === source.id)?.[0] ??
+      const remoteChat = (source.value as Material).remote?.chatId
+      chat = (remoteChat && chats.get(remoteChat)?.has(source.objectId) ? remoteChat : undefined) ??
+        [...chats].find(([, entries]) => entries.get(source.objectId)?.id === source.id)?.[0] ??
         [...chats].find(([, entries]) => entries.has(source.objectId))?.[0] ?? null
     }
     if (!chat) {
@@ -158,7 +164,8 @@ export function savedMaterials(repository: DomainRepository, caseId: string, par
     const entries = chats.get(chat)
     if (!entries) return backLink + '<p role="alert">本事项没有这个飞书会话。</p>'
     group = [...entries.values()]
-    chosen = entries.get(params.get('source') ?? '')
+    chosen = chosen && entries.has(chosen.objectId) && (chosen.value as Material).remote?.chatId === chat ? chosen
+      : entries.get(chosen?.objectId ?? selected ?? '')
     title = chatName(chat)
   } else if (chosen && category && categories.get((chosen.value as Material).id) !== category) {
     chosen = undefined
@@ -206,9 +213,27 @@ export function savedMaterials(repository: DomainRepository, caseId: string, par
     const regions = material.regions.slice(Math.max(0, index - 1), Math.max(0, index - 1) + 8)
     const image = ['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(material.kind.toLowerCase())
       ? '<figure><img class="wb-original-image" alt="' + e(material.title) + '的固定原图" src="/tacit/api/material?' + e(new URLSearchParams({ case: caseId, revision: chosen.id, display: 'image' })) + '"><figcaption class="muted">固定原图，仅供人工核对。打开图片不会调用模型或新增AI读取凭据，文字识读也不证明连线和全部细节已核验。</figcaption></figure>' : ''
+    const parents = (material.parents ?? []).flatMap(parent => {
+      const archive = parent.locator?.startsWith('zip:')
+      const original = archive ? (group.find(row => row.objectId === parent.sourceId) ?? latest.get(parent.sourceId))
+        : category === 'feishu' ? rows.find(row => row.objectId === parent.sourceId && (row.value as Material).remote?.chatId === chat) : undefined
+      if (!original) return []
+      return ['<a href="' + e(viewUrl(caseId, 'materials', { ...(group.includes(original) || !archive ? filters : {}), source: original.id,
+        ...(!archive && parent.locator ? { region: parent.locator.split('/')[0]!.replace(/^message:/, '') } : {}) })) +
+        '#material-preview">' + (archive ? '查看所在 ZIP 原件' : '查看附件所在飞书消息') + '</a>' +
+        (archive ? ' <small>' + e(safeText(parent.locator.slice(4))) + '</small>' : '')]
+    })
+    const entries = material.kind === 'zip' && material.attachments?.length ? '<section><h3>包内文件</h3><ul>' +
+      material.attachments.map(entry => {
+        const child = entry.materialId && (group.find(row => row.objectId === entry.materialId) ?? latest.get(entry.materialId))
+        return '<li>' + (child ? '<a href="' + e(viewUrl(caseId, 'materials', { ...(group.includes(child) ? filters : {}), source: child.id })) +
+          '#material-preview">' + e(safeText(entry.name)) + ' →</a> · ' + e((child.value as Material).regions.length + ' 个文字片段')
+          : e(safeText(entry.name)) + ' · 见解析记录') + '</li>'
+      }).join('') + '</ul></section>' : ''
     preview = '<article id="material-preview"><h2>' + e(material.title) + '</h2><p class="muted">以下是已保存的文字或候选识读片段。你浏览本页不会调用 AI，也不会计作 AI 已核读。</p>' + image +
-      (material.warnings?.length ? '<details><summary>解析限制与警告 · ' + material.warnings.length + '</summary>' + material.warnings.map(warning => '<p class="notice">' + e(warning) + '</p>').join('') + '</details>' : '') +
-      (regions.map(region => '<section class="wb-source-region"><h3>' + e(region.locator ?? region.id) + ' <small>' + e(region.id) + '</small></h3><p>' + e(safeText(region.text.slice(0, 8000))) + '</p>' + (region.text.length > 8000 ? '<p class="muted">此片段仅显示前8000字符；请下载固定原件查看完整内容。</p>' : '') + '</section>').join('') || '<p>没有可显示的文字。图片、图形或无法解析内容请下载原件核对，不能据此当作已理解。</p>') +
+      (parents.length ? '<p>' + parents.join(' · ') + '</p>' : '') + entries + (controls.reparse?.(chosen) ?? '') +
+      (material.warnings?.length ? '<details><summary>解析限制与警告 · ' + material.warnings.length + '</summary>' + material.warnings.map(warning => '<p class="notice">' + e(safeText(warning)) + '</p>').join('') + '</details>' : '') +
+      (regions.map(region => '<section class="wb-source-region"><h3>' + e(region.locator ?? region.id) + ' <small>' + e(region.id) + '</small></h3><p>' + e(safeText(region.text.slice(0, 8000))) + '</p>' + (region.text.length > 8000 ? '<p class="muted">此片段仅显示前8000字符；请下载固定原件查看完整内容。</p>' : '') + '</section>').join('') || (entries ? '' : '<p>没有可显示的文字。图片、图形或无法解析内容请下载原件核对，不能据此当作已理解。</p>')) +
       '<p class="muted">显示选定位置附近最多8个片段，不代表全文已覆盖。</p><a class="button secondary" href="/tacit/api/material?' + e(new URLSearchParams({ case: caseId, revision: chosen.id })) + '">下载固定原件</a></article>'
     if (noBody(material)) preview = '<article id="material-preview"><h2>' + e(material.title) + '</h2><p>' + e(noBody(material)) + '</p>' +
       '<a class="button secondary" href="/tacit/api/material?' + e(new URLSearchParams({ case: caseId, revision: chosen.id })) + '">下载本次访问记录</a></article>'

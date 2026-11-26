@@ -1,9 +1,9 @@
-/** Read-only, same-case detail drawers. Domain writes remain authenticated native forms. */
+/** Same-case detail drawers with authenticated form submissions. */
 import { attachKnowledgeManagement } from './knowledge-management.ts'
 import { syncWorkbenchContent } from './workbench-refresh.ts'
 import { restoreConversationLogos } from './conversation-branding.ts'
 export { restoreConversationLogos } from './conversation-branding.ts'
-import { WORKBENCH, workspaceTarget } from '../tacit/platform-navigation.ts'
+import { WORKBENCH, workContinuationActions, workspaceTarget } from '../tacit/platform-navigation.ts'
 import { attachWorkCanvas } from './work-graph.ts'
 import { attachSkillCompilation } from './skill-compilation.ts'
 import { isWorkbenchStatus, renderWorkbenchStatus } from '../tacit/workbench-status.ts'
@@ -315,7 +315,7 @@ function completeGraphDetail(detail: HTMLElement, graph: Element, id: string, tr
     if (other) related.add(other)
   }
   const panels = Array.from(graph.querySelectorAll<HTMLElement>('[data-work-panel]'))
-  for (const [kind, label] of [['trace', '关联业务轨迹'], ['event', '关联工作事件'], ['decision', '关联决策'], ['knowledge', '关联规则与判断'], ['material', '引用材料与原件'], ['relation', '关联关系记录']]) {
+  for (const [kind, label] of [['trace', '关联业务轨迹'], ['event', '关联工作事件'], ['decision', '关联决策'], ['knowledge', '关联知识'], ['material', '引用材料与原件'], ['relation', '关联关系记录']]) {
     const nodes = Array.from(graph.querySelectorAll<HTMLElement>('[data-node]')).filter(node => node.classList.contains(kind!) && related.has(node.dataset.node!))
     if (!nodes.length) continue
     heading(label!)
@@ -390,13 +390,27 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
     if (!dialog.open) dialog.show()
   }
   let alive = true, flight: AbortController | undefined, target = '', trigger: HTMLElement | undefined, release = () => {}, cue: ReturnType<typeof setTimeout> | undefined
+  let continuingWork = false
   const dirty = () => Array.from(content.querySelectorAll('input,textarea,select')).some(element => {
     const field = element as HTMLInputElement
     if (field.type === 'hidden' || field.hasAttribute('data-work-ui') || field.closest('form[data-source-search]')) return false
     if (field.tagName === 'SELECT') { const select = element as HTMLSelectElement, defaults = Array.from(select.options).filter(option => option.defaultSelected); if (!select.multiple && !defaults.length && select.options[0]) defaults.push(select.options[0]); return JSON.stringify(Array.from(select.selectedOptions).map(option => option.value)) !== JSON.stringify(defaults.map(option => option.value)) }
     return field.type === 'checkbox' || field.type === 'radio' ? field.checked !== field.defaultChecked : field.value !== field.defaultValue
   })
-  const hint = (text: string) => { message.hidden = false; message.textContent = text }
+  let hintTimer: ReturnType<typeof setTimeout> | undefined
+  const clearHint = () => {
+    clearTimeout(hintTimer)
+    hintTimer = undefined
+    message.hidden = true
+    message.textContent = ''
+  }
+  const hint = (text: string, duration?: number) => {
+    clearTimeout(hintTimer)
+    hintTimer = undefined
+    message.hidden = false
+    message.textContent = text
+    if (duration !== undefined) hintTimer = setTimeout(clearHint, duration)
+  }
   const reveal = (hash: string) => {
     if (!hash) return
     let id: string; try { id = decodeURIComponent(hash.slice(1)) } catch { return }
@@ -410,17 +424,20 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
     }
   }
   const remember = (url: URL) => { if (dialog.open) onNavigate?.(url.pathname + url.search + url.hash) }
-  const load = async (url: URL, label: string) => {
+  const load = async (url: URL, label: string, refresh = false) => {
     const next = url.href
-    if (dirty() && next !== target) { hint('侧栏有尚未提交的内容，请先提交或清空修改后再切换。关闭侧栏会保留输入。'); return }
-    restoreDrawer()
-    if (next === target && flight) { if (!dialog.open) dialog.showModal(); return }
-    if (next === target && content.childElementCount && !flight) { if (!dialog.open) dialog.showModal(); reveal(url.hash); remember(url); return }
-    flight?.abort(); release(); release = () => {}; clearTimeout(cue)
+    if (!refresh) {
+      if (dirty() && next !== target) { hint('侧栏有尚未提交的内容，请先提交或清空修改后再切换。关闭侧栏会保留输入。'); return }
+      restoreDrawer()
+      if (next === target && flight) { if (!dialog.open) dialog.showModal(); return }
+      if (next === target && content.childElementCount && !flight) { if (!dialog.open) dialog.showModal(); reveal(url.hash); remember(url); return }
+      release(); release = () => {}; clearTimeout(cue)
+      title.textContent = label; clearHint()
+      content.innerHTML = '<p class="dt-drawer-loading" role="status">正在读取已保存的内容…</p>'
+      if (!dialog.open) dialog.showModal()
+    }
+    flight?.abort()
     const request = new AbortController(); flight = request; target = next
-    title.textContent = label; message.hidden = true
-    content.innerHTML = '<p class="dt-drawer-loading" role="status">正在读取已保存的内容…</p>'
-    if (!dialog.open) dialog.showModal()
     url = new URL(next); url.hash = ''; url.searchParams.set('panel', '1')
     try {
       const response = await fetch(url.href, { method: 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error', headers: { Accept: 'text/html' }, signal: request.signal })
@@ -448,6 +465,8 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
         }
       }
       if (!alive || request.signal.aborted) return
+      const scroll = content.scrollTop
+      if (refresh) { release(); clearTimeout(cue) }
       content.replaceChildren(...Array.from(main.childNodes).map(node => document.importNode(node, true)))
       logos()
       if (!hasDirectoryPicker) for (const button of content.querySelectorAll<HTMLButtonElement>('[data-tacit-directory-picker]')) { button.hidden = true; button.disabled = true; const hint = document.createElement('p'); hint.className = 'muted'; hint.textContent = '可在上方粘贴授权目录的完整路径。'; button.after(hint) }
@@ -457,12 +476,18 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
       release = () => { graph(); compilation(); receipts() }
       if (url.searchParams.get('view') === 'materials') content.scrollTop = 0
       const visible = new URL(next)
-      reveal(visible.hash); remember(visible)
-      if (!dialog.contains(document.activeElement)) dialog.querySelector<HTMLButtonElement>('[data-tacit-drawer-close]')?.focus()
+      if (refresh) content.scrollTop = scroll
+      else reveal(visible.hash)
+      remember(visible)
+      if (dialog.open && !dialog.contains(document.activeElement)) dialog.querySelector<HTMLButtonElement>('[data-tacit-drawer-close]')?.focus({ preventScroll: refresh })
+      return true
     } catch {
       if (!alive || request.signal.aborted) return
-      content.innerHTML = '<p role="alert">详情暂时无法读取，请关闭后重试。已有内容和任务没有改变。</p>'
-      target = ''
+      if (!refresh) {
+        content.innerHTML = '<p role="alert">详情暂时无法读取，请关闭后重试。已有内容和任务没有改变。</p>'
+        target = ''
+      }
+      return false
     } finally { if (flight === request) flight = undefined }
   }
   const clicked = (event: MouseEvent) => {
@@ -478,6 +503,18 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
     const raw = link.getAttribute('href'); if (!raw) return
     const url = detailTarget(raw.startsWith('#') && target ? new URL(raw, target).href : raw, child.location)
     if (!url) return
+    if (content.contains(link) && link.hasAttribute('data-tacit-refresh-progress') && target) {
+      event.preventDefault()
+      if (continuingWork || flight) return
+      const current = new URL(target)
+      hint('正在刷新进度…')
+      void load(current, '当前工作', true).then(loaded => {
+        if (!alive || target !== current.href || loaded === undefined) return
+        if (loaded) clearHint()
+        else hint('暂时无法刷新进度，请稍后重试。')
+      })
+      return
+    }
     event.preventDefault(); trigger = link
     // The overview already contains the exact revision's evidence panel. Open
     // that record directly instead of fetching the legacy work-context page.
@@ -487,7 +524,7 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
       const panel = Array.from(graph?.querySelectorAll<HTMLElement>('[data-work-panel]') ?? []).find(panel => panel.dataset.workPanel === id)
       flight?.abort(); flight = undefined; release(); release = () => {}; clearTimeout(cue); target = ''
       title.textContent = link.getAttribute('data-tacit-drawer') ?? '依据与版本'
-      message.hidden = true
+      clearHint()
       content.replaceChildren()
       if (panel) {
         const detail = panel.cloneNode(true) as HTMLElement
@@ -547,6 +584,51 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
       for (const button of buttons) button.disabled = false
     }
   }
+  const submitContinuation = async (event: SubmitEvent) => {
+    const form = event.target
+    if (event.defaultPrevented || !(form instanceof child.HTMLFormElement) || !content.contains(form) || form.method !== 'post' || !target) return
+    const action = new URL(form.action, child.location.href)
+    const current = new URL(target)
+    if (current.searchParams.get('view') !== 'progress' || action.protocol !== child.location.protocol || action.host !== child.location.host
+      || action.username || action.password || action.search || action.hash || !workContinuationActions.has(action.pathname)) return
+    event.preventDefault()
+    if (continuingWork || flight || !form.checkValidity()) return
+    const body = new URLSearchParams([...new child.FormData(form)].map(([name, value]) => [name, String(value)]))
+    const caseId = current.searchParams.get('case')
+    if (!caseId || body.get('caseId') !== caseId) { hint('事项已变化，请刷新进度后重新检查。'); return }
+    const scopeOnly = action.pathname === '/tacit/delegation/continue' && body.get('scopeOnly') === 'true'
+    const completed = scopeOnly ? '材料范围已恢复' : '续跑请求已提交'
+    continuingWork = true
+    const buttons = Array.from(form.querySelectorAll<HTMLButtonElement>('button[type="submit"]:not(:disabled)'))
+    buttons.forEach(button => { button.disabled = true })
+    hint(scopeOnly ? '正在恢复材料范围…' : '正在提交续跑请求…')
+    let accepted = false
+    let failure = '未能确认提交结果，请先刷新进度核对。'
+    try {
+      const response = await fetch(action.href, { method: 'POST', credentials: 'same-origin', redirect: 'error',
+        headers: { Accept: 'application/json', 'x-tacit-request': '1' }, body })
+      const json = (response.headers.get('content-type') ?? '').includes('application/json') ? await response.json() : undefined
+      if (response.status === 401) failure = '登录已失效，请重新登录后核对进度。'
+      else if (response.status === 403) failure = '当前账号无权提交此项续跑。'
+      else if (response.status === 400 && typeof json?.error === 'string' && json.error) failure = json.error
+      if (!response.ok || json?.caseId !== caseId) throw new Error(failure)
+      accepted = true
+      if (!alive || target !== current.href || !content.contains(form)) return
+      form.reset()
+      hint(completed + '，正在刷新进度…')
+      const refreshed = await load(current, '当前工作', true)
+      if (alive && target === current.href && refreshed !== undefined) {
+        if (refreshed) hint(completed + '。', 5000)
+        else hint(completed + '。进度暂未刷新，请点“刷新进度”。')
+      }
+    } catch {
+      if (alive && target === current.href && content.contains(form)) hint(failure)
+    } finally {
+      continuingWork = false
+      if (!accepted) buttons.forEach(button => { button.disabled = false })
+    }
+  }
+  content.addEventListener('submit', submitContinuation)
   content.addEventListener('submit', saveReception)
   content.addEventListener('submit', searchMaterials)
   const sourcesChanged = () => {
@@ -568,6 +650,6 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
   }
   return {
     isInteracting: () => dialog.open || !!flight || dirty(),
-    cleanup: () => { content.removeEventListener('submit', saveReception); content.removeEventListener('submit', searchMaterials); alive = false; flight?.abort(); clearTimeout(cue); release(); releaseMatterOrder(); releaseOutputs(); releaseComposer(); releaseKnowledge(); releaseSourceReceipts(); document.removeEventListener('tacit:sources-updated', sourcesChanged); document.removeEventListener('click', clicked); document.removeEventListener('keydown', graphKeys); dialog.removeEventListener('close', closed); if (dialog.open) dialog.close(); restoreDrawer(); home.remove(); drawerStyle.remove() },
+    cleanup: () => { content.removeEventListener('submit', submitContinuation); content.removeEventListener('submit', saveReception); content.removeEventListener('submit', searchMaterials); alive = false; flight?.abort(); clearTimeout(cue); clearHint(); release(); releaseMatterOrder(); releaseOutputs(); releaseComposer(); releaseKnowledge(); releaseSourceReceipts(); document.removeEventListener('tacit:sources-updated', sourcesChanged); document.removeEventListener('click', clicked); document.removeEventListener('keydown', graphKeys); dialog.removeEventListener('close', closed); if (dialog.open) dialog.close(); restoreDrawer(); home.remove(); drawerStyle.remove() },
   }
 }

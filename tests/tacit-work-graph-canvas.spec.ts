@@ -13,6 +13,7 @@ import { workCanvasView } from '../src/tacit/work-graph/canvas-view.ts'
 import { attachWorkCanvas } from '../src/client/work-graph.ts'
 import { attachConversationWorkspace } from '../src/client/conversation-workspace.ts'
 import { relationCanvasView } from '../src/tacit/work-graph/relation-canvas-view.ts'
+import { workbenchKnowledge, workbenchKnowledgeDetail } from '../src/tacit/domain/workbench-results.ts'
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'work-canvas-')), store = new Store(join(root, 'store.sqlite'))
@@ -27,9 +28,37 @@ function fixture() {
   const base = { title: '动态参验', basis: 'inference', uncertainty: '缺少真实验收实例', citations: [citation], materialRevisionIds: [source.id] }
   const trace = write('trace', 'work_trace', { ...base, schema: 'deeptacit.work-trace.v1', traceType: 'requirement_evolution', relatedTraceRevisionIds: [], identityGaps: ['轮次未知'], identity: { stage: null } })
   const event = write('event', 'work_event', { ...base, traceRevisionId: trace.id, schema: 'deeptacit.work-event.v1', description: '讨论实际选人' })
-  const knowledge = write('rule', 'knowledge', { ...base, key: 'k', kind: 'inference', workGraphRevisionIds: [event.id], counterEvidence: [citation] })
+  const knowledge = write('rule', 'knowledge', { ...base, key: 'k', kind: 'inference', statement: '仅等待实际选择的参验者', scope: {}, workGraphRevisionIds: [event.id], counterEvidence: [citation] })
   return { repository, store, effects, write, trace, event, source, knowledge, base, close() { store.close(); rmSync(root, { force: true, recursive: true }) } }
 }
+
+test.each(['server rendering', 'older embedded canvas'])('the same knowledge carries its type in list, graph, search and inspector (%s)', rendering => {
+  const f = fixture()
+  try {
+    const report = f.write('report', 'knowledge', { ...f.knowledge.value as object, key: 'report', title: '收到流程更新通知', kind: 'implementation_report' })
+    const cards = new JSDOM(workbenchKnowledge(f.repository, 'c').html)
+    const detail = workbenchKnowledgeDetail(f.repository, 'c', report.id)!
+    let graph = workCanvasView(f.repository, workGraph(f.repository, 'c'), new URLSearchParams())
+    if (rendering === 'older embedded canvas') graph = graph.replace('知识、决策与关系', '规则与判断')
+      .replaceAll('执行陈述', '规则 / 知识').replaceAll('推断知识', '规则 / 知识')
+    const dom = new JSDOM(graph, { url: 'http://localhost/tacit/workbench?case=c&view=work' })
+    const doc = dom.window.document, release = attachWorkCanvas(doc)
+    try {
+      expect(cards.window.document.querySelector('[data-knowledge-object="report"] .tag.neutral')?.textContent).toBe('执行陈述')
+      expect(detail).toContain('当前知识 · 执行陈述 · r1')
+      expect([...doc.querySelectorAll('.wg-lane')].map(lane => lane.textContent)).toEqual(['业务轨迹', '工作事件', '知识、决策与关系', '证据材料'])
+      const node = doc.querySelector('[data-node="' + report.id + '"]')!
+      expect(node.querySelector('.wg-node-kind')?.textContent).toBe('执行陈述 · r1')
+      expect(node.getAttribute('aria-label')).toContain('执行陈述 · r1')
+      expect(doc.querySelector('[data-work-panel="' + report.id + '"] .eyebrow')?.textContent).toBe('执行陈述')
+      expect(doc.querySelector('[data-work-list] a[data-work-select="' + report.id + '"]')?.closest('details')?.querySelector('summary')?.textContent).toContain('执行陈述 · r1')
+      const search = doc.querySelector<HTMLInputElement>('[data-work-search]')!
+      search.value = '执行陈述'; search.dispatchEvent(new dom.window.Event('input'))
+      expect(doc.querySelectorAll('[data-node].is-match')).toHaveLength(1)
+      expect(node.classList.contains('is-match')).toBe(true)
+    } finally { release(); dom.window.close(); cards.window.close() }
+  } finally { f.close() }
+})
 
 test('canvas uses exact membership, knowledge dependencies and original citations without inventing causality; reads are pure', () => {
   const f = fixture()

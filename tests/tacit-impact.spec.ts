@@ -9,7 +9,7 @@ import { BudgetLedger } from '../src/tacit/domain/budget.ts'
 import { DomainCommands } from '../src/tacit/domain/commands.ts'
 import { DomainWorkspace } from '../src/tacit/domain/workspace.ts'
 import { domainTools } from '../src/tacit/domain/tools.ts'
-import { caseImpact, invalidateDependents, revisionChanges, revisionDependencies, traceImpact } from '../src/tacit/domain/impact.ts'
+import { ARCHIVE_CONTENT_DISCOVERED, caseImpact, invalidateDependents, revisionChanges, revisionDependencies, traceImpact } from '../src/tacit/domain/impact.ts'
 import { materialSnapshot } from '../src/tacit/domain/materials.ts'
 import { publication } from '../src/tacit/domain/publication.ts'
 import { markdown, resultPack } from '../src/tacit/model.ts'
@@ -97,6 +97,54 @@ test('support references never cross different product scopes even when keys and
     const cause = f.write('change', 'case', {})
     invalidateDependents(f.repository, 'case', [base.id], cause.id, '更正同编号规则')
     expect(revisionChanges(f.repository, 'case', other.id)).toEqual([])
+  } finally { f.close() }
+})
+
+test('ZIP reparse keeps existing judgments stale and permits new work to cite the same message and unchanged attachment', () => {
+  const f = fixture()
+  try {
+    const zip = f.material('zip', ['source'], { kind: 'zip', coverage: 'partial' })
+    const body = f.material('zip-entry', ['zip'])
+    const trace = { materialRevisionIds: [f.source.id, body.id] }
+    const oldTrace = f.write('old-trace', 'work_trace', trace)
+    const oldFinding = f.write('old-rule', 'knowledge', f.finding('old-rule', 'zip-entry', { workGraphRevisionIds: [oldTrace.id] }))
+    f.material('zip', ['source'], { kind: 'zip', coverage: 'partial', parserVersion: 6 })
+    const cause = f.write('reparsed-archive', 'case', { reason: ARCHIVE_CONTENT_DISCOVERED })
+    invalidateDependents(f.repository, 'case', [f.source.id, zip.id], cause.id, ARCHIVE_CONTENT_DISCOVERED)
+
+    const freshTrace = f.write('fresh-trace', 'work_trace', trace)
+    const freshEvent = f.write('fresh-event', 'work_event', { traceRevisionId: freshTrace.id, materialRevisionIds: [body.id] })
+    const freshFinding = f.write('updated-rule', 'knowledge', f.finding('updated-rule', 'zip-entry', { workGraphRevisionIds: [freshEvent.id] }))
+    const newSkillWithOldRule = f.write('new-skill', 'skill_candidate', { knowledgeRevisionIds: [oldFinding.id] })
+    expect(revisionChanges(f.repository, 'case', oldTrace.id)).toContainEqual(expect.objectContaining({ causeId: cause.id }))
+    expect(revisionChanges(f.repository, 'case', oldFinding.id)).toContainEqual(expect.objectContaining({ causeId: cause.id }))
+    expect(revisionChanges(f.repository, 'case', newSkillWithOldRule.id)).toContainEqual(expect.objectContaining({ causeId: cause.id }))
+    for (const fresh of [freshTrace, freshEvent, freshFinding]) expect(revisionChanges(f.repository, 'case', fresh.id)).toHaveLength(0)
+
+    const correctedBody = f.material('zip-entry', ['zip'], { hash: domainDigest('changed original bytes') })
+    const lateUseOfOldBody = f.write('late-uses-obsolete-body', 'work_trace', { materialRevisionIds: [body.id] })
+    for (const oldUse of [freshFinding, lateUseOfOldBody])
+      expect(revisionChanges(f.repository, 'case', oldUse.id)).toContainEqual(expect.objectContaining({ causeId: correctedBody.id }))
+  } finally { f.close() }
+})
+
+test('ZIP catalog and child parser-version updates leave extracted evidence current while real changes still invalidate it', () => {
+  const f = fixture()
+  try {
+    const archive = f.material('zip', [], { kind: 'zip', coverage: 'partial', parserVersion: 5 })
+    const entry = f.material('entry', ['zip'], { kind: 'docx', parserVersion: 5 })
+    const rule = f.write('rule-on-docx', 'knowledge', f.finding('rule-on-docx', 'entry'))
+    const candidate = f.candidate('docx-candidate', [rule], 'feeding', ['entry'])
+    const catalogClaim = f.write('zip-catalog-claim', 'knowledge', f.finding('zip-catalog-claim', 'zip'))
+    const updatedArchive = f.material('zip', [], { ...archive.value as Material, parserVersion: 6, warnings: ['解包后目录信息更新'] })
+    f.material('entry', ['zip'], { ...entry.value as Material, parserVersion: 6 })
+    expect(revisionChanges(f.repository, 'case', candidate.id)).toEqual([])
+    expect(revisionChanges(f.repository, 'case', catalogClaim.id)).toContainEqual(expect.objectContaining({ causeId: updatedArchive.id }))
+    const corrected = f.material('entry', ['zip'], { ...entry.value as Material, parserVersion: 6,
+      regions: [{ id: 'p1', locator: 'paragraph:1', text: '更正后的正文' }] })
+    expect(revisionChanges(f.repository, 'case', candidate.id)).toContainEqual(expect.objectContaining({ causeId: corrected.id }))
+    const reverted = f.material('entry', ['zip'], { ...entry.value as Material, parserVersion: 7 })
+    expect(revisionChanges(f.repository, 'case', candidate.id)).toContainEqual(expect.objectContaining({ causeId: reverted.id }))
   } finally { f.close() }
 })
 

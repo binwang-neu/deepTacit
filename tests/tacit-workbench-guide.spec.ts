@@ -242,6 +242,19 @@ test('primary outcomes span the workspace below current work; real knowledge ver
   } finally { f.close() }
 })
 
+test('knowledge cards show the most recently saved revision first, including updates to older cards', async () => {
+  const { workbenchKnowledge } = await import('../src/tacit/domain/workbench-results.ts')
+  const f = skillFixture()
+  try {
+    const original = f.knowledge.value as Finding
+    const titles = () => [...doc(workbenchKnowledge(f.repository, 'case').html).querySelectorAll('.dt-knowledge-card h3')].map(heading => heading.textContent)
+    f.write('second-knowledge', 'knowledge', { ...original, key: 'second', title: '较晚新增' })
+    expect(titles()).toEqual(['较晚新增', original.title])
+    f.write('knowledge', 'knowledge', { ...original, title: '最新修订' })
+    expect(titles()).toEqual(['最新修订', '较晚新增'])
+  } finally { f.close() }
+})
+
 test('knowledge detail opens an exact same-case record without authoring forms or substitution of current originals', async () => {
   const { workbenchKnowledgeDetail } = await import('../src/tacit/domain/workbench-results.ts')
   const f = skillFixture()

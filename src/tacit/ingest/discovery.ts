@@ -2,7 +2,7 @@
 import { safeText } from '../data-policy.ts'
 import type { Material, Region } from '../execution/types.ts'
 
-export const PARSER_VERSION = 4
+export const PARSER_VERSION = 6
 type Link = Material['links'][number]
 const collaboration = /(^|\.)(?:feishu\.cn|larksuite\.com|kdocs\.cn|wps\.cn)$/i
 const boundary = /[\s<>"'`\p{Script=Han}，。；：！？、（）【】「」『』《》]/u

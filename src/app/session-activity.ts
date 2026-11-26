@@ -43,7 +43,7 @@ export class SessionActivities {
         return message.content.flatMap(raw => {
           const block = record(raw)
           if (block.type !== 'text' || typeof block.text !== 'string' || block.text.length > 100_000) return []
-          try { const card = JSON.parse(block.text); return ['candidate', 'worker_report'].includes(card.kind) && typeof card.trigger_id === 'string' ? [card.trigger_id] : [] } catch { return [] }
+          try { const card = JSON.parse(block.text); return ['candidate', 'worker_report', 'follow_up', 'case_recovery'].includes(card.kind) && typeof card.trigger_id === 'string' ? [card.trigger_id] : [] } catch { return [] }
         })
       })
       const removed = queue.splice(data.start, ordinal(data.removedCount) ? data.removedCount : 0, ...inserted)

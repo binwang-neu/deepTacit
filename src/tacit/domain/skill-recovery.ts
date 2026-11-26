@@ -1,5 +1,5 @@
 import { requestWorkTask } from '../work-graph/tasks.ts'
-import { assertCaseRunning } from './case-control-state.ts'
+import { assertCaseRunning, caseIsStopped } from './case-control-state.ts'
 /** Product recovery through the original Engine/Session. No code execution or retry loop. */
 import { z } from 'zod'
 import type { Runtime } from '../../app/runtime.ts'
@@ -42,13 +42,17 @@ export function blockedTaskContinuations(runtime: Runtime, repository: DomainRep
     const ticket = runtime.store.tickets.get(task.ticketId), assignment = ticket?.assignments.at(-1)
     const binding = assignment && repository.binding(task.ticketId, assignment.id), report = assignment?.report
     if (investigationHandoff(repository, caseId, task.ticketId) || supersededVerification(repository, caseId, task.ticketId)) return []
-    if (!ticket || ticket.ended || !canRetry(ticket) || !binding || binding.role === 'skill_author'
-      || binding.caseId !== caseId || !repository.mandate(binding.mandateId)?.active
-      || !report || !['blocked', 'failed'].includes(report.state)) return []
+    if (!ticket || ticket.ended || !binding || binding.role === 'skill_author'
+      || binding.caseId !== caseId || !repository.mandate(binding.mandateId)?.active || !report) return []
+    const waiting = report.state === 'waiting' && binding.role === 'investigator' && !ticket.attention && !ticket.delivery
+    if (!waiting && (!canRetry(ticket) || !['blocked', 'failed'].includes(report.state))) return []
     const calls = ledger.sessionCalls(binding.sessionId)
     if (runtime.sessions?.activity?.(binding.sessionId)?.running || calls.some(call => ['reserved', 'dispatched'].includes(call.state))) return []
     const scopeChange = investigationScopeChange(repository, binding)
+    // An idle investigation can accept a new scope, but cannot retry an unchanged assignment.
+    if (waiting && !scopeChange) return []
     const blocked = repository.readOnly() ? '当前为只读模式。' : runtime.store.settings().paused ? '处理开关已暂停。'
+      : caseIsStopped(repository, caseId) ? '事项已停止。'
       : currentDelegation(repository, caseId)?.value.state === 'paused' ? '委托已暂停。'
         : calls.some(call => call.state === 'unknown' && !call.retryAuthorization) ? '请先在当前工作的“继续工作”中核对未知调用；本入口不会代替费用授权。'
           : scopeChange ? undefined : continuationInputBlocker(runtime, repository, binding)
@@ -82,7 +86,7 @@ export function continueBlockedTask(runtime: Runtime, repository: DomainReposito
     continueDomainTask(runtime, repository, input.caseId, input.ticketId,
       (origin === 'agent' ? 'DeepTacit 在原有效委托内按当前部署契约自主续接原受阻任务。' : '用户在 DeepTacit 继续原受阻任务。') + '先核对原错误与当前条件，从原 Session 的已保存输出/工具参数续接；已读材料和原生加载记录保留，不重跑调查、重建试用或伪造完成。若原阻断仍存在，报告确切原因和最小处理动作；条件已改变时只完成受影响提交并按原门禁报告。不得恢复未知费用请求、关闭安全校验、评分或批准发布。'
       + (consumer ? ' 请读取 tacit_skill_trial_context 的当前 submissionPolicy、submissionRecorded 和 submissionRecovery，作为部署校验版本的直接依据；若明确拒绝的引用格式已被当前校验支持且尚无结果，本次授权只重试保存原结果一次，不再等待用户重复确认工程修复。' : '')
-      + (investigator ? ' 调查成果提交失败时先用 tacit_proposal action=status 恢复本Session真实失败检查点，再read报错字段、核对原件并patch，仅用commit提交；不要重写整份成果，不重复导入或继承他人读取回执。' : ''))
+      + (investigator ? ' 提交失败时先读取 tacit_proposal action=status。若 canCommit=true，将检查点的 revision 作为 expectedRevision 执行一次 commit；否则按确切错误核对原件并局部修正。不要重写整份成果，不重复导入或继承他人读取回执。' : ''))
     return repository.write({ key: 'blocked-task-receipt:' + input.key, caseId: input.caseId,
       objectId: 'blocked-task-recovery-' + domainDigest(input.key), kind: 'delegation_message', expectedRevision: 0,
       inputSnapshot: input.expectedDigest, actor: input.actor, origin, value: {
@@ -153,18 +157,19 @@ export function recoverDelegatedTask(runtime: Runtime, repository: DomainReposit
       && !!binding && (binding.sourceIds ?? repository.mandate(binding.mandateId)?.sourceIds ?? [])
         .every(id => repository.sourceAllowed(context.value.mandateId, id))
   }
+  const continuations = blockedTaskContinuations(runtime, repository, ledger, caseId)
   const plans = [
-    ...blockedTaskContinuations(runtime, repository, ledger, caseId).filter(plan => plan.scopeChange).map(plan => ({ ...plan, repair: 'source_scope' as const, key: 'auto-scope-handoff-' + plan.scopeChange!.basis })),
+    ...continuations.filter(plan => plan.scopeChange).map(plan => ({ ...plan, repair: 'source_scope' as const, key: 'auto-scope-handoff-' + plan.scopeChange!.basis })),
     ...skillTaskRepairs(runtime, repository, ledger, caseId).filter(plan => withinGoal(plan.ticketId)).map(plan => ({ ...plan,
       repair: 'routing_scope' as const, key: 'auto-repair-' + domainDigest([plan.ticketId, plan.draftRevisionId, plan.code]) })),
-    ...blockedTaskContinuations(runtime, repository, ledger, caseId).filter(plan => {
+    ...continuations.filter(plan => {
       const ticket = runtime.store.tickets.get(plan.ticketId)!, binding = repository.binding(ticket.id, ticket.assignments.at(-1)!.id)
       return withinGoal(ticket.id) && binding?.role === 'skill_consumer' && /敏感|提交.*校验|schema|submissionPolicy/i.test(plan.reason)
     }).map(plan => ({ ...plan, repair: 'submission_policy' as const,
       key: 'auto-repair-' + domainDigest([plan.ticketId, TEXT_REFERENCE_POLICY]) })),
-    ...blockedTaskContinuations(runtime, repository, ledger, caseId).filter(plan => {
+    ...continuations.filter(plan => {
       const ticket = runtime.store.tickets.get(plan.ticketId)!, binding = repository.binding(ticket.id, ticket.assignments.at(-1)!.id)
-      return withinGoal(ticket.id) && binding?.role === 'investigator'
+      return !plan.scopeChange && withinGoal(ticket.id) && binding?.role === 'investigator'
         && /Object kind cannot change|scope differs|Structured work rules|成果引用|提交.*校验/.test(plan.reason)
     }).map(plan => ({ ...plan, repair: 'proposal_checkpoint' as const,
       key: 'auto-repair-' + domainDigest([plan.ticketId, PROPOSAL_REPAIR_POLICY]) })),

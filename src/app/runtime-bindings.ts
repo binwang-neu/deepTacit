@@ -18,7 +18,10 @@ export interface RuntimeBindings {
   coreMainTools?: boolean
   collection?: EngineOptions['collection']
   /** Suppress a domain relay whose durable authorization was stopped before delivery. */
-  admitRelay?(text: string): boolean
+  admitRelay?(text: string, eventId?: string): boolean
+  coordinatorId?(caseId: string): string
+  coordinatorCase?(sessionId: string): string | undefined
+  coordinatorRelay?(text: string, eventId?: string): { sessionId: string; title: string } | undefined
   decorateSession?(agent: Agent, ticket?: Ticket): Promise<() => void>
   prompt(runtime: Runtime, agent: Agent, ticket?: Ticket): string
   execution(ticket: Ticket, outcome: Extract<AssessmentOutcome, { kind: 'accept' }>, machine: Machine): Execution

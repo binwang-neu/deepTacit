@@ -10,6 +10,7 @@ import { continueDomainTask } from './task-actions.ts'
 import { requireRole, storedSignature, HostSignatureSchema, type AccessPolicy } from './access.ts'
 import { escape as e } from '../page.ts'
 import { renderRecoveryOverview } from './model-recovery-view.ts'
+import { coordinatorSessions } from './coordinator.ts'
 
 const RecoveryCommand = z.object({ key: z.string().min(1).max(200), caseId: z.string().min(1).max(200),
   sessionId: z.string().min(1).max(200), expectedDigest: z.string().regex(/^[a-f0-9]{64}$/),
@@ -44,7 +45,7 @@ export function authorizeTransientRecovery(runtime: Runtime, repository: DomainR
     const calls = ledger.sessionCalls(call.sessionId)
     if (calls.some(item => isUnknown(item) && item.callId !== callId)
       || calls.filter(item => item.retryAuthorization?.grantRevisionId === receipt.id).length >= grant.data.maxRecoveries) return false
-    if (call.sessionId !== runtime.masterId) {
+    if (!coordinatorSessions(runtime, call.caseId).includes(call.sessionId)) {
       const ticket = call.ticketId ? runtime.store.tickets.get(call.ticketId) : undefined, assignment = ticket?.assignments.at(-1)
       const binding = assignment && repository.binding(ticket!.id, assignment.id)
       if (!ticket || ticket.ended || !binding || binding.sessionId !== call.sessionId || binding.caseId !== call.caseId
@@ -73,13 +74,14 @@ export function modelRecoveryPlans(runtime: Runtime, repository: DomainRepositor
   const delegation = currentDelegation(repository, caseId)
   const tasks = [...new Map(repository.projections(caseId).map(task => [task.ticketId, task])).values()]
   const sessionIds = [...new Set(ledger.calls(caseId).filter(isUnknown).map(call => call.sessionId))]
+  const coordinators = coordinatorSessions(runtime, caseId), isolated = coordinators.length > 1
   return sessionIds.flatMap(sessionId => {
     const allCalls = ledger.sessionCalls(sessionId)
-    const main = sessionId === runtime.masterId
+    const main = coordinators.includes(sessionId)
     const task = tasks.find(task => task.sessionId === sessionId && !runtime.store.tickets.get(task.ticketId)?.ended
       && !['ended', 'completed'].includes(task.status))
     if (!main && !task) return [] // Closed work remains history, never silently reopened.
-    const calls = allCalls.filter(call => call.sessionId === sessionId && isUnknown(call))
+    const calls = allCalls.filter(call => isUnknown(call) && (!isolated || !main || call.caseId === caseId))
     const blocked = repository.readOnly() ? '当前为只读恢复模式。'
       : runtime.store.settings().paused ? '处理开关已暂停，请先在运行管理中恢复。'
       : !delegation || delegation.value.state !== 'active' || !repository.mandate(delegation.value.mandateId)?.active ? '当前委托没有有效的处理授权。'
@@ -88,7 +90,7 @@ export function modelRecoveryPlans(runtime: Runtime, repository: DomainRepositor
         || runtime.sessions.activity(sessionId)?.running ? '该会话仍在执行，请等待当前请求结束。' : undefined
     const title = main ? '主 Agent · 继续本事项的任务衔接' : runtime.store.tickets.get(task!.ticketId)?.title ?? '原任务'
     const confirmedHistory = allCalls.filter(call => call.caseId === caseId && call.retryAuthorization).length
-    const generation = calls.at(-1)?.request?.generation
+    const generation = isolated && sessionId === runtime.masterId ? undefined : calls.at(-1)?.request?.generation
     const projection = { caseId, sessionId, ticketId: task?.ticketId, delegationRevisionId: delegation?.revision.id,
       caseRevisionId: repository.latest(caseId, caseId)?.id, assignmentId: task?.assignmentId,
       calls: calls.map(call => ({ callId: call.callId, at: call.at, reason: failureLabel(call) })), confirmedHistory, generation, blocked }
@@ -99,6 +101,7 @@ export function modelRecoveryPlans(runtime: Runtime, repository: DomainRepositor
 /** Shared coordinator accounting is session scoped. Expose foreign blockers explicitly,
  * without borrowing another case's recovery grant or reviving its tasks. */
 export function sharedCoordinatorRecoveryPlan(runtime: Runtime, repository: DomainRepository, ledger: BudgetLedger, caseId: string) {
+  if (coordinatorSessions(runtime, caseId).length > 1) return
   const delegation = currentDelegation(repository, caseId)
   if (!delegation || caseIsStopped(repository, caseId)) return
   const all = ledger.sessionCalls(runtime.masterId), calls = all.filter(isUnknown)
@@ -133,7 +136,7 @@ export function recoverSharedCoordinator(runtime: Runtime, repository: DomainRep
       inputSnapshot: plan.digest, actor: input.actor, origin: 'user', value: { schema: 'deeptacit.delegation-message.v1', role: 'assistant',
         action: 'shared_coordinator_recovery', sessionId: runtime.masterId, calls: plan.calls, signature: storedSignature(input.signature),
         text: '已保留共享主 Agent 的 ' + plan.calls.length + ' 笔未知记录，并提交当前事项的续接。其他事项不因此恢复，已完成工作不重跑。实际执行见当前工作。' } })
-    runtime.effects.enqueue('relay', 'shared-coordinator-recovery:' + receipt.id, { text:
+    runtime.effects.enqueue('relay', 'shared-coordinator-recovery:' + receipt.id, { eventId: event.id, text:
       '用户已在 DT 明确确认共享主 Agent 的阻塞调用记录并允许续接当前事项一次。仅继续事项 ' + input.caseId + '，原委托事件 ' + event.id + '。先用 tacit_delegation view=actions 核对当前目标、已提交成果和 nextActions，从尚未完成步骤继续；不要重读全部历史或重跑已完成工作。不得恢复其他事项，尤其用户已停止的事项；不得扩大权限、预算或故障重试授权。恢复回执：' + receipt.id })
     return receipt
   })
@@ -175,7 +178,7 @@ export function recoverModelTask(runtime: Runtime, repository: DomainRepository,
       repository.event('evt-' + domainDigest([revision.id, 'delegation.submitted'])))
       .find(event => event?.mandateId === delegation.value.mandateId)
     if (!plan.ticketId && !event) throw new Error('未找到可续接的当前委托事件')
-    for (const call of plan.calls) ledger.authorizeUnknownRetry(call.callId, input.actor, '用户在 DeepTacit 确认保留未知结果与费用，续接此原 Session；不授权其他任务或后续新增未知调用。')
+    for (const call of plan.calls) ledger.authorizeUnknownRetry(call.callId, input.actor, '用户在 DeepTacit 确认保留未知结果与费用，续接本事项的原工作。')
     if (plan.ticketId) continueDomainTask(runtime, repository, input.caseId, plan.ticketId, '用户已在 DeepTacit 确认保留本次未知调用并续接原任务；从保存结果继续，不重跑已完成工作。'
       + (binding?.role === 'skill_checker' ? '先读取tacit_skill_check_context的summary：progress.complete为true时交接资料已有成功送达，不从零重读payload。读取tacit_skill_check_draft的确切缺项，再用tacit_skill_check_target按section/id取该目标及关联依据身份；独立读取原件后分批保存判断。导航或交接覆盖不等于原件核验，不继承作者回执，不把未知改成支持。' : ''))
     const revision = repository.write({ key: 'model-recovery-receipt:' + input.key, caseId: input.caseId,
@@ -188,8 +191,10 @@ export function recoverModelTask(runtime: Runtime, repository: DomainRepository,
         ...(input.recoveryMode === 'transient-2' ? { recoveryAllowance: RecoveryAllowance.parse({ schema: 'deeptacit.transient-recovery.v1', maxRecoveries: 2,
           goalRevisionId: goal.revision.id, mandateId: delegation.value.mandateId, generation: plan.generation,
           ...(plan.ticketId ? { ticketId: plan.ticketId, taskMandateId: binding!.mandateId, inputSnapshot: binding!.inputSnapshot } : {}) }) } : {}) } })
-    if (!plan.ticketId) runtime.effects.enqueue('relay', 'model-recovery:' + revision.id, { text:
-      '用户已在 DeepTacit 工作台明确授权保留未知记录并续接原主 Session。仅继续事项 ' + input.caseId + '，最新有效委托事件 ' + event!.id + '。先用 tacit_delegation view=actions 读取确切下一步并执行nextActions；不要重新通读历史对话和旧请求。若仅剩正在运行的任务，结束本轮等待原Engine投递结果。接纳尚未处理的调查/核验结果并衔接 Skill 编制及试用；不得重跑已完成任务、重复导入材料、重试其他 Session、代替专家批准或自行扩大故障恢复授权。后续恢复仅由Harness和服务端核对用户明确选择的额度，不由模型自行重试。恢复回执：' + revision.id })
+    if (!plan.ticketId) runtime.effects.enqueue('relay', 'model-recovery:' + revision.id, { eventId: event!.id, text: JSON.stringify({
+      kind: 'case_recovery', trigger_id: event!.id, text: '用户已在工作台授权续接事项 ' + input.caseId +
+        '。先用 tacit_delegation view=actions 检查已保存的工作与确切下一步。仅剩运行中的任务时结束本轮，等待 Engine 投递结果。保留之前的读取、候选和核验，从未完成的步骤衔接。恢复回执：' + revision.id,
+    }) })
     return revision
   })
 }
@@ -211,10 +216,10 @@ export function modelRecoveryGroups(runtime: Runtime, repository: DomainReposito
     const title = spec?.caseId === caseId ? (spec.value as { spec?: { title?: string } }).spec?.title : undefined
     const id = exact?.id ?? plan.sessionId
     const group = groups.get(id) ?? { id, ...(exact ? { candidateRevisionId: exact.id, version: exact.revision } : {}),
-      title: title || (plan.sessionId === runtime.masterId ? '继续当前事项' : plan.title), tasks: [] }
+      title: title || (!plan.ticketId ? '继续当前事项' : plan.title), tasks: [] }
     const purpose = binding?.role === 'skill_checker' ? '核对规则和步骤的依据'
       : binding?.role === 'skill_consumer' ? '试用技能，检查能否交付成果'
-        : binding?.role === 'skill_author' ? '编制技能' : plan.sessionId === runtime.masterId ? '衔接尚未完成的工作' : plan.title
+        : binding?.role === 'skill_author' ? '编制技能' : !plan.ticketId ? '衔接尚未完成的工作' : plan.title
     group.tasks.push({ purpose, plan }); groups.set(id, group)
   }
   return [...groups.values()].map(group => ({ ...group,

@@ -330,6 +330,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/tacit/domain/bindings.ts` | DeepTacit composition over original Runtime; domain prompts, scopes and model attribution |
 | `src/tacit/domain/budget.ts` | Transactional case model reservations and explicit unknown-charge retry authorization |
 | `src/tacit/domain/delegation.ts` | Versioned conversational user mandates, exact-source authorization, scoped autonomous command composition and immutable dialogue |
+| `src/tacit/domain/case-naming.ts` | Versioned display titles for new delegated cases, source-read evidence checks, independent stabilization, manual precedence and naming history |
 | `src/tacit/domain/delegation-continuation.ts` | Server-validated product continuation, guarded original Source events and actionable repair/continuation drawer |
 | `src/tacit/domain/delegation-skill-progress.ts` | Read-only exact-candidate capability eligibility and trial-attempt handoff; preserves diagnostic status and consumer isolation |
 | `src/tacit/domain/delegation-actions.ts` | Read-only exact next-action and worker-wait hints; avoids repeated history reads while Engine/Harness retain dispatch, evidence and recovery authority |
@@ -341,6 +342,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/tacit/domain/feishu-collection.ts` | DeepTacit group collection for live and recovered Feishu messages, with per-chat filters and direct-only outbound delivery |
 | `src/tacit/domain/feishu-connection.ts` | Operator-owned connection tests, exact fresh diagnostic receipt, current identity checks and scope edits through Settings/CAS |
 | `src/tacit/domain/feishu-connection-view.ts` | Script-free Feishu setup, scope and live receiving guide with separate acquisition and understanding status |
+| `src/tacit/domain/feishu-history.ts` | Operator-requested history import receipts and progress after independent live-subscription verification |
 | `src/tacit/domain/commands.ts` | Authenticated investigation, revocation and human review transactions |
 | `src/tacit/domain/contracts.ts` | Mandate, immutable event, task binding, domain revision and read-only run projection contracts |
 | `src/tacit/domain/evidence.ts` | Deterministic quote validation shared with legacy history |
@@ -395,6 +397,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/tacit/ingest/vision.swift` | Local Apple Vision OCR with normalized image-region coordinates |
 | `src/tacit/ingest/export.py` | Evidence ZIP builder with optional hash-checked binary originals |
 | `src/tacit/model.ts` | Independent work-case, manually recorded result and application-feedback contracts, validation and exports |
+| `src/tacit/knowledge-labels.ts` | Shared knowledge type labels for the workbench list, details and graph |
 | `src/tacit/store.ts` | Dedicated SQLite database with transactional cases, immutable results, append-only histories and concurrency guards |
 | `src/tacit/page.ts` | Standalone work-case forms, result history and self-reported application feedback |
 | `src/tacit/workbench-exact-style.ts` | Scoped user-approved reference CSS and exact workspace geometry; no prototype data or scripts |
@@ -602,6 +605,7 @@ The current DeepTacit package does not export standalone `./github-watch` or `./
 | `src/tacit/media/delivery.ts` | Exact case-bound score downloads and visible result cards; read-only and unverified-state preserving |
 
 | `src/tacit/domain/case-control-state.ts` | Durable per-case stop fence and immutable stop/resume snapshots |
+| `src/tacit/domain/coordinator.ts` | Resolves a case's isolated coordinator and its historical shared-session identity for accounting and recovery |
 | `src/tacit/domain/knowledge-lifecycle.ts` | User-owned per-object knowledge organization, recoverable deletion and immutable history. |
 | `src/tacit/domain/case-control.ts` | Engine cancellation, native execution confirmation, scoped resume and retained billing history |
 | `src/client/case-control.ts` | Same-origin stop/resume control with immediate feedback and monotonic status updates |
@@ -919,5 +923,7 @@ Bare continuation messages retain a derived goal boundary from immutable delegat
 
 
 ## Unified case execution control
+
+Domain candidate and worker-report relays run in a Harness coordinator Session bound to the originating case. Case IDs and budgets come from durable events and mandates. The case coordinator exposes only domain tools and rejects cross-case event and result identifiers. A held relay leaves the original effect in the queue while other cases can dispatch. Historical shared-session calls remain in the ledger and only block their owning case. Explicit one-time recovery of a historical case call re-enters its saved delegation in the case Session. The host restart guard checks case coordinator turns alongside workers and the existing inbox coordinator.
 
 The current-work stop/resume control composes the existing Engine and Harness cancellation with a durable case fence. Queue intake, worker launch, model attribution, domain writes and recovery must all honor that fence. Only explicit resume clears it; status polling is read-only. See `docs/tacit-case-control-20261120.md` for implementation and validation records.

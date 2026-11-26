@@ -59,6 +59,39 @@ export function investigationHandoff(repository: DomainRepository, caseId: strin
   const request = receipt && repository.revision((receipt.value as { requestRevisionId: string }).requestRevisionId)
   return request?.caseId === caseId && request.kind === 'case' ? request : undefined
 }
+export type CaseScopeRepairReceipt = { from: string; restored: string[]; targetRevisionId?: string; blockedRequestRevisionId?: string }
+/** Recover only roots omitted by the recorded legacy scoped-handoff bug. */
+export function caseMaterialScopeRepair(repository: DomainRepository, caseId: string) {
+  const history = repository.revisions(caseId, 'case').filter(item => item.objectId === caseId)
+  const current = history.at(-1)
+  const mandateId = (revision: (typeof history)[number] | undefined) => (revision?.value as { mandateId?: string } | undefined)?.mandateId ?? ''
+  const mandate = repository.mandate(mandateId(current))
+  if (!current || !mandate?.active) return
+  const omitted = new Set<string>()
+  for (let i = 1; i < history.length; i++) {
+    const previous = repository.mandate(mandateId(history[i - 1])), after = history[i]!
+    const next = repository.mandate(mandateId(after))
+    if (previous?.id === next?.id) continue
+    if (!previous?.active || !next?.active || previous.budgetId !== mandate.budgetId || next.budgetId !== mandate.budgetId) {
+      omitted.clear()
+      continue
+    }
+    const retained = new Set(next.sourceIds)
+    const missing = previous.sourceIds.filter(id => !retained.has(id) && !repository.sourceAllowed(next.id, id))
+    if (!missing.length) continue
+    const request = (after.value as { workRequest?: { continuation?: { ticketId: string } } }).workRequest
+    const event = repository.event('evt-' + domainDigest([after.id, 'investigation.requested']))
+    if (!request?.continuation || next.parentId !== previous.id || event?.mandateId !== next.id) {
+      // An unrelated reduction may be intentional.
+      omitted.clear()
+      continue
+    }
+    for (const id of missing) omitted.add(id)
+  }
+  const restored = [...omitted].filter(id => !repository.sourceAllowed(mandate.id, id) && repository.latest(caseId, id)?.kind === 'material')
+  if (restored.length) return { current, mandate, restored }
+}
+
 export function investigationScopeChange(repository: DomainRepository, binding: import('./contracts.ts').TaskBinding) {
   if (binding.role !== 'investigator' || binding.revalidationRevisionId) return
   const current = repository.latest(binding.caseId, binding.caseId)

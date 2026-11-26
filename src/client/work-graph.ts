@@ -1,4 +1,6 @@
-/** Local SVG navigation only. Never fetches evidence, invokes AI, or writes domain state. */
+import { knowledgeGraphLaneLabel, knowledgeKindLabel } from '../tacit/knowledge-labels.ts'
+
+/** Local SVG presentation and navigation. */
 export function attachWorkCanvas(document: Document, navigate: (target: string) => void = () => {}, location?: () => string, scope: Document | HTMLElement = document): () => void {
   const child = document.defaultView
   if (!child) return () => {}
@@ -13,6 +15,33 @@ export function attachWorkCanvas(document: Document, navigate: (target: string) 
   observer.observe(scope === document ? document.body : scope, { childList: true, subtree: true })
   return () => { observer.disconnect(); for (const release of attached.values()) release(); attached.clear() }
 }
+
+/** Upgrade old workbench documents using the exact record already shown in each node's inspector. */
+function applyLegacyKnowledgeLabels(svg: SVGSVGElement, list: HTMLElement, panels: HTMLElement[], nodes: SVGAElement[]) {
+  const lane = Array.from(svg.querySelectorAll('.wg-lane')).find(heading => heading.textContent === '规则与判断')
+  if (!lane) return
+  lane.textContent = knowledgeGraphLaneLabel
+  const byId = new Map(panels.map(panel => [panel.dataset.workPanel, panel]))
+  const summaries = new Map(Array.from(list.querySelectorAll<HTMLElement>('[data-work-select]')).map(link =>
+    [link.dataset.workSelect, link.closest('details')?.querySelector('summary')]))
+  for (const node of nodes) {
+    const title = node.querySelector('.wg-node-kind'), previous = title?.textContent
+    if (!title || !previous?.startsWith('规则 / 知识 · r') || !node.classList.contains('knowledge')) continue
+    const panel = byId.get(node.dataset.node), raw = panel?.querySelector(':scope > details:last-child > pre')?.textContent
+    if (!panel || !raw) continue
+    let kind: string
+    try { kind = knowledgeKindLabel((JSON.parse(raw) as { kind?: unknown } | null)?.kind) } catch { continue }
+    const label = previous.replace('规则 / 知识', kind)
+    for (const element of [title, node.querySelector('title'), summaries.get(node.dataset.node)])
+      if (element?.textContent) element.textContent = element.textContent.replace(previous, label)
+    for (const attr of ['aria-label', 'data-search']) {
+      const value = node.getAttribute(attr)
+      if (value) node.setAttribute(attr, value.replace(previous, label))
+    }
+    const eyebrow = panel.querySelector(':scope > .eyebrow')
+    if (eyebrow?.textContent === '规则 / 知识') eyebrow.textContent = kind
+  }
+}
 function attachCanvasRoot(document: Document, root: HTMLElement, navigate: (target: string) => void, location?: () => string): () => void {
   const child = document.defaultView
   const inline = !!root.closest('[data-output-graph]')
@@ -22,6 +51,7 @@ function attachCanvasRoot(document: Document, root: HTMLElement, navigate: (targ
   const list = root.querySelector<HTMLElement>('[data-work-list]')!
   const panels = Array.from(root.querySelectorAll<HTMLElement>('[data-work-panel]'))
   const nodes = Array.from(root.querySelectorAll<SVGAElement>('[data-node]'))
+  applyLegacyKnowledgeLabels(svg, list, panels, nodes)
   const edges = Array.from(root.querySelectorAll<SVGAElement>('[data-from][data-to]'))
   const outgoing = new Map<string, SVGAElement[]>(), incoming = new Map<string, SVGAElement[]>()
   for (const edge of edges) {

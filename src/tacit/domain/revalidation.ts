@@ -1,5 +1,5 @@
 /** Read-only, revision-specific follow-up targets. Never clears invalidations or schedules work. */
-import type { DomainRepository } from './repository.ts'
+import { domainDigest, type DomainRepository } from './repository.ts'
 import { caseImpact } from './impact.ts'
 import { caseOutcomes } from './outcomes.ts'
 import { revalidationRequest } from './revalidation-context.ts'
@@ -86,8 +86,9 @@ export function revalidationItems(repository: DomainRepository, caseId: string) 
     if (!reasons.length) reasons.push('输入材料或核验依据已有变化，需核读当前版本。')
     const followUpId = followUpTargets.get(revision.id) ?? revision.id
     const request = requests.findLast(item => revalidationRequest(repository, item)?.id === followUpId)
-    const requestValue = request?.value as { mandateId?: string; workRequest?: { identity?: string } } | undefined
-    const related = tasks.filter(task => task.assignmentId && repository.binding(task.ticketId, task.assignmentId)?.mandateId === requestValue?.mandateId)
+    const requestValue = request?.value as { workRequest?: { identity?: string } } | undefined
+    const requestEvent = request && repository.event('evt-' + domainDigest([request.id, 'investigation.requested']))
+    const related = requestEvent ? tasks.filter(task => task.assignmentId && repository.binding(task.ticketId, task.assignmentId)?.mandateId === requestEvent.mandateId) : []
     const task = related.findLast(item => ['running', 'pending'].includes(item.status)) ?? related.at(-1)
     const role = task?.assignmentId ? repository.binding(task.ticketId, task.assignmentId)?.role : undefined
     const result = resultFor(followUpId), resultAssurance = result && assurance(result)

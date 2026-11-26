@@ -126,6 +126,18 @@ test('exact coordinator cancellation preserves unrelated queued input and subseq
   expect(caseControlStatus(runtime, repo, ledger, caseId).phase).toBe('stopped')
 })
 
+test('stopping an isolated coordinator does not interrupt another case or its shared historical session', () => {
+  Object.assign(runtime, { coordinatorId: (id: string) => id === caseId ? 'coordinator-a' : 'coordinator-b' })
+  activity.set('coordinator-a', { running: true, turn: 1 })
+  activity.set('coordinator-b', { running: true, turn: 2 })
+  activity.set('main', { running: true, turn: 3, inputEventIds: ['unrelated'] })
+  controlCase(runtime, repo, ledger, command('stop'))
+  expect(interrupt.mock.calls).toEqual([['coordinator-a', true]])
+  expect(caseControlStatus(runtime, repo, ledger, caseId).phase).toBe('stopping')
+  activity.set('coordinator-a', { running: false })
+  expect(caseControlStatus(runtime, repo, ledger, caseId).phase).toBe('stopped')
+})
+
 test('stopped source events cannot dispatch; explicit resume replays arrivals without re-importing originals or reviving accepted origins', async () => {
   const ticket = task('skill_author'); controlCase(runtime, repo, ledger, command('stop'))
   const delegation = currentDelegation(repo, caseId)!, write = repo.write({ key: 'new-material', caseId, objectId: 'new-material', kind: 'artifact', expectedRevision: 0, inputSnapshot: 'frozen',

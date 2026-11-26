@@ -230,3 +230,27 @@ test.each(['search', 'card'] as const)('new first-card links never create a seco
   expect(panel.querySelectorAll('[data-knowledge-object]')).toHaveLength(2)
   expect(list.querySelector('[data-knowledge-object="known"]')?.textContent).toBe('已修订的知识')
 })
+
+test('live naming updates the header and sidebar without losing a manually edited title', async () => {
+  const title = (name: string, revision: number) => '<h1 data-case-display-title>' + name + '</h1>' +
+    '<a class="dt-matter" data-matter-id="production"><span class="name">' + name + '</span></a>' +
+    '<dialog class="dt-settings-dialog"><input name="title" value="' + name + '">' +
+    '<input name="expectedTitleRevision" value="' + revision + '">' +
+    '<details data-case-name-history><summary>命名记录</summary><p>' + name + '</p></details></dialog>'
+  document.body.innerHTML = title('临时名称', 1) + log('')
+  vi.mocked(fetch).mockResolvedValue(reply(snapshot(title('半导体芯片设计', 2) + log(''))))
+  await sync()
+  const field = document.querySelector<HTMLInputElement>('input[name="title"]')!
+  const version = document.querySelector<HTMLInputElement>('input[name="expectedTitleRevision"]')!
+  expect(document.querySelector('h1')?.textContent).toBe('半导体芯片设计')
+  expect(document.querySelector('.dt-matter .name')?.textContent).toBe('半导体芯片设计')
+  expect(field.value).toBe('半导体芯片设计')
+  expect(version.value).toBe('2')
+  field.value = '用户正在改名'
+  vi.mocked(fetch).mockResolvedValue(reply(snapshot(title('AI设计芯片', 3) + log(''))))
+  await sync()
+  expect(document.querySelector('h1')?.textContent).toBe('AI设计芯片')
+  expect(document.querySelector('[data-case-name-history] p')?.textContent).toBe('AI设计芯片')
+  expect(field.value).toBe('用户正在改名')
+  expect(version.value).toBe('2')
+})

@@ -13,6 +13,7 @@ import { materialSnapshot } from './tools.ts'
 import type { BudgetLedger } from './budget.ts'
 import { DEFAULT_BUDGET } from '../execution/types.ts'
 import { caseImpact } from './impact.ts'
+import { caseName, saveManualCaseName } from './case-naming.ts'
 
 /** Adapts original page contracts to immutable domain revisions, without an AnalysisJobs instance. */
 export class DomainWorkspace {
@@ -25,7 +26,9 @@ export class DomainWorkspace {
     const revision = this.repository.latest(caseId, caseId)
     if (revision?.kind !== 'case') return undefined
     const value = revision.value as { title: string; objective: string; scope: string; createdAt?: string }
-    return { id: caseId, project, revision: revision.revision, title: value.title, objective: value.objective, scope: value.scope,
+    const name = caseName(this.repository, caseId)
+    return { id: caseId, project, revision: revision.revision, title: name?.value.title ?? value.title, objective: value.objective, scope: value.scope,
+      ...(name ? { titleRevision: name.revision.revision } : {}),
       createdAt: value.createdAt ?? revision.at, updatedAt: revision.at }
   }
   sources(project: string, caseId: string): WorkSource[] {
@@ -48,7 +51,8 @@ export class DomainWorkspace {
     return history.filter(revision => revision.kind === 'candidate' && (!selectedIds || selectedIds.has(revision.id))).reverse().map(revision => {
       const prior = history.slice(0, history.findIndex(item => item.id === revision.id)).findLast(item => item.kind === 'case')!
       const info = prior.value as { title: string; objective: string; scope: string; createdAt?: string }
-      const workCase: WorkCase = { id: caseId, project, revision: prior.revision, title: info.title, objective: info.objective, scope: info.scope, createdAt: info.createdAt ?? prior.at, updatedAt: prior.at }
+      const savedName = history.slice(0, history.indexOf(revision)).findLast(item => item.kind === 'case_title')?.value as { title?: string } | undefined
+      const workCase: WorkCase = { id: caseId, project, revision: prior.revision, title: savedName?.title ?? info.title, objective: info.objective, scope: info.scope, createdAt: info.createdAt ?? prior.at, updatedAt: prior.at }
       const value = revision.value as { output?: Output; coverage?: WorkResult['readCoverage']; manualResult?: { content: string; limitations: string }; legacyResult?: WorkResult }, output = value.output
       const changes = impact.affected.filter(item => item.revisionId === revision.id).map(item => ({ ...item,
         pathLabels: item.path.map(id => { const node = impact.nodes.find(node => node.revisionId === id); return node ? node.title + '（修订 ' + node.revision + '）' : id }) }))
@@ -99,8 +103,10 @@ export class DomainWorkspace {
       if (input.action !== 'feedback' && input.expectedRevision !== (current?.revision ?? 0)) throw new Error('事项版本已变化，请刷新')
       const common = { key: 'workspace-' + input.key, caseId, inputSnapshot: materialSnapshot(this.repository, caseId), actor: input.actor, origin: 'user' as const }
       if (input.action === 'save') {
+        const titleRecord = current && saveManualCaseName(this.repository, caseId, input.title, input.actor, input.key, input.expectedTitleRevision)
+        const previous = current?.value as { title?: string } | undefined
         return this.repository.write({ ...common, objectId: caseId, kind: 'case', expectedRevision: input.expectedRevision,
-          value: { ...(current?.value as object ?? {}), title: input.title, objective: input.objective, scope: input.scope, createdAt: workCase?.createdAt ?? new Date().toISOString() } })
+          value: { ...(current?.value as object ?? {}), title: titleRecord ? previous?.title ?? input.title : input.title, objective: input.objective, scope: input.scope, createdAt: workCase?.createdAt ?? new Date().toISOString() } })
       }
       if (!workCase) throw new Error('Unknown case')
       if (input.action === 'source') {

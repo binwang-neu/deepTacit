@@ -1,5 +1,6 @@
 import { assertCaseRunning } from './case-control-state.ts'
 import { localSourceStatus } from './local-sources.ts'
+import { DEFAULT_CASE_TITLE, initializeCaseName } from './case-naming.ts'
 /** A user mandate, not an execution controller. Follow-ups remain ordinary domain commands. */
 import { z } from 'zod'
 import type { Runtime } from '../../app/runtime.ts'
@@ -15,6 +16,7 @@ import { SkillCheckCommand } from '../skills/checks.ts'
 import { revisionChanges } from './impact.ts'
 import { delegationSkillProgress } from './delegation-skill-progress.ts'
 import { hasSimulatedGaps, type TrialGapHandling } from '../skills/gap-handling.ts'
+import type { CaseScopeRepairReceipt } from './task-actions.ts'
 
 const id = z.string().min(1).max(200), text = z.string().trim().min(1).max(8000)
 // Native textarea submissions use CRLF. Normalize transport syntax before
@@ -47,12 +49,6 @@ export function delegationSources(message: string, source = ''): string[] {
   const unquoted = message.replace(/[「“【`"'](?:业务数据\/|\.\/|\/Users\/)[^」”】`"'\r\n]+[」”】`"']/g, ' ')
   const paths = [...unquoted.matchAll(/(?:^|[\s])((?:业务数据\/|\.\/|\/Users\/)[^\s，。；]+)/g)].map(match => match[1]!)
   return [...new Set([...source.split('\n').map(s => s.trim()).filter(Boolean), ...links, ...messages, ...quoted, ...paths])]
-}
-function delegationTitle(message: string): string {
-  let title = message
-  for (const source of delegationSources(message)) title = title.replaceAll(source, '')
-  title = title.replace(/[「“【`"']\s*[」”】`"']/g, '').replace(/^请?从\s*中/, '').replace(/\s+/g, ' ').trim()
-  return (title || '新的业务委托').slice(0, 48)
 }
 export function currentDelegation(repository: DomainRepository, caseId: string) {
   const item = repository.latest(caseId, 'delegation-' + caseId)
@@ -131,10 +127,11 @@ export function submitDelegation(runtime: Runtime, repository: DomainRepository,
       expectedRevision: prior?.revision.revision ?? 0, inputSnapshot: materialSnapshot(repository, caseId), actor: input.actor, origin: 'user', value })
     repository.write({ key: 'delegation-case:' + input.key, caseId, objectId: caseId, kind: 'case', expectedRevision: input.expectedRevision,
       inputSnapshot: materialSnapshot(repository, caseId), actor: input.actor, origin: 'user',
-      value: { ...(current?.value as object ?? {}), title: (current?.value as { title?: string })?.title ?? delegationTitle(input.message),
+      value: { ...(current?.value as object ?? {}), title: (current?.value as { title?: string })?.title ?? DEFAULT_CASE_TITLE,
         objective: value.originalGoal !== input.message ? (value.originalGoal!.slice(0, 4000) + '\n当前补充：' + input.message.slice(0, 3900)) : input.message,
         scope: (current?.value as { scope?: string })?.scope ?? '仅本委托明确提供的来源；辅助用途；生产操作和正式发布另行批准。',
         mandateId, delegationRevisionId: delegation.id } })
+    if (!current) initializeCaseName(repository, caseId, input.actor)
     return repository.write({ key: 'delegation-message:' + input.key, caseId, objectId: 'message-' + domainDigest([caseId, input.key]), kind: 'delegation_message',
       expectedRevision: 0, inputSnapshot: delegation.id, actor: input.actor, origin: 'user',
       value: { schema: 'deeptacit.delegation-message.v1', role: 'user', text: input.message, sources: delegationSources(input.message, input.source) },
@@ -169,6 +166,9 @@ export const delegationRoutingBasis = (runtime: Runtime, triggerId: string) => d
 /** Diagnostic work records only. They grant no permissions and never authorize a model retry. */
 export function delegationRoutingBlockers(repository: DomainRepository, caseId: string): RoutingReceipt[] {
   const current = currentDelegation(repository, caseId)
+  const caseValue = repository.latest(caseId, caseId)?.value as { caseScopeRepair?: CaseScopeRepairReceipt } | undefined
+  const repairedRequest = caseValue?.caseScopeRepair?.blockedRequestRevisionId
+  const repairedTrigger = repairedRequest && 'evt-' + domainDigest([repairedRequest, 'investigation.requested'])
   const routes = repository.revisions(caseId).filter(item => item.kind === 'delegation_message')
     .flatMap(item => {
       const routing = (item.value as { routing?: RoutingReceipt }).routing
@@ -178,6 +178,7 @@ export function delegationRoutingBlockers(repository: DomainRepository, caseId: 
     .map(item => JSON.stringify([item.triggerId, item.role])))
   return [...new Map(routes.filter(item => {
     if (item.status !== 'blocked' || accepted.has(JSON.stringify([item.triggerId, item.role]))) return false
+    if (item.triggerId === repairedTrigger && item.code === 'authorization' && item.role === 'investigator') return false
     const event = repository.event(item.triggerId)
     // Historical routing failures belong to their pinned revision, not every
     // later output in the same matter. Keep the receipt; show current blockers.
@@ -287,10 +288,12 @@ export async function advanceDelegation(commands: DomainCommands, repository: Do
   const input = DelegationAction.parse(raw), context = delegationForEvent(repository, input.eventId)
   if (context.value.state !== 'active') throw new Error('委托已暂停，不再派发新工作；在途记录保留')
   const caseId = context.event.caseId, actor = 'delegation-coordinator'
-  const caseRevision = repository.latest(caseId, caseId)!, info = caseRevision.value as { title: string; objective: string; scope: string }
+  const caseRevision = repository.latest(caseId, caseId)!, info = caseRevision.value as { title: string; objective: string; scope: string; caseScopeRepair?: CaseScopeRepairReceipt }
+  const repair = info.caseScopeRepair
+  const repairedRequest = input.action === 'revalidate' && repair && repair.targetRevisionId === input.targetRevisionId ? repair.blockedRequestRevisionId : undefined
   // Ignore model-chosen keys: the exact action and dependencies identify a single durable command.
   const key = 'auto-' + domainDigest([context.revision.id, input.action, input.source, input.skill ? { ...input.skill, expectedRevision: undefined } : undefined, input.check, input.trial, input.targetRevisionId,
-    input.action === 'message' ? input.message : undefined])
+    input.action === 'message' ? input.message : undefined, ...(repairedRequest ? [repairedRequest] : [])])
   const priorMessage = repository.latest(caseId, 'message-' + key)
   if (priorMessage) return { replayed: true, messageRevisionId: priorMessage.id }
   let result: unknown

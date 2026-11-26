@@ -1,4 +1,4 @@
-import { investigationHandoff, supersededVerification } from './task-actions.ts'
+import { caseMaterialScopeRepair, investigationHandoff, supersededVerification } from './task-actions.ts'
 import { caseControlStatus } from './case-control.ts'
 import { skillTaskRepairs, blockedTaskContinuations } from './skill-recovery.ts'
 import { currentDelegation, delegationDelivery, delegationRoutingBlockers, delegationGoal } from './delegation.ts'
@@ -13,6 +13,7 @@ import { caseQuestions } from './questions.ts'
 import type { WorkbenchState } from './workbench-view.ts'
 import { revalidationItems } from './revalidation.ts'
 import { workbenchActivities } from './workbench-activity.ts'
+import { coordinatorSessions } from './coordinator.ts'
 export function workbenchState(runtime: Runtime, repository: DomainRepository, ledger: BudgetLedger, caseId: string, configured: boolean, providerReadiness?: ProviderReadiness): WorkbenchState {
   const revisions = repository.revisions(caseId), latest = new Map(revisions.map(revision => [revision.objectId, revision]))
   const tasks = [...new Map(repository.projections(caseId).map(task => [task.ticketId, task])).values()]
@@ -23,13 +24,14 @@ export function workbenchState(runtime: Runtime, repository: DomainRepository, l
   const latestCalls = [...new Map(calls.map(call => [call.sessionId, call])).values()]
   // An ended ticket's calls remain accounting history, not a failure of newer tasks.
   const openSessions = new Set(tasks.filter(task => !runtime.store.tickets.get(task.ticketId)?.ended && !['ended', 'completed'].includes(task.status)).map(task => task.sessionId))
-  const sharedCalls = runtime.masterId ? ledger.sessionCalls(runtime.masterId).filter(call => call.caseId !== caseId && call.state === 'unknown' && !call.retryAuthorization) : []
+  const coordinators = coordinatorSessions(runtime, caseId)
+  const sharedCalls = coordinators.length === 1 ? ledger.sessionCalls(coordinators[0]!).filter(call => call.caseId !== caseId && call.state === 'unknown' && !call.retryAuthorization) : []
   const recoveryCalls = [...calls, ...sharedCalls]
   const unresolved = recoveryCalls.filter(call => call.state === 'unknown' && !call.retryAuthorization)
   const unknown = recoveryCalls.filter(call => call.state === 'unknown')
   const recoveryTasks = [...new Set(unresolved.map(call => call.sessionId))].filter(sessionId =>
-    (sessionId === runtime.masterId || openSessions.has(sessionId)) && !calls.some(call => call.sessionId === sessionId && ['reserved', 'dispatched'].includes(call.state)))
-    .slice(0, 64).map(sessionId => ({ sessionId, title: sessionId === runtime.masterId ? '主 Agent'
+    (coordinators.includes(sessionId) || openSessions.has(sessionId)) && !calls.some(call => call.sessionId === sessionId && ['reserved', 'dispatched'].includes(call.state)))
+    .slice(0, 64).map(sessionId => ({ sessionId, title: coordinators.includes(sessionId) ? '主 Agent'
       : runtime.store.tickets.get(tasks.find(task => task.sessionId === sessionId)!.ticketId)?.title.slice(0, 160) ?? '原任务' }))
   const isTerminal = (call: typeof calls[number]) => !!(call.completionStatus ||
     (call.diagnostic as { transport?: { terminalObserved?: boolean; lastEventKind?: string } })?.transport?.terminalObserved &&
@@ -55,23 +57,28 @@ export function workbenchState(runtime: Runtime, repository: DomainRepository, l
   const modelIssue = completionStatus ? { status: completionStatus, reason: detail?.terminal?.reason ?? 'unknown', billingKnown: terminal?.state === 'settled' } : undefined
   const delegation = currentDelegation(repository, caseId)
   const routingBlockers = delegationRoutingBlockers(repository, caseId)
-  const coordinator = runtime.sessions?.activity?.(runtime.masterId)
-  const interrupted = !coordinator?.running && coordinator?.phase === 'ended'
-    && ['interrupted', 'aborted', 'error', 'blocked'].includes(coordinator.endReason ?? '')
-    && coordinator.inputEventIds?.some(id => repository.event(id)?.caseId === caseId)
+  const activeCoordinator = coordinators[0]
+  const coordinator = activeCoordinator ? runtime.sessions?.activity?.(activeCoordinator) : undefined
+  const interrupted = !coordinator?.running && coordinator?.phase === 'ended' &&
+    ['interrupted', 'aborted', 'error', 'blocked'].includes(coordinator.endReason ?? '') &&
+    coordinator.inputEventIds?.some(eventId => repository.event(eventId)?.caseId === caseId)
+  const coordinatorSessionId = coordinators.find(id => unresolved.some(call => call.sessionId === id))
   const routingBlocker = sharedCalls.length && delegation ? { code: 'shared_coordinator_unknown', reason: '共享主 Agent 有 ' + sharedCalls.length + ' 笔其他来源的调用结果与费用待核对，阻塞了任务衔接。可在当前工作的“继续工作”中核对记录并授权。' } : routingBlockers[0] ?? (interrupted ? { code: 'session_interrupted',
     reason: '主 Agent 已中断，本轮没有继续执行。消息及已有成果已保存；点击继续可重新核对当前状态，衔接未完成步骤。' } : undefined)
+  const caseScopeRepairCount = routingBlockers.some(item => item.code === 'authorization') ? caseMaterialScopeRepair(repository, caseId)?.restored.length : undefined
   const skillRepairs = skillTaskRepairs(runtime, repository, ledger, caseId)
   const taskContinuations = blockedTaskContinuations(runtime, repository, ledger, caseId)
   const state = { caseControl: caseControlStatus(runtime, repository, ledger, caseId), skillRepairs, taskContinuations, ...(delegation ? { delegation: { state: delegation.value.state, delivery: delegationDelivery(repository, caseId), hasReply: revisions.some(item => item.kind === 'delegation_message' && item.origin === 'agent') } } : {}),
-    ...(routingBlocker ? { routingBlocker: { code: routingBlocker.code, reason: routingBlocker.reason } } : {}),
+    ...(routingBlocker ? { routingBlocker: { code: routingBlocker.code, reason: routingBlocker.code === 'authorization' && caseScopeRepairCount
+      ? '旧版局部任务覆盖了事项的材料范围，' + caseScopeRepairCount + ' 份仍有原授权的材料可恢复。' : routingBlocker.reason } } : {}),
+    caseScopeRepairCount,
     modelIssue, providerReadiness, paused: runtime.store.settings().paused, readOnly: repository.readOnly(), configured,
     materials: [...latest.values()].filter(revision => revision.kind === 'material' && !(revision.value as { historical?: boolean }).historical).length,
     activeCalls: calls.filter(call => ['reserved', 'dispatched'].includes(call.state)).length,
     activities, recentCompletedCount, completedAfterInterruption, lastActivityAt,
     callHistory: { unknownCount: unknown.length, authorizedUnknownCount: unknown.filter(call => call.retryAuthorization).length, recoveryTasks,
       terminalCount: calls.filter(call => call.state !== 'unknown' && isTerminal(call) && !openSessions.has(call.sessionId)).length,
-      ...(runtime.masterId && unresolved.some(call => call.sessionId === runtime.masterId) ? { coordinatorSessionId: runtime.masterId } : {}) },
+      ...(coordinatorSessionId ? { coordinatorSessionId } : {}) },
     hasSkills: revisions.some(revision => revision.kind === 'skill_candidate'),
     tasks: tasks.filter(task => ['pending', 'running'].includes(task.status)).length, runningTasks: activities.filter(task => task.state === 'running').length, failed: activities[0]?.state === 'failed' || tasks.some(task => task.status === 'failed' && openSessions.has(task.sessionId)),
     unresolvedUnknown: unresolved.some(call => openSessions.has(call.sessionId)),
@@ -85,5 +92,6 @@ export function workbenchState(runtime: Runtime, repository: DomainRepository, l
     sourceConnections: observations(repository, caseId).filter(item => item.value.state === 'active').map(item => [item.revision.id, observationCapability(runtime, item.value.chatId)]),
     outcomes: outcomes.digest, revalidation, questions: questions.map(question => [question.question.id, question.status, question.answer?.id]),
     conversationRevisions: [...latest.values()].filter(revision => ['delegation', 'delegation_message', 'source_observation', 'source_observation_review'].includes(revision.kind)).map(revision => revision.id),
+    nameRevision: latest.get('case-title')?.id,
     materialRevisions: [...latest.values()].filter(revision => revision.kind === 'material').map(revision => revision.id) }) }
 }

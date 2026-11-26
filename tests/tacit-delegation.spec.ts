@@ -18,6 +18,8 @@ import { readableResults } from '../src/tacit/domain/workbench-results.ts'
 import { skillFixture } from './fixtures/tacit/skill-runtime.ts'
 import { delegationSkillProgress } from '../src/tacit/domain/delegation-skill-progress.ts'
 import { delegationActions } from '../src/tacit/domain/delegation-actions.ts'
+import { caseName, caseNameHistory } from '../src/tacit/domain/case-naming.ts'
+import { materialSnapshot } from '../src/tacit/domain/materials.ts'
 
 let root: string, store: Store, repo: DomainRepository, ledger: BudgetLedger, commands: DomainCommands, runtime: Runtime
 const signal = () => new AbortController().signal
@@ -42,7 +44,8 @@ afterEach(() => { store.close(); rmSync(root, { recursive: true, force: true }) 
 test('one goal creates its internal case, immutable conversation, metered grant and ordinary source event, without inventing evidence', () => {
   const first = delegate(), event = eventOf(first), current = currentDelegation(repo, first.caseId)!
   expect(commands.delegate({ key: 'goal', message: '恢复讨论中的隐性规则，生成可试用 Skill', source: '', actor: 'operator', expectedRevision: 0 })).toEqual(first)
-  expect(repo.revisions(first.caseId).map(item => item.kind)).toEqual(['delegation', 'case', 'delegation_message'])
+  expect(repo.revisions(first.caseId).map(item => item.kind)).toEqual(['delegation', 'case', 'case_title', 'delegation_message'])
+  expect(new DomainWorkspace(runtime, repo, ledger).workCase('local', first.caseId)?.title).toBe('根据信息源挖掘潜在知识')
   expect(repo.mandate(current.value.mandateId)!.sourceIds).toEqual([])
   expect(ledger.forCase(first.caseId)[0]!.mode).toBe('meter-only')
   expect(domainTrigger(event)).toMatchObject({ source: 'tacit', human: true, addressed: 'direct' })
@@ -204,7 +207,8 @@ test('explicit locator extraction does not infer broad directories or historical
   expect(delegationSources('分析「业务数据/聊天记录」与 https://example.com/doc。')).toEqual(['https://example.com/doc', '业务数据/聊天记录'])
   expect(delegationSources('分析「业务数据/聊天记录/记录 1.docx」和 "./聊天记录/记录 2.docx"')).toEqual(['业务数据/聊天记录/记录 1.docx', './聊天记录/记录 2.docx'])
   const first = delegate({ message: '请从「业务数据/聊天记录/记录 1.docx」中理清验收更正，整理成 Skill。' })
-  expect(repo.latest(first.caseId, first.caseId)!.value).toMatchObject({ title: '理清验收更正，整理成 Skill。' })
+  expect(repo.latest(first.caseId, first.caseId)!.value).toMatchObject({ title: '根据信息源挖掘潜在知识' })
+  expect(currentDelegation(repo, first.caseId)!.value.sourceInputs).toEqual(['业务数据/聊天记录/记录 1.docx'])
 })
 
 test('natural-language root-prefixed paths resolve for directories and quoted single files without expanding scope', async () => {
@@ -398,4 +402,104 @@ test('conversation acquisition uses the latest live index instead of a supersede
   write('old-permission-index', 'permission_required', true)
   const actual = write('new-successful-index', 'partial')
   expect(delegationActions(repo, eventOf(first).id).conversationSources).toEqual([expect.objectContaining({ materialRevisionId: actual.id, coverage: 'partial' })])
+})
+
+test('coordinator refines a new work title from fresh knowledge and finalizes only on a later independently supported round', async () => {
+  const { caseId } = delegate()
+  const workspace = new DomainWorkspace(runtime, repo, ledger)
+  const initial = workspace.workCase('local', caseId)!
+  const current = repo.latest(caseId, caseId)!
+  const material = {
+    id: 'topic-source', title: '图谱材料', hash: 'original', parents: [], regions: [
+      { id: 'r1', locator: 'section:1', text: '本批工作记录覆盖半导体芯片设计。' },
+      { id: 'r2', locator: 'section:2', text: '项目使用 AI 推导芯片结构与设计约束。' },
+      { id: 'r3', locator: 'section:3', text: '另一案例通过 AI 评估芯片设计方案并迭代优化。' },
+    ],
+  }
+  const mandateId = 'naming-mandate'
+  repo.authorize({ id: mandateId, caseId, sourceIds: [material.id], operations: ['read', 'propose', 'verify'],
+    objective: initial.objective, budgetId: ledger.forCase(caseId)[0]!.id, actor: 'operator', active: true })
+  repo.write({ key: 'title-scope', caseId, objectId: caseId, kind: 'case', expectedRevision: current.revision,
+    inputSnapshot: current.inputSnapshot, actor: 'operator', origin: 'user', value: { ...(current.value as object), mandateId } })
+  repo.write({ key: 'topic-source', caseId, objectId: material.id, kind: 'material', expectedRevision: 0,
+    actor: 'operator', origin: 'user', inputSnapshot: material.hash, value: material })
+  const workVersion = workspace.workCase('local', caseId)!.revision
+  const inputSnapshot = materialSnapshot(repo, caseId, [material.id])
+  Object.defineProperty(runtime, 'masterId', { value: 'case-coordinator' })
+  const titleTool = (id: string) => domainTools(runtime, repo, {} as never, { id } as never, undefined, false, commands)
+    .find(tool => tool.name === 'tacit_case_name')!
+  const reviewTool = titleTool('case-coordinator')
+  const call = (raw: object) => reviewTool.execute(reviewTool.schema.parse(raw), signal())
+  function candidate(key: string, title: string, region: typeof material.regions[number], withRead = true) {
+    const actor = 'investigator-' + key
+    const note = { key, title, statement: region.text, citations: [{ sourceId: material.id, regionId: region.id, quote: region.text }],
+      counterEvidence: [], relation: 'new', scope: {} }
+    const knowledge = repo.write({ key: 'finding-' + key, caseId, objectId: 'finding-' + key, kind: 'knowledge', expectedRevision: 0,
+      actor, origin: 'agent', inputSnapshot, value: note })
+    const readId = 'read-' + key
+    if (withRead) store.db.prepare('INSERT INTO tacit_read_receipt VALUES (?,?,?)').run(readId, caseId,
+      JSON.stringify({ sessionId: actor, inputSnapshot, sourceId: material.id, locator: region.locator, contentHash: domainDigest(region.text) }))
+    const revision = repo.write({ key, caseId, objectId: key, kind: 'candidate', expectedRevision: 0, actor, origin: 'agent', inputSnapshot,
+      value: { inputSourceIds: [material.id], output: { matters: [], knowledge: [note], artifacts: [], questions: [], limitations: [] },
+        componentRevisionIds: [knowledge.id], readReceiptIds: [readId] },
+      event: { kind: 'candidate.submitted', mandateId, actor, source: 'agent', summary: title } })
+    return { revision, note, knowledgeId: knowledge.id, eventId: 'evt-' + domainDigest([revision.id, 'candidate.submitted']) }
+  }
+  const raw = (item: ReturnType<typeof candidate>, expectedRevision: number, title: string, action = 'refine') =>
+    ({ eventId: item.eventId, expectedRevision, title, action, reason: '已核读的案例支持该主题。', knowledgeRevisionIds: [item.knowledgeId] })
+
+  const unread = candidate('unread', '无阅读回执', material.regions[0]!, false)
+  expect(delegationActions(repo, unread.eventId).naming).toBeUndefined()
+  await expect(call(raw(unread, 1, '无阅读回执'))).rejects.toThrow('实质新增')
+  const broad = candidate('broad', '半导体芯片设计', material.regions[0]!)
+  expect(delegationActions(repo, broad.eventId).naming).toMatchObject({ title: '根据信息源挖掘潜在知识', mayFinalize: false })
+  const unauthorized = titleTool('another-case-coordinator')
+  await expect(unauthorized.execute(unauthorized.schema.parse(raw(broad, 1, '半导体芯片设计')), signal())).rejects.toThrow('仅当前事项')
+  await call(raw(broad, 1, '半导体芯片设计'))
+  await call(raw(broad, 1, '半导体芯片设计'))
+  expect(workspace.workCase('local', caseId)).toMatchObject({ title: '半导体芯片设计', titleRevision: 2, revision: workVersion })
+  const duplicate = candidate('duplicate', '重复材料', material.regions[0]!)
+  expect(delegationActions(repo, duplicate.eventId).naming).toBeUndefined()
+  await expect(call(raw(duplicate, 2, '重复材料'))).rejects.toThrow('实质新增')
+  const focused = candidate('focused', 'AI设计芯片', material.regions[1]!)
+  await call(raw(focused, 2, 'AI设计芯片'))
+
+  const stable = candidate('stable', 'AI设计芯片', material.regions[2]!)
+  await expect(call(raw(stable, 3, 'AI设计芯片', 'finalize'))).rejects.toThrow('独立核验')
+  const contradicted = repo.write({ key: 'contradicted', caseId, objectId: 'verification-' + stable.revision.id, kind: 'verification',
+    expectedRevision: 0, actor: 'independent-verifier', origin: 'agent', inputSnapshot,
+    value: { candidateRevisionId: stable.revision.id, verdict: 'contradicted', checks: [{ group: 'knowledge', key: stable.note.key,
+      verdict: 'contradicted', reasoning: '资料给出反例', citations: stable.note.citations }] },
+    event: { kind: 'verification.submitted', mandateId, actor: 'independent-verifier', source: 'agent', summary: '发现反例' } })
+  const negative = { ...stable, eventId: 'evt-' + domainDigest([contradicted.id, 'verification.submitted']) }
+  expect(delegationActions(repo, negative.eventId).naming).toBeUndefined()
+  await expect(call(raw(negative, 3, 'AI设计芯片', 'finalize'))).rejects.toThrow('实质新增')
+  const verified = repo.write({ key: 'verified', caseId, objectId: 'verification-' + stable.revision.id, kind: 'verification',
+    expectedRevision: 1, actor: 'independent-verifier', origin: 'agent', inputSnapshot,
+    value: { candidateRevisionId: stable.revision.id, verdict: 'supported', checks: [{ group: 'knowledge', key: stable.note.key,
+      verdict: 'supported', reasoning: '独立核对原文后支持该判断', citations: stable.note.citations }] },
+    event: { kind: 'verification.submitted', mandateId, actor: 'independent-verifier', source: 'agent', summary: '核验结束' } })
+  const review = { ...stable, eventId: 'evt-' + domainDigest([verified.id, 'verification.submitted']) }
+  expect(delegationActions(repo, review.eventId).naming?.mayFinalize).toBe(true)
+  await call(raw(review, 3, 'AI设计芯片', 'finalize'))
+  expect(caseName(repo, caseId)?.value.state).toBe('final')
+  expect(workspace.workCase('local', caseId)).toMatchObject({ title: 'AI设计芯片', titleRevision: 4, revision: workVersion, objective: initial.objective })
+  const afterFinal = candidate('after-final', '另一个主题', material.regions[2]!)
+  expect(delegationActions(repo, afterFinal.eventId).naming).toBeUndefined()
+  expect(caseNameHistory(repo, caseId).map(item => item.state)).toEqual(['final', 'focused', 'focused', 'exploring'])
+})
+
+test('saving a stale settings form preserves an automatically changed title, while edits take manual precedence', () => {
+  const { caseId } = delegate()
+  const workspace = new DomainWorkspace(runtime, repo, ledger)
+  const first = workspace.workCase('local', caseId)!
+  const name = caseName(repo, caseId)!
+  repo.write({ key: 'simulate-title-update', caseId, objectId: name.revision.objectId, kind: 'case_title', expectedRevision: 1,
+    actor: 'coordinator', origin: 'agent', inputSnapshot: 'title-only', value: { title: 'AI设计芯片', state: 'focused', reason: '命名依据' } })
+  const base = { action: 'save', caseId, expectedRevision: first.revision, expectedTitleRevision: first.titleRevision, actor: 'operator',
+    title: first.title, objective: first.objective, scope: first.scope, note: '保存设置' }
+  workspace.save('local', { ...base, key: 'stale-settings' })
+  expect(workspace.workCase('local', caseId)?.title).toBe('AI设计芯片')
+  workspace.save('local', { ...base, expectedRevision: workspace.workCase('local', caseId)!.revision, key: 'explicit-title', title: '我的芯片研究' })
+  expect(caseName(repo, caseId)?.value).toMatchObject({ title: '我的芯片研究', state: 'manual' })
 })

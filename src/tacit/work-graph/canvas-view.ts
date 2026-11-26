@@ -5,8 +5,10 @@ import { escape as e } from '../page.ts'
 import { workCanvas, type CanvasRecord, type GraphView, type CanvasEdge } from './canvas.ts'
 import type { DomainRepository } from '../domain/repository.ts'
 import type { Material } from '../execution/types.ts'
+import { knowledgeGraphLaneLabel, knowledgeKindLabel } from '../knowledge-labels.ts'
 
-const kinds = { trace: '业务轨迹', event: '工作事件', decision: '决策依据', relation: '关系记录', knowledge: '规则 / 知识', material: '材料' }
+const kinds = { trace: '业务轨迹', event: '工作事件', decision: '决策依据', relation: '关系记录', material: '材料' }
+const recordLabel = (record: CanvasRecord) => record.kind === 'knowledge' ? knowledgeKindLabel((record.revision.value as { kind?: unknown })?.kind) : kinds[record.kind]
 const basis = { material_explicit: '材料明示', inference: '推断', unknown: '待核定', source: '保存的来源', vision_model: '视觉识读候选' }
 const freshness = { no_known_change: '暂无已记录变更', needs_revalidation: '依据已变化，需复核', historical_snapshot: '历史时点快照', historical_revision: '引用的历史修订' }
 const pair = (label: string, value: unknown) => value === undefined || value === null || value === '' ? '' : '<dt>' + e(label) + '</dt><dd>' + e(Array.isArray(value) ? value.join('；') : value) + '</dd>'
@@ -19,7 +21,7 @@ function inspector(record: CanvasRecord, caseId: string, edge?: CanvasEdge): str
   const identity = value.identity as Record<string, string | null> | undefined
   const identityLabels: Record<string, string> = { project: '项目', model: '型号', stage: '阶段', batch: '生产批', inspectionBatch: '检验批', acceptanceRound: '验收轮次', sopVersion: 'SOP 版本' }
   const field = (label: string, text: string | undefined) => text ? '<h4>' + label + '</h4><p>' + e(text) + '</p>' : ''
-  return '<p class="eyebrow">' + (edge ? '连线依据 · ' + e(edge.type === 'business' ? '业务关系' : '已记录引用') : e(kinds[record.kind])) + '</p><h3>' + e(edge?.label ?? record.title) + '</h3>' +
+  return '<p class="eyebrow">' + (edge ? '连线依据 · ' + e(edge.type === 'business' ? '业务关系' : '已记录引用') : e(recordLabel(record))) + '</p><h3>' + e(edge?.label ?? record.title) + '</h3>' +
     (edge ? '<p>' + e(edge.type === 'business' ? '关系来自确切业务关系修订，是否成立仍须按下方证据与核验状态判断。' : '连线来自已保存的归属、引用或依赖字段，不额外推断业务因果，也不表示独立核验通过。') + '</p>' : '') +
     '<div class="wg-badges"><span>' + e(basis[record.basis]) + '</span><span>' + (record.kind === 'material' ? '来源非业务结论' : record.machineVerified ? 'AI 独立核验有记录' : 'AI 待独立核验') + '</span><span>' + (record.expertConfirmation ? '人工确认有记录' : '人工未确认') + '</span></div>' +
     '<p class="wg-freshness">' + e(freshness[record.freshness]) + '</p>' +
@@ -52,12 +54,12 @@ export function workCanvasView(repository: DomainRepository, graph: GraphView, p
   }
   if (!canvas.nodes.length) return '<p class="wb-empty">尚未形成可显示的图谱。可发起调查，让 Agent 核读材料并提交候选。</p>'
   return relationCanvasView({
-    nodes: canvas.nodes.map(node => ({ id: node.id, title: node.title, kind: node.kind, label: kinds[node.kind] + ' · r' + node.revision.revision,
+    nodes: canvas.nodes.map(node => ({ id: node.id, title: node.title, kind: node.kind, label: recordLabel(node) + ' · r' + node.revision.revision,
       lane: node.kind === 'trace' ? 0 : node.kind === 'event' ? 1 : node.kind === 'material' ? 3 : 2,
       search: node.revision.objectId, meta: node.freshness === 'needs_revalidation' ? '依据变化 · 待复核' : basis[node.basis] + (node.kind === 'material' ? '' : node.machineVerified ? ' · 已独立核验' : ' · 待核验'),
       detail: inspector(node, graph.caseId) })),
     edges: canvas.edges.map(edge => ({ ...edge, detail: inspector(edge.record, graph.caseId, edge) })), warnings: canvas.warnings,
-  }, params, { id: 'work-explorer', compactControls: currentKnowledgeOnly, label: '工作上下文关系画布', lanes: ['业务轨迹', '工作事件', '规则与判断', '证据材料'],
+  }, params, { id: 'work-explorer', compactControls: currentKnowledgeOnly, label: '工作上下文关系画布', lanes: ['业务轨迹', '工作事件', knowledgeGraphLaneLabel, '证据材料'],
     help: '实线：业务关系记录，成立与否须核读证据和核验状态；虚线：归属、引用、依赖或原件来源映射。位置与远近不代表时间或因果。点击节点或连线核读依据；画布可滚动浏览。',
     href: extra => {
       const query = new URLSearchParams({ case: graph.caseId, view: 'work' })

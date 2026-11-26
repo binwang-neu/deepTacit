@@ -21,7 +21,7 @@ export function attachConnectionSource(form: HTMLFormElement, id: string) {
   form.dispatchEvent(new doc.defaultView!.Event('input', { bubbles: true }))
 }
 
-export function FeishuConnectionDialog({ target, t, onClose, onUse, onBound }: { target: string; t: T; onClose: () => void; onUse: (id: string) => void; onBound?: (caseId: string) => void }) {
+export function FeishuConnectionDialog({ target, t, onClose, onUse, onHistoryChanged }: { target: string; t: T; onClose: () => void; onUse: (id: string) => void; onHistoryChanged?: () => void }) {
   const frame = useRef<HTMLIFrameElement>(null), last = useRef(target), release = useRef<(() => void) | undefined>(undefined)
   const [settings, setSettings] = useState(false), [error, setError] = useState(''), [busy, setBusy] = useState('')
   useEffect(() => () => release.current?.(), [])
@@ -35,8 +35,7 @@ export function FeishuConnectionDialog({ target, t, onClose, onUse, onBound }: {
       const next = workspaceTarget(child.location.pathname + child.location.search)
       if (next) last.current = next
     } catch { setError('连接页面无法打开，请重新进入。'); return }
-    const bound = doc.querySelector<HTMLElement>('[data-tacit-feishu-bound]')?.dataset.tacitFeishuBound
-    if (bound) { onBound?.(bound); return }
+    const history = doc.querySelector<HTMLElement>('[data-feishu-history]')
     const clicked = (event: MouseEvent) => {
       const link = (event.target as Element | null)?.closest('a')
       if (!link || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
@@ -50,10 +49,52 @@ export function FeishuConnectionDialog({ target, t, onClose, onUse, onBound }: {
     const key = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
     const submitted = (event: Event) => {
       const form = event.target as HTMLFormElement
-      if (form.tagName === 'FORM' && form.checkValidity()) setBusy(form.action.endsWith('/application') || form.action.endsWith('/check') ? '正在检查飞书应用身份，请稍候…' : form.action.endsWith('/bind') ? '正在添加来源并读取官方材料，请稍候…' : '正在保存接收设置…')
+      if (form.tagName === 'FORM' && form.checkValidity()) setBusy(form.action.endsWith('/application') || form.action.endsWith('/check') ? '正在检查飞书应用身份，请稍候…' : form.action.endsWith('/bind') ? '正在提交飞书来源…' : '正在保存接收设置…')
     }
     doc.addEventListener('click', clicked); doc.addEventListener('keydown', key); doc.addEventListener('submit', submitted)
-    release.current = () => { doc.removeEventListener('click', clicked); doc.removeEventListener('keydown', key); doc.removeEventListener('submit', submitted) }
+    const controller = new AbortController()
+    let nextPoll: ReturnType<typeof setTimeout> | undefined
+    if (history && !['complete', 'failed'].includes(history.dataset.phase ?? '')) {
+      const text = history.querySelector('[data-feishu-history-text]')!
+      const receiving = history.querySelector<HTMLElement>('[data-feishu-history-receiving]')!
+      const buttons = [...doc.querySelectorAll<HTMLButtonElement>('form[data-tacit-feishu-bind] button[type="submit"]')]
+      buttons.forEach(button => { button.disabled = true })
+      const poll = async () => {
+        const endpoint = history.dataset.feishuHistory
+        if (!endpoint?.startsWith('/tacit/connections/feishu/history-status?')) return
+        try {
+          const response = await fetch(endpoint, { credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]) })
+          if (!response.ok) throw new Error('History status unavailable')
+          const status = await response.json() as { phase: string; text: string; receiving: boolean; chatId: string }
+          if (controller.signal.aborted) return
+          if (text.textContent !== status.text) text.textContent = status.text
+          if (status.receiving && receiving.hidden) {
+            const label = [...doc.querySelectorAll('[data-feishu-observe]')].find(node => node.getAttribute('data-feishu-observe') === status.chatId)
+            const checkbox = label?.querySelector('input'), title = label?.querySelector('span')
+            if (checkbox) { checkbox.checked = true; checkbox.disabled = true }
+            if (title) title.textContent = '持续收件已开启'
+            receiving.hidden = false
+            onHistoryChanged?.()
+          }
+          if (status.phase === 'complete' || status.phase === 'failed') {
+            history.dataset.phase = status.phase
+            buttons.forEach(button => { button.disabled = false })
+            onHistoryChanged?.()
+            return
+          }
+        } catch {
+          if (controller.signal.aborted) return
+          text.textContent = '暂时无法读取后台进度，正在重试。'
+        }
+        nextPoll = setTimeout(() => { void poll() }, 2500)
+      }
+      void poll()
+    }
+    release.current = () => {
+      controller.abort(); clearTimeout(nextPoll)
+      doc.removeEventListener('click', clicked); doc.removeEventListener('keydown', key); doc.removeEventListener('submit', submitted)
+    }
   }
   return <PanelProvider t={t}>
     <style>{`.dt-feishu-modal{width:min(820px,calc(100vw - 40px));max-height:calc(100dvh - 40px);background:#f8faf5;color:#263d31}.dt-feishu-modal .dt-modal-body{padding:0;overflow:auto}.dt-feishu-modal iframe{display:block;border:0;width:100%;height:min(720px,calc(100dvh - 130px));background:#f8faf5}.dt-feishu-busy{margin:0;padding:12px 24px;background:#edf3e8;font-size:13px}.dt-feishu-busy span{display:inline-block;animation:fc-spin 1s linear infinite}@keyframes fc-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.dt-feishu-busy span{animation:none}}.dt-feishu-settings{padding:24px}.dt-feishu-settings>.dt-open{margin-bottom:18px}.dt-feishu-modal .dt-modal-header{background:#f8faf5}.dt-feishu-modal .dt-card{background:#fff;color:#263d31}`}</style>

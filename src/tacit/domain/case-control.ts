@@ -8,26 +8,35 @@ import type { BudgetLedger } from './budget.ts'
 import { caseControlRecord, caseIsStopped, CASE_CONTROL_OBJECT } from './case-control-state.ts'
 import { currentDelegation, setDelegationState } from './delegation.ts'
 import { workerSessionId } from '../../executor/dsh.ts'
+import { coordinatorSessions } from './coordinator.ts'
 
 export interface CaseControlStatus { phase: 'active' | 'stopping' | 'stopped'; revision: number; digest: string; pendingUnknown: number; canControl: boolean; canStop?: boolean }
 export function caseControlStatus(runtime: Runtime, repository: DomainRepository, ledger: BudgetLedger, caseId: string): CaseControlStatus {
   const record = caseControlRecord(repository, caseId), value = record?.value
+  const coordinators = coordinatorSessions(runtime, caseId)
   const sessions = new Set(value?.tickets.map(item => item.sessionId) ?? [])
-  sessions.add(runtime.masterId)
+  for (const id of coordinators) sessions.add(id)
   const calls = ledger.calls(caseId).filter(call => sessions.has(call.sessionId))
   const unknown = calls.filter(call => call.state === 'unknown' && !call.retryAuthorization).map(call => call.callId).sort()
+  const interrupted = value?.coordinatorInterruptions ?? (value?.masterInterrupted ? [{ sessionId: runtime.masterId, turn: value.masterTurn }] : [])
   const busy = value?.action === 'stop' && (calls.some(call => ['reserved', 'dispatched'].includes(call.state))
     || value.tickets.some(item => runtime.sessions?.activity?.(item.sessionId)?.running || runtime.executor?.stopPending?.(item.id))
-    || value.masterInterrupted && runtime.sessions?.activity?.(runtime.masterId)?.running && runtime.sessions.activity(runtime.masterId).turn === value.masterTurn)
+    || interrupted.some(({ sessionId, turn }) => {
+      const activity = runtime.sessions?.activity?.(sessionId)
+      return activity?.running && activity.turn === turn
+    }))
   const ownTickets = runtime.store.tickets.open().filter(ticket => (ticket.origin?.triggerId && repository.event(ticket.origin.triggerId)?.caseId === caseId)
     || !!ticket.origin && repository.taskDescriptor(ticket.id)?.caseId === caseId)
-  const coordinator = runtime.sessions?.activity?.(runtime.masterId)
   const pending = runtime.store.threads.active().some(thread => [...thread.pending, ...(thread.evaluating?.triggerIds ?? [])].some(id => repository.event(id)?.caseId === caseId))
-    || (runtime.sessions?.pendingRelayTriggers?.(runtime.masterId) ?? []).some(id => repository.event(id)?.caseId === caseId)
+    || coordinators.some(sessionId => (runtime.sessions?.pendingRelayTriggers?.(sessionId) ?? []).some(id => repository.event(id)?.caseId === caseId))
   const canStop = ledger.calls(caseId).some(call => ['reserved', 'dispatched'].includes(call.state)) || ownTickets.some(ticket =>
     runtime.sessions?.activity?.(workerSessionId(ticket.id))?.running || ['pending', 'running'].includes(ticket.assignments.at(-1)?.state ?? ''))
-    || !!(coordinator?.running && coordinator.inputEventIds?.some(id => repository.event(id)?.caseId === caseId))
-    || pending && !ledger.sessionCalls(runtime.masterId).some(call => call.state === 'unknown' && !call.retryAuthorization)
+    || coordinators.some(sessionId => {
+      const coordinator = runtime.sessions?.activity?.(sessionId)
+      return coordinator?.running && coordinator.inputEventIds?.some(id => repository.event(id)?.caseId === caseId)
+    })
+    || pending && !(coordinators.length === 1 ? ledger.sessionCalls(coordinators[0]!) : calls)
+      .some(call => call.state === 'unknown' && !call.retryAuthorization)
   return { phase: value?.action !== 'stop' ? 'active' : busy ? 'stopping' : 'stopped', revision: record?.revision.revision ?? 0,
     digest: domainDigest([caseId, record?.revision.id ?? null, unknown]), pendingUnknown: unknown.length,
     canControl: !repository.readOnly(), canStop }
@@ -40,6 +49,7 @@ export function controlCase(runtime: Runtime, repository: DomainRepository, ledg
   return repository.toolWrite(input.caseId, 'case-control:' + input.key, input, () => {
     if (repository.latest(input.caseId, input.caseId)?.kind !== 'case') throw new Error('未知事项')
     const state = caseControlStatus(runtime, repository, ledger, input.caseId), old = caseControlRecord(repository, input.caseId)
+    const coordinators = coordinatorSessions(runtime, input.caseId)
     if (state.digest !== input.expectedDigest) throw new Error('事项状态已变化，请刷新后操作；没有重复执行。')
     const save = (value: z.infer<typeof import('./case-control-state.ts').CaseControlValue>) => repository.write({
       key: 'case-control-write:' + input.key, caseId: input.caseId, objectId: CASE_CONTROL_OBJECT, kind: 'artifact',
@@ -55,16 +65,23 @@ export function controlCase(runtime: Runtime, repository: DomainRepository, ledg
         const eventId = (JSON.parse(String(row.value)) as { eventId?: string }).eventId
         if (eventId && repository.event(eventId)?.caseId === input.caseId && !assigned.has(eventId) && !pending.includes(eventId)) pending.push(eventId)
       }
-      const queuedRelays = runtime.sessions?.pendingRelayTriggers?.(runtime.masterId) ?? []
+      const queuedRelays = coordinators.flatMap(id => runtime.sessions?.pendingRelayTriggers?.(id) ?? [])
       for (const id of queuedRelays) if (repository.event(id)?.caseId === input.caseId && runtime.engine.candidate(id) && !pending.includes(id)) pending.push(id)
       const delegation = currentDelegation(repository, input.caseId)
-      const activity = runtime.sessions?.activity?.(runtime.masterId)
-      const eventCases = activity?.inputEventIds?.map(id => repository.event(id)?.caseId).filter(Boolean) ?? []
-      const interruptMaster = eventCases.length > 0 ? !!activity?.running && eventCases.every(id => id === input.caseId)
-        : ledger.calls(input.caseId).some(call => call.sessionId === runtime.masterId && ['reserved', 'dispatched'].includes(call.state))
+      const coordinatorInterruptions = coordinators.flatMap(sessionId => {
+        const activity = runtime.sessions?.activity?.(sessionId)
+        const activeCall = ledger.calls(input.caseId).some(call => call.sessionId === sessionId && ['reserved', 'dispatched'].includes(call.state))
+        const eventCases = activity?.inputEventIds?.map(id => repository.event(id)?.caseId) ?? []
+        const interrupt = sessionId !== runtime.masterId ? !!activity?.running || activeCall
+          : eventCases.length ? !!activity?.running && eventCases.every(id => id === input.caseId) : activeCall
+        return interrupt ? [{ sessionId, ...(activity?.turn !== undefined ? { turn: activity.turn } : {}) }] : []
+      })
+      const master = coordinatorInterruptions.find(item => item.sessionId === runtime.masterId)
       const value = { schema: 'deeptacit.case-control.v1' as const, action: 'stop' as const, stopId: domainDigest([input.caseId, input.key]),
-        at: new Date().toISOString(), actor: input.actor, tickets: [] as { id: string; endedAt: string; sessionId: string }[], pendingTriggerIds: pending, masterInterrupted: interruptMaster, delegationWasActive: delegation?.value.state === 'active',
-        eventCursor: Number(runtime.store.db.prepare('SELECT COALESCE(MAX(rowid),0) n FROM tacit_domain_event WHERE case_id=?').get(input.caseId)!.n), ...(activity?.turn !== undefined ? { masterTurn: activity.turn } : {}) }
+        at: new Date().toISOString(), actor: input.actor, tickets: [] as { id: string; endedAt: string; sessionId: string }[], pendingTriggerIds: pending,
+        masterInterrupted: !!master, coordinatorInterruptions, delegationWasActive: delegation?.value.state === 'active',
+        eventCursor: Number(runtime.store.db.prepare('SELECT COALESCE(MAX(rowid),0) n FROM tacit_domain_event WHERE case_id=?').get(input.caseId)!.n),
+        ...(master?.turn !== undefined ? { masterTurn: master.turn } : {}) }
       // Install the fence before cancelling anything; after-commit worker cancellation cannot race a new dispatch.
       const revision = save(value)
       if (delegation?.value.state === 'active') setDelegationState(repository, { key: 'case-stop-' + input.key, caseId: input.caseId,
@@ -77,14 +94,16 @@ export function controlCase(runtime: Runtime, repository: DomainRepository, ledg
       // Persist the exact stopped set in the same atomic operation, never mutate history in place.
       const final = repository.write({ key: 'case-control-stopped-set:' + input.key, caseId: input.caseId, objectId: CASE_CONTROL_OBJECT, kind: 'artifact',
         expectedRevision: revision.revision, inputSnapshot: input.expectedDigest, actor: input.actor, origin: 'user', value })
-      runtime.store.afterCommit(() => runtime.sessions?.withdrawRelays?.(runtime.masterId, id => repository.event(id)?.caseId === input.caseId))
-      if (interruptMaster) runtime.store.afterCommit(() => runtime.sessions.interrupt(runtime.masterId, true))
+      runtime.store.afterCommit(() => {
+        for (const sessionId of coordinators) runtime.sessions?.withdrawRelays?.(sessionId, id => repository.event(id)?.caseId === input.caseId)
+        for (const { sessionId } of coordinatorInterruptions) runtime.sessions.interrupt(sessionId, true)
+      })
       return final
     }
     if (!old || state.phase === 'active') throw new Error('事项当前未停止')
     if (state.phase !== 'stopped') throw new Error('正在停止，请等待当前执行确认结束后继续。')
     if (state.pendingUnknown && !input.confirmation) throw new Error('继续前需确认保留本事项的未知结果与费用记录。')
-    const sessions = new Set(old.value.tickets.map(item => item.sessionId)); sessions.add(runtime.masterId)
+    const sessions = new Set([...old.value.tickets.map(item => item.sessionId), ...coordinators])
     for (const call of ledger.calls(input.caseId).filter(call => sessions.has(call.sessionId) && call.state === 'unknown' && !call.retryAuthorization))
       ledger.authorizeUnknownRetry(call.callId, input.actor, '用户在“继续事项”中明确确认保留本事项未知记录，仅恢复这些原 Session。')
     const value = { ...old.value, action: 'resume' as const, at: new Date().toISOString(), actor: input.actor,

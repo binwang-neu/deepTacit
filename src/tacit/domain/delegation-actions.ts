@@ -1,13 +1,18 @@
 import type { Runtime } from '../../app/runtime.ts'
 import { revalidationItems } from './revalidation.ts'
-import { revalidationRequest, reviewableRevalidationCandidate } from './revalidation-context.ts'
-import { investigationHandoff, investigationScopeChange } from './task-actions.ts'
+import { revalidationRequest, reviewableRevalidationCandidate, verificationEvidenceCurrent } from './revalidation-context.ts'
+import { candidateScope } from './outcomes.ts'
+import { investigationHandoff, type CaseScopeRepairReceipt } from './task-actions.ts'
+import { blockedTaskContinuations } from './skill-recovery.ts'
+import type { BudgetLedger } from './budget.ts'
 /** Read-only next-action projection. Engine/Harness still own dispatch and recovery. */
 import { domainDigest, type DomainRepository } from './repository.ts'
 import { currentDelegation, delegationForEvent, delegationGoal, delegationRoutingBlockers, delegationRoutingBasis } from './delegation.ts'
 import { localSourceStatus } from './local-sources.ts'
+import { caseNamingOpportunity } from './case-naming.ts'
+import { observationAcquisition, type Observation } from './observations.ts'
 
-export function delegationActions(repository: DomainRepository, eventId: string, runtime?: Runtime) {
+export function delegationActions(repository: DomainRepository, eventId: string, runtime?: Runtime, ledger?: BudgetLedger) {
   const context = delegationForEvent(repository, eventId, true), caseId = context.event.caseId
   const history = repository.revisions(caseId), goal = delegationGoal(repository, caseId)!
   const latest = [...new Map(history.map(item => [item.objectId, item])).values()]
@@ -19,6 +24,13 @@ export function delegationActions(repository: DomainRepository, eventId: string,
   const nextActions: { tool: string; arguments: Record<string, unknown>; reason: string }[] = []
   const blockedWork: { requestRevisionId: string; triggerId: string; code: string; reason: string }[] = []
   const waitingFor: { requestRevisionId: string; ticketId?: string; state: string; relatedRequestRevisionId?: string }[] = []
+  const observedUpdates = new Set<string>(), observedTargets = new Set<string>()
+  for (const review of current) {
+    const acquisition = observationAcquisition(review)
+    if (!acquisition?.targetRevisionIds?.length) continue
+    if (!acquisition.result.unchanged) observedUpdates.add(acquisition.result.revisionId)
+    for (const id of acquisition.targetRevisionIds) observedTargets.add(id)
+  }
   for (const request of requests.slice().reverse()) {
     const [kind, role, resultKind] = request.kind === 'skill_request' ? ['skill.requested', 'skill_author', 'skill_candidate']
       : request.kind === 'skill_check_request' ? ['skill.check_requested', 'skill_checker', 'skill_check']
@@ -66,47 +78,70 @@ export function delegationActions(repository: DomainRepository, eventId: string,
     if (repository.latest(caseId, candidate.objectId)?.id !== candidate.id && !reviewableRevalidationCandidate(repository, candidate)
       || history.some(item => item.kind === 'verification' && (item.value as { candidateRevisionId?: string }).candidateRevisionId === candidate.id)) continue
     const triggerId = 'evt-' + domainDigest([candidate.id, 'candidate.submitted'])
-    if (!repository.event(triggerId)) continue
+    const event = repository.event(triggerId)
+    if (!event) continue
     const existing = repository.store.tickets.list().find(ticket => ticket.origin.triggerId === triggerId)
     if (existing) {
       waitingFor.push({ requestRevisionId: candidate.id, ticketId: existing.id, state: existing.ended ? 'closed_without_result' : existing.assignments.at(-1)?.state ?? 'accepted' })
       continue
     }
     const failure = routeFailures.get(triggerId)
-    if (failure && !retryableRoute(failure, triggerId)) { blockedWork.push({ requestRevisionId: candidate.id, triggerId, code: failure.code, reason: failure.reason }); continue }
+    if (failure && !retryableRoute(failure, triggerId) && !(failure.role === 'verifier' && failure.code === 'stale_input' &&
+      verificationEvidenceCurrent(repository, candidate, candidateScope(repository, candidate, event.mandateId).sourceIds))) {
+      blockedWork.push({ requestRevisionId: candidate.id, triggerId, code: failure.code, reason: failure.reason }); continue
+    }
     nextActions.push({ tool: 'tacit_route', arguments: { triggerId, decision: 'accept', role: 'verifier', title: '独立核验最新业务成果', reason: '确切业务候选已保存，按原范围独立核读并提交核验；不重新调查。' }, reason: '业务候选尚未独立核验；直接接纳已保存的确切事件。' })
   }
-  // A material update can arrive after all earlier investigations finished. Route
-  // the ingest event itself with the newly acquired roots, independent of stalled tickets.
-  const delegationStart = history.findIndex(item => item.id === context.revision.id)
-  const update = history.slice(delegationStart).findLast(item => item.kind === 'case' &&
-    repository.event('evt-' + domainDigest([item.id, 'material.changed']))?.source === 'material')
-  if (update) {
+  // Bare continuation preserves undelivered updates. Keep their backlog behind exact candidate checks.
+  const acceptedTriggers = new Set(repository.store.tickets.list().map(ticket => ticket.origin.triggerId))
+  const mayRoute = (triggerId: string) => !acceptedTriggers.has(triggerId) && !repository.store.triggers.disposition(triggerId)?.decisionId &&
+    (!routeFailures.has(triggerId) || retryableRoute(routeFailures.get(triggerId)!, triggerId))
+  const activeGrant = (repository.latest(caseId, caseId)?.value as { mandateId?: string })?.mandateId
+  const consideredSources = new Set<string>()
+  let boundSources: Set<string> | undefined
+  for (const update of history.slice(goal.index).reverse()) {
+    if (update.kind !== 'case') continue
     const triggerId = 'evt-' + domainDigest([update.id, 'material.changed'])
-    const failure = routeFailures.get(triggerId)
+    const event = repository.event(triggerId)
+    if (event?.source !== 'material') continue
     const intake = update.value as { changedSourceIds?: string[]; mandateId?: string }
-    const activeGrant = (repository.latest(caseId, caseId)?.value as { mandateId?: string })?.mandateId
     let incoming = intake.changedSourceIds
-    if (!incoming && intake.mandateId) {
+    if (!incoming && intake.mandateId && mayRoute(triggerId)) {
       // Earlier ingests stored the grant but not the per-import list. Recover its
       // live roots which never entered an investigator's exact material scope.
-      const bound = new Set<string>()
-      for (const row of repository.store.db.prepare("SELECT value FROM tacit_task_binding WHERE case_id=? AND json_extract(value,'$.role')='investigator'").all(caseId)) {
-        const binding = JSON.parse(String(row.value)) as import('./contracts.ts').TaskBinding
-        for (const id of binding.sourceIds ?? repository.mandate(binding.mandateId)?.sourceIds ?? []) bound.add(id)
+      if (!boundSources) {
+        boundSources = new Set()
+        for (const row of repository.store.db.prepare("SELECT value FROM tacit_task_binding WHERE case_id=? AND json_extract(value,'$.role')='investigator'").all(caseId)) {
+          const binding = JSON.parse(String(row.value)) as import('./contracts.ts').TaskBinding
+          for (const id of binding.sourceIds ?? repository.mandate(binding.mandateId)?.sourceIds ?? []) boundSources.add(id)
+        }
       }
-      incoming = repository.mandate(intake.mandateId)?.sourceIds.filter(id => !bound.has(id))
+      incoming = repository.mandate(intake.mandateId)?.sourceIds.filter(id => !boundSources!.has(id))
     }
     const sourceIds = incoming?.filter(id => {
+      if (consideredSources.has(id)) return false
+      consideredSources.add(id)
       const material = repository.latest(caseId, id)
-      return activeGrant && material?.kind === 'material' && !(material.value as { supersededBy?: string[] }).supersededBy?.length && repository.sourceAllowed(activeGrant, id)
+      const value = material?.value as { supersededBy?: string[]; historical?: boolean } | undefined
+      return activeGrant && material?.kind === 'material' && !value?.historical && !value?.supersededBy?.length &&
+        repository.sourceAllowed(activeGrant, id) && repository.sourceAllowed(event.mandateId, id)
     })
-    if (sourceIds?.length && !repository.store.triggers.disposition(triggerId)?.decisionId &&
-      !repository.store.tickets.list().some(ticket => ticket.origin.triggerId === triggerId) && (!failure || retryableRoute(failure, triggerId))) {
-      nextActions.unshift({ tool: 'tacit_route', arguments: { triggerId, decision: 'accept', role: 'investigator', sourceIds,
+    if (!observedUpdates.has(update.id) && sourceIds?.length && mayRoute(triggerId)) {
+      nextActions.push({ tool: 'tacit_route', arguments: { triggerId, decision: 'accept', role: 'investigator', sourceIds,
         title: '核读新收材料', reason: '逐份核读新收的正文与附件，使用批量读取及原图工具，报告实际覆盖及受影响的判断。' },
         reason: '新收材料已保存，等待交给调查任务核读。' })
     }
+  }
+  for (const receipt of history.slice(goal.index)) {
+    if (receipt.kind !== 'delegation_message') continue
+    const handoff = receipt.value as { action?: string; requestRevisionId?: string }
+    if (handoff.action !== 'task_handoff' || !handoff.requestRevisionId) continue
+    const request = repository.revision(handoff.requestRevisionId)
+    if (request?.caseId !== caseId || request.kind !== 'case') continue
+    const triggerId = 'evt-' + domainDigest([request.id, 'investigation.requested'])
+    if (!repository.event(triggerId) || !mayRoute(triggerId)) continue
+    nextActions.push({ tool: 'tacit_route', arguments: { triggerId, decision: 'accept', role: 'investigator',
+      title: '衔接原调查与新材料', reason: '继承已保存交接的确切事项和授权材料。' }, reason: '材料交接已保存，尚未派发。' })
   }
   const tasks = [...new Map(repository.projections(caseId).map(item => [item.ticketId, item])).values()]
   const stalled = tasks.filter(task => {
@@ -114,26 +149,46 @@ export function delegationActions(repository: DomainRepository, eventId: string,
     return ticket && !ticket.ended && assignment?.report && ['blocked', 'failed', 'waiting'].includes(assignment.report.state)
       && !investigationHandoff(repository, caseId, ticket.id)
   })
-  for (const task of stalled) {
-    const ticket = repository.store.tickets.get(task.ticketId)!, binding = repository.binding(ticket.id, ticket.assignments.at(-1)!.id)
-    if (binding && investigationScopeChange(repository, binding) && actionEventId) nextActions.unshift({ tool: 'tacit_task_recovery',
-      arguments: { eventId: actionEventId, action: 'recover', ticketId: ticket.id, repair: 'source_scope' },
-      reason: '新增或变化材料尚未进入原调查绑定。使用当前授权材料衔接，保留旧Session，不再原样恢复旧范围。' })
-  }
   // Supply the missing executable handoff rather than asking an unbound worker
   // to read arbitrary revisions. Start from exact objects it reports as blocked.
   const mentioned = new Set(stalled.flatMap(task => repository.store.tickets.get(task.ticketId)!.assignments.at(-1)!.report!.summary.match(/rev-[a-f0-9]{64}/g) ?? []))
-  const targets = revalidationItems(repository, caseId).filter(item => mentioned.has(item.revisionId) && ['knowledge', 'artifact'].includes(item.kind))
+  const repair = (repository.latest(caseId, caseId)?.value as { caseScopeRepair?: CaseScopeRepairReceipt } | undefined)?.caseScopeRepair
+  const scopeRepair = history.slice(goal.index).some(item => item.id === repair?.blockedRequestRevisionId) ? repair : undefined
+  const targets = revalidationItems(repository, caseId).filter(item => (mentioned.has(item.revisionId) || observedTargets.has(item.revisionId)
+    || item.revisionId === scopeRepair?.targetRevisionId)
+    && (['knowledge', 'artifact'].includes(item.kind) || item.revisionId === scopeRepair?.targetRevisionId)
+    && repository.latest(caseId, item.objectId)?.id === item.revisionId)
   for (const target of targets) {
     const request = history.findLast(item => revalidationRequest(repository, item)?.id === target.revisionId)
     const triggerId = request && 'evt-' + domainDigest([request.id, 'investigation.requested'])
     const existing = triggerId && repository.store.tickets.list().find(ticket => ticket.origin.triggerId === triggerId)
     if (existing) continue
-    if (request && triggerId) nextActions.push({ tool: 'tacit_route', arguments: { triggerId, decision: 'accept', role: 'investigator',
+    const rebuild = !!request && request.id === scopeRepair?.blockedRequestRevisionId && target.revisionId === scopeRepair.targetRevisionId
+    const failure = triggerId ? routeFailures.get(triggerId) : undefined
+    if (failure && !rebuild && !retryableRoute(failure, triggerId!)) continue
+    const actions = observedTargets.has(target.revisionId) || rebuild ? nextActions.unshift.bind(nextActions) : nextActions.push.bind(nextActions)
+    if (request && triggerId && !rebuild) actions({ tool: 'tacit_route', arguments: { triggerId, decision: 'accept', role: 'investigator',
       title: '定向复核：' + (target.title ?? target.objectId).slice(0, 100), reason: '读取已保存的确切目标和当前授权材料，修订原对象。' }, reason: '确切复核请求已保存，尚未派发。' })
-    else if (actionEventId) nextActions.push({ tool: 'tacit_advance', arguments: { eventId: actionEventId, action: 'revalidate', targetRevisionId: target.revisionId,
-      message: '已定位原对象，正在衔接确切目标和变化材料的定向复核。' }, reason: '原工作者未绑定此确切复核目标；创建正式交接，不让它凭摘要重建。' })
+    else if (actionEventId || observedTargets.has(target.revisionId)) actions({ tool: 'tacit_advance', arguments: {
+      eventId: observedTargets.has(target.revisionId) ? context.event.id : actionEventId, action: 'revalidate', targetRevisionId: target.revisionId,
+      message: '已定位原对象，正在衔接确切目标和变化材料的定向复核。' }, reason: rebuild ? '材料授权范围已恢复；使用当前授权重建未派发的原定向复核。' : '确切目标尚未绑定复核请求；创建正式交接，由独立会话核读原文。' })
   }
+  if (actionEventId && runtime && ledger) for (const plan of blockedTaskContinuations(runtime, repository, ledger, caseId)) {
+    if (!plan.scopeChange || plan.blocked) continue
+    nextActions.push({ tool: 'tacit_task_recovery', arguments: { eventId: actionEventId, action: 'recover', ticketId: plan.ticketId, repair: 'source_scope' },
+      reason: '新增或变化材料尚未进入原调查绑定。使用当前授权材料衔接，保留旧Session，不再原样恢复旧范围。' })
+  }
+  const reviewedMessages = new Set(history.filter(item => item.kind === 'source_observation_review')
+    .map(item => (item.value as { sourceRevisionId?: string }).sourceRevisionId))
+  const activeWatches = new Set(latest.filter(item => item.kind === 'source_observation' && (item.value as Observation).state === 'active')
+    .map(item => item.objectId))
+  const pendingSourceEvents = current.filter(item => item.kind === 'source_observation_message' && !reviewedMessages.has(item.id)
+    && !(item.value as { duplicateOfRevisionId?: string }).duplicateOfRevisionId)
+    .flatMap(item => {
+      const source = repository.revision((item.value as { sourceRevisionId: string }).sourceRevisionId)
+      const event = repository.event('evt-' + domainDigest([item.id, 'source.observed']))
+      return event && source && activeWatches.has(source.objectId) && context.value.state === 'active' ? [{ eventId: event.id, receivedAt: item.at }] : []
+    })
   return { schema: 'deeptacit.delegation-actions.v1', caseId, actionEventId,
     delegationRevisionId: currentDelegation(repository, caseId)!.revision.id, state: context.value.state,
     goal: { revisionId: goal.revision.id, objective: goal.value.objective.slice(0, 1000), objectiveOmitted: goal.value.objective.length > 1000 },
@@ -148,8 +203,10 @@ export function delegationActions(repository: DomainRepository, eventId: string,
     localSources: context.value.sourceInputs.flatMap(input => {
       const status = localSourceStatus(repository, caseId, input); return status ? [status] : []
     }),
+    naming: context.value.state === 'active' ? caseNamingOpportunity(repository, context.event, history, goal.index) : undefined,
     nextActions: context.value.state === 'active' ? nextActions.slice(0, 6) : [],
     remainingActions: context.value.state === 'active' ? Math.max(0, nextActions.length - 6) : 0,
+    pendingSourceEvents: pendingSourceEvents.slice(0, 6), pendingSourceCount: pendingSourceEvents.length,
     waitingFor: waitingFor.slice(0, 8), waitingCount: waitingFor.length,
     blockedWork: blockedWork.slice(0, 6), blockedCount: blockedWork.length,
     notice: 'Routing hints only, not business evidence or retry authorization. Eligible localSources use tacit_advance action=investigate with actionEventId and the exact selected source when its materials have not been acquired. Current source eligibility supersedes a historical scope refusal; do not request the same directory consent again or search task-recovery entries instead of acquiring authorized material. Acquisition still checks actual reading and parsing; report a new concrete failure without repeating it unchanged. Execute the available action before reading more history. Requery after a mutation or a new result, not to poll an unchanged worker. If only waitingFor remains, end this turn and let the existing Engine deliver its result. blockedWork preserves a failed exact route; do not repeat it unchanged or let it stop unrelated nextActions/workers. Inspect its exact failure and repair the affected scope/version before another attempt. Failed/unknown work uses its original recovery entry; do not create a replacement. Use summary for qualification/trial decisions and details only for a specific unresolved question. Every command rechecks current authority, scope and version.' }

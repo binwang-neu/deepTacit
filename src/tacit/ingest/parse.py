@@ -1,9 +1,11 @@
 """Bounded local material parser. Standard library only; never executes source instructions."""
-import sys, os, json, re, hashlib, zipfile, posixpath, subprocess, tempfile, shutil
+import sys, os, json, re, hashlib, zipfile, posixpath, subprocess, tempfile, shutil, io, stat
 import xml.etree.ElementTree as ET
+from html.parser import HTMLParser
 from pathlib import Path
 
 MAX_EXPANDED = 150_000_000
+MAX_MARKUP_BYTES = 8_000_000
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -220,6 +222,235 @@ def legacy_spreadsheet(path, blobs):
     result["warnings"].append("旧版Excel转换提取；原始字节仍为引用依据，布局、公式重算差异和外部链接未获业务核验。")
     return result
 
+def markup_result(regions, warning):
+    return dict(regions=regions, links=[], images=[], attachments=[], assets=[],
+                coverage="partial" if regions else "unreadable", warnings=[warning])
+
+def markup_region(regions, kind, text):
+    if text:
+        locator = "%s:%05d" % (kind, len(regions) + 1)
+        regions.append(dict(id=locator, locator=locator, text=redact(text)))
+
+class StaticHTML(HTMLParser):
+    blocks = set("title address article aside blockquote caption dd desc div dl dt figcaption figure footer h1 h2 h3 h4 h5 h6 header hr li main nav ol p pre section summary table text ul".split())
+    ignored = set("script style template iframe object noscript defs foreignobject".split())
+    CDATA_CONTENT_ELEMENTS = (*HTMLParser.CDATA_CONTENT_ELEMENTS, "iframe")
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.regions = []
+        self.parts = []
+        self.skipped = []
+        self.row = None
+        self.in_cell = False
+
+    def take_text(self):
+        text = " ".join("".join(self.parts).split())
+        self.parts.clear()
+        return text
+
+    def boundary(self):
+        if self.in_cell:
+            self.parts.append(" ")
+        else:
+            markup_region(self.regions, "html:block", self.take_text())
+
+    def finish_cell(self):
+        if self.in_cell:
+            self.row.append(self.take_text())
+            self.in_cell = False
+
+    def finish_row(self):
+        self.finish_cell()
+        if self.row is not None and any(self.row):
+            markup_region(self.regions, "html:row", " | ".join(self.row))
+        self.row = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.ignored:
+            self.skipped.append(tag)
+        if self.skipped:
+            return
+        if tag == "tr":
+            self.finish_row()
+            self.boundary()
+            self.row = []
+        elif tag in ("td", "th") and self.row is not None:
+            self.finish_cell()
+            self.in_cell = True
+        elif tag == "br":
+            self.parts.append(" ")
+        elif tag in self.blocks:
+            self.boundary()
+
+    def handle_endtag(self, tag):
+        if self.skipped:
+            if tag == self.skipped[-1]:
+                self.skipped.pop()
+            return
+        if tag in ("tr", "table"):
+            self.finish_row()
+            self.boundary()
+        elif tag in ("td", "th"):
+            self.finish_cell()
+        elif tag in self.blocks:
+            self.boundary()
+
+    def handle_data(self, data):
+        if not self.skipped and (self.row is None or self.in_cell):
+            self.parts.append(data)
+
+    def close(self):
+        super().close()
+        self.finish_row()
+        self.boundary()
+
+def html(path):
+    if path.stat().st_size > MAX_MARKUP_BYTES:
+        return markup_result([], "HTML 超出静态正文提取大小限制。")
+    raw = path.read_bytes()
+    encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    parser = StaticHTML()
+    try:
+        parser.feed(raw.decode(encoding))
+        parser.close()
+    except UnicodeDecodeError:
+        return markup_result([], "HTML 无法按 UTF-8 或带 BOM 的 UTF-16 解码。")
+    return markup_result(parser.regions, "已提取 HTML 静态正文与表格行。脚本、样式及外部资源未加载，排版和嵌入图形关系未核验。"
+                         if parser.regions else "HTML 未找到可提取的静态正文。")
+
+class SVGTree(ET.TreeBuilder):
+    def doctype(self, name, pubid, system):
+        raise ValueError("svg_doctype")
+
+def svg_text(node, namespace):
+    parts, pending = [], [node]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            parts.append(item)
+            continue
+        if item.text:
+            parts.append(item.text)
+        for child in reversed(item):
+            if child.tail:
+                pending.append(child.tail)
+            if child.tag.removeprefix(namespace) in ("tspan", "textPath", "a"):
+                pending.append(child)
+    return " ".join("".join(parts).split())
+
+def svg(path):
+    if path.stat().st_size > MAX_MARKUP_BYTES:
+        return markup_result([], "SVG 超出静态文字提取大小限制。")
+    try:
+        root = ET.fromstring(path.read_bytes(), parser=ET.XMLParser(target=SVGTree()))
+    except ET.ParseError:
+        return markup_result([], "SVG XML 格式无效。")
+    except ValueError:
+        return markup_result([], "SVG 含不支持的文档类型声明，未展开实体。")
+    namespace = "{http://www.w3.org/2000/svg}"
+    if root.tag not in ("svg", namespace + "svg"):
+        return markup_result([], "文件缺少 SVG 根元素。")
+    regions, pending = [], [root]
+    while pending:
+        node = pending.pop()
+        tag = node.tag.removeprefix(namespace)
+        if tag in ("script", "style", "defs", "foreignObject", "metadata"):
+            continue
+        if tag in ("title", "desc", "text"):
+            markup_region(regions, "svg:" + tag, svg_text(node, namespace))
+        else:
+            pending.extend(reversed(node))
+    return markup_result(regions, "已提取 SVG 标题、说明和文本标签。箭头、连线与路径形状须对照原图核验。"
+                         if regions else "SVG 未找到可提取的文字；转曲文字、图形和连线需核对原图。")
+
+def archive(path, blobs):
+    result = dict(regions=[], links=[], images=[], attachments=[], assets=[], coverage="unreadable", warnings=[])
+    kinds = {"docx", "xlsx", "xls", "pdf", "txt", "md", "csv", "tsv", "json", "jsonl", "html", "htm", "svg",
+             "png", "jpg", "jpeg", "tiff", "tif", "bmp", "webp", "gif"}
+    expanded, entries = 0, 0
+    blobs.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+    def walk(package, prefix="", depth=0):
+        nonlocal expanded, entries
+        names = set()
+        with zipfile.ZipFile(package) as z:
+            if len(z.infolist()) + entries > 200:
+                result["warnings"].append("ZIP 条目总数超过 200 项，未展开：" + (prefix or "根目录"))
+                return
+            entries += len(z.infolist())
+            for entry in z.infolist():
+                name = entry.filename
+                parts = name.replace("\\", "/").split("/")
+                mode = stat.S_IFMT(entry.external_attr >> 16)
+                if (len(name) > 400 or name.startswith("/") or "\\" in name or ":" in name or ".." in parts
+                    or any(ord(ch) < 32 for ch in name) or mode not in (0, stat.S_IFREG, stat.S_IFDIR)):
+                    result["warnings"].append("跳过 ZIP 中的异常路径或非普通文件。")
+                    continue
+                if entry.is_dir() or mode == stat.S_IFDIR:
+                    continue
+                name = posixpath.normpath(name)
+                if name.startswith("__MACOSX/") or posixpath.basename(name) == ".DS_Store":
+                    continue
+                name_key = name.casefold()
+                member = prefix + name
+                if name_key in names:
+                    result["warnings"].append("跳过重复的包内路径：" + member)
+                    continue
+                names.add(name_key)
+                kind = Path(name).suffix.lower().lstrip(".")
+                location = "zip:" + member
+                item = {"name": member, "locator": location}
+                result["attachments"].append(item)
+                if entry.flag_bits & 1:
+                    reason = "条目已加密"
+                elif kind == "zip" and depth >= 1:
+                    reason = "超过两层 ZIP 展开范围"
+                elif kind != "zip" and kind not in kinds:
+                    reason = "暂不支持该文件格式"
+                elif entry.file_size > 40_000_000 or expanded + entry.file_size > 100_000_000:
+                    reason = "超出单文件或解压总量限制"
+                elif entry.file_size > 1_000_000 and entry.file_size > max(1, entry.compress_size) * 500:
+                    reason = "压缩比超出安全限制"
+                else:
+                    expanded += entry.file_size
+                    try:
+                        with z.open(entry) as stream:
+                            data = stream.read(entry.file_size + 1)
+                        if len(data) != entry.file_size:
+                            raise ValueError("archive_member_length")
+                        if kind == "zip":
+                            walk(io.BytesIO(data), member + "!/", depth + 1)
+                            continue
+                        digest = hashlib.sha256(data).hexdigest()
+                        blob = blobs / (digest + "." + kind)
+                        if not blob.exists():
+                            with tempfile.NamedTemporaryFile(dir=blobs, prefix=".zip-member-") as file:
+                                file.write(data)
+                                file.flush()
+                                try:
+                                    os.link(file.name, blob)
+                                except FileExistsError:
+                                    pass
+                        if blob.is_symlink() or hashlib.sha256(blob.read_bytes()).hexdigest() != digest:
+                            raise ValueError("archive_member_digest")
+                        item["materialId"] = "material-" + digest + "-" + kind
+                        result["assets"].append({"hash": digest, "kind": kind, "blob": str(blob), "title": member, "locator": location})
+                        continue
+                    except (ValueError, OSError, NotImplementedError, RuntimeError, zipfile.BadZipFile):
+                        reason = "条目损坏或压缩方式不受支持"
+                result["warnings"].append(reason + "：" + member)
+
+    try:
+        walk(path)
+    except (zipfile.BadZipFile, OSError):
+        result["warnings"].append("ZIP 原件损坏或无法打开。")
+    if result["assets"]:
+        result["coverage"] = "partial"
+    elif not result["warnings"]:
+        result["warnings"].append("ZIP 中没有可解析的文件。")
+    return result
+
 def main():
     path, blobs = Path(sys.argv[1]), Path(sys.argv[2])
     suffix = path.suffix.lower()
@@ -227,6 +458,9 @@ def main():
     elif suffix == ".xlsx": result = xlsx(path, blobs)
     elif suffix == ".xls": result = legacy_spreadsheet(path, blobs)
     elif suffix == ".pdf": result = pdf(path, blobs)
+    elif suffix == ".zip": result = archive(path, blobs)
+    elif suffix in (".html", ".htm"): result = html(path)
+    elif suffix == ".svg": result = svg(path)
     elif suffix in [".txt", ".md", ".csv", ".tsv", ".json", ".jsonl"]:
         text = path.read_text(encoding="utf-8-sig")
         result = dict(regions=[{"id": "L%06d" % n, "locator": "L%06d" % n, "text": redact(t)} for n, t in enumerate(text.splitlines(), 1) if t.strip()],

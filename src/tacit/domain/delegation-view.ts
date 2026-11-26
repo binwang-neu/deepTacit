@@ -48,8 +48,16 @@ export function delegationEnvironment(repository: DomainRepository, caseId: stri
         ? '官方历史读取仅覆盖本次返回范围' : '此前时段覆盖未知，不能视为已同步完整'
       return '<article data-source-receipt data-source-observation="' + e(revision.objectId) + '"><b>飞书 · ' + e(value.identity) + '</b><p data-source-connection>' + e(receipt?.connection ?? (value.state === 'active' ? live?.ready ? '观察中' : '已授权观察 · 当前连接未就绪' : ({ pending: '等待接入验证', paused: '已暂停', disconnected: '已断开' })[value.state])) + '</p>' + (receipt ? '<p data-source-processing>' + e(receipt.processing) + '</p>' : '') +
         '<p class="meta" data-source-times>最近收到 ' + e(time(progress.lastReceivedAt)) + ' · 已分析至 ' + e(time(progress.lastClassifiedAt)) + ' · ' + progress.pendingCount + ' 条待分析</p>' +
-        '<p class="meta">已取得 ' + progress.acquiredCount + ' 条 · 已核读 ' + progress.readCount + ' 份原件 · 关联修订 ' + progress.affectedRevisionCount + ' 项</p>' +
-        (recent?.assessment?.rationale ? '<p><b>最近变化：</b>' + e(recent.assessment.rationale) + (progress.affectedRevisionCount ? '；相关知识或 Skill 已进入定向修订/核验链路。' : '；正在核对关联规则。') + '</p>' : '') +
+        '<p class="meta">已入库 ' + progress.acquiredCount + ' 条消息修订 · AI 核读过 ' + progress.readCount + ' 份材料 · 关联修订 ' + progress.affectedRevisionCount + ' 项</p>' +
+        (progress.recentReceipts.length ? '<details><summary>最近收件与原件</summary><ul>' + progress.recentReceipts.map(item =>
+          '<li><p>' + e(item.summary) + '</p><p class="meta">收到 ' + e(time(item.receivedAt)) + ' · 消息 r' + item.version + ' · ' +
+          e(item.savedAt ? '入库 ' + time(item.savedAt) : item.failure ?? (item.duplicate ? '与已收消息重复' : item.classified ? '已分类，未取得原件' : '待分析，尚未取得原件')) + '</p>' +
+          item.originals.map(original => '<p><a href="/tacit/workbench?' + e(new URLSearchParams({ case: caseId, view: 'materials', sourceCategory: 'feishu', sourceChat: value.chatId, source: original.revisionId })) + '#material-preview">' +
+            e(original.title) + ' →</a></p>').join('') +
+          (item.priorVersions.length ? '<details><summary>查看较早修订</summary>' + item.priorVersions.map(version =>
+            '<p><small>r' + version.version + ' · ' + e(time(version.receivedAt)) + '</small> ' + e(version.summary) + '</p>').join('') + '</details>' : '') +
+          '</li>').join('') + '</ul></details>' : '') +
+        (recent?.assessment?.rationale ? '<p><b>最近变化：</b>' + e(recent.assessment.rationale) + '</p>' : '') +
         '<p data-source-reason>' + e(live?.reason ?? (value.state === 'active' ? '尚未检查当前连接，请查看运行管理；保存的授权不代表正在接收新消息。' : value.reason)) + '</p><p class="meta">' + e(coverage) + '；已保存原件、分类依据和历史版本保留。</p>' +
         (!readOnly ? ['active', 'paused', 'disconnected'].filter(state => state !== value.state).map(state => '<form method="post" action="/tacit/observation/state">' + hidden('token', token) + hidden('key', randomUUID()) + hidden('caseId', caseId) + hidden('objectId', revision.objectId) + hidden('expectedRevision', revision.revision) + hidden('state', state) + '<button class="secondary">' + e(({ active: '继续观察', paused: '暂停观察', disconnected: '断开来源' })[state as 'active' | 'paused' | 'disconnected']) + '</button></form>').join('') : '') + '</article>'
     }).join('') + (!readOnly && receipts ? '<form method="post" action="/tacit/observation/reconnect">' + hidden('token', token) + hidden('caseId', caseId) + '<button class="secondary">重试连接</button><p class="meta">自动重连会持续尝试；此操作只检查原连接，不恢复已停止事项、不批准模型费用。</p></form><details><summary>代理不可用时修复连接</summary><form method="post" action="/tacit/observation/repair-direct">' + hidden('token', token) + hidden('caseId', caseId) + '<p>先验证当前应用可否直连飞书；验证成功后仅切换飞书连接路线，保留原网络配置，不恢复事项或改变费用授权。</p><button class="secondary">验证并使用飞书直连</button></form></details>' : '') + '</section>' : '') + '</section>'

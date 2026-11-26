@@ -20,7 +20,7 @@ beforeEach(() => {
   Object.defineProperty(dialog, 'close', { value() { this.open = false; this.dispatchEvent(new Event('close')) } })
   vi.stubGlobal('fetch', vi.fn(async () => response()))
 })
-afterEach(() => { release(); release = () => {}; vi.restoreAllMocks(); vi.unstubAllGlobals(); document.documentElement.removeAttribute('data-tacit-surface'); document.documentElement.removeAttribute('data-tacit-embedded'); document.body.innerHTML = '' })
+afterEach(() => { release(); release = () => {}; vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); document.documentElement.removeAttribute('data-tacit-surface'); document.documentElement.removeAttribute('data-tacit-embedded'); document.body.innerHTML = '' })
 
 test.each(['https://other.example/tacit/workbench?case=a&view=materials', '/tacit/workbench?case=b&view=materials', '/tacit/api/cases?case=a', '/tacit/workbench?case=a&view=overview', '/tacit/workbench?case=a&view=materials&case=b', '/tacit/workbench?case=a&view=materials&redirect=evil'])('drawer rejects foreign or unrecognized targets: %s', value => {
   expect(detailTarget(value, window.location)).toBeUndefined()
@@ -62,6 +62,78 @@ test('drawer fetch is a single same-case authenticated GET, preserving native wr
   expect(document.querySelector('dialog textarea')).toBe(field)
   expect(field.value).toBe('未提交的纠正')
   expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+test.each([
+  { action: '/tacit/tasks/continue' },
+  { action: '/tacit/delegation/continue' },
+  { action: '/tacit/delegation/continue', scopeOnly: true },
+  { action: '/tacit/skills/repair-and-continue' },
+  { action: '/tacit/recovery/continue' },
+  { action: '/tacit/recovery/continue-group' },
+  { action: '/tacit/recovery/shared-coordinator' },
+])('submitting $action refreshes the same open work drawer at its current scroll position', async ({ action, scopeOnly }) => {
+  vi.useFakeTimers()
+  const link = document.querySelector<HTMLAnchorElement>('[data-tacit-drawer]')!
+  link.href = '/tacit/workbench?case=a&view=progress'; link.dataset.tacitDrawer = '当前工作'
+  const panel = (body: string) => new Response('<main data-tacit-detail-view="progress" data-tacit-detail-case="a"><section data-tacit-live-status></section>' + body + '</main>', { headers: { 'Content-Type': 'text/html' } })
+  const submitted = Promise.withResolvers<Response>(), refreshed = Promise.withResolvers<Response>()
+  const transport = vi.mocked(fetch)
+  const scope = scopeOnly ? '<input type="hidden" name="scopeOnly" value="true">' : ''
+  transport.mockResolvedValueOnce(panel(`<form method="post" action="${action}"><input type="hidden" name="caseId" value="a"><input type="hidden" name="token" value="fixture-csrf"><input type="hidden" name="key" value="one">${scope}<label><input type="checkbox" name="confirmation" value="retain-unknown-and-continue" required>确认</label><button type="submit">继续</button></form>`))
+    .mockReturnValueOnce(submitted.promise).mockReturnValueOnce(refreshed.promise)
+  release = attachConversationWorkspace(document).cleanup
+  link.click(); await flush()
+  const dialog = document.querySelector('dialog')!, content = dialog.querySelector<HTMLElement>('.dt-drawer-content')!, form = content.querySelector('form')!
+  const button = form.querySelector('button')!
+  const request = () => form.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: button }))
+  expect(request()).toBe(false)
+  expect(transport).toHaveBeenCalledTimes(1)
+  form.querySelector<HTMLInputElement>('[name=confirmation]')!.checked = true
+  content.scrollTop = 120
+  expect(request()).toBe(false); expect(request()).toBe(false)
+  expect(transport).toHaveBeenCalledTimes(2)
+  expect(transport.mock.calls[1]![0]).toBe(window.location.origin + action)
+  const [, options] = transport.mock.calls[1]!
+  expect(options).toMatchObject({ method: 'POST', credentials: 'same-origin', redirect: 'error', headers: { Accept: 'application/json', 'x-tacit-request': '1' } })
+  expect(String(options?.body)).toBe('caseId=a&token=fixture-csrf&key=one' + (scopeOnly ? '&scopeOnly=true' : '') + '&confirmation=retain-unknown-and-continue')
+  expect(dialog.open).toBe(true); expect(button.disabled).toBe(true)
+  submitted.resolve(Response.json({ caseId: 'a' })); await flush()
+  expect(transport).toHaveBeenCalledTimes(3)
+  expect(dialog.open).toBe(true); expect(content.querySelector('form')).toBe(form)
+  refreshed.resolve(panel('<p>原任务已排队</p>')); await flush()
+  expect(document.querySelector('dialog')).toBe(dialog)
+  expect(dialog.open).toBe(true); expect(content.scrollTop).toBe(120)
+  expect(content.textContent).toContain('原任务已排队')
+  const message = dialog.querySelector<HTMLElement>('.dt-drawer-message')!
+  expect(message.textContent).toBe(scopeOnly ? '材料范围已恢复。' : '续跑请求已提交。')
+  vi.advanceTimersByTime(4999)
+  expect(message.hidden).toBe(false)
+  vi.advanceTimersByTime(1)
+  expect(message.hidden).toBe(true)
+  expect(dialog.open).toBe(true); expect(content.scrollTop).toBe(120)
+  expect(content.textContent).toContain('原任务已排队')
+  expect(window.location.pathname + window.location.search).toBe('/tacit/workbench?case=a')
+})
+
+test('a rejected continuation stays in the work drawer and explains the rejection without resending', async () => {
+  vi.useFakeTimers()
+  const link = document.querySelector<HTMLAnchorElement>('[data-tacit-drawer]')!
+  link.href = '/tacit/workbench?case=a&view=progress'; link.dataset.tacitDrawer = '当前工作'
+  const transport = vi.mocked(fetch)
+  transport.mockResolvedValueOnce(new Response('<main data-tacit-detail-view="progress" data-tacit-detail-case="a"><section data-tacit-live-status></section><form method="post" action="/tacit/tasks/continue"><input type="hidden" name="caseId" value="a"><button type="submit">继续原任务</button></form></main>', { headers: { 'Content-Type': 'text/html' } }))
+    .mockResolvedValueOnce(Response.json({ error: '工作状态已变化，请刷新进度。' }, { status: 400 }))
+  release = attachConversationWorkspace(document).cleanup
+  link.click(); await flush()
+  const dialog = document.querySelector('dialog')!, form = dialog.querySelector('form')!, button = form.querySelector('button')!
+  button.click(); await flush()
+  expect(transport).toHaveBeenCalledTimes(2)
+  expect(dialog.open).toBe(true); expect(button.disabled).toBe(false)
+  expect(dialog.querySelector('form')).toBe(form)
+  const message = dialog.querySelector<HTMLElement>('.dt-drawer-message')!
+  vi.advanceTimersByTime(5000)
+  expect(message.hidden).toBe(false)
+  expect(message.textContent).toBe('工作状态已变化，请刷新进度。')
 })
 
 test('graph records open exact local evidence in the drawer without fetching or navigating to legacy pages', async () => {
@@ -165,7 +237,8 @@ test('approved surface remains light even when host is dark; compact status keep
   const cleanup = followWorkbenchTheme(document)
   expect(document.documentElement.hasAttribute('data-ds-dark-theme')).toBe(false); cleanup()
   const html = renderCurrentWorkStatus({ caseId: 'a', title: '模型连接中断，结果待核对', description: '保留未知费用记录，不重复提交。', tone: 'warning', configured: true, revalidationCount: 0, needsRevalidation: false, activities: [], callHistory: { unknownCount: 1, authorizedUnknownCount: 0, terminalCount: 0 } })
-  expect(html).toContain('模型连接中断'); expect(html).toContain('未知费用'); expect(html).toContain('查看待恢复工作')
+  expect(html).toContain('模型连接中断'); expect(html).toContain('未知费用'); expect(html).toContain('详情 ↗')
+  expect(html).not.toContain('查看待恢复工作')
   expect(html).not.toContain('dt-work-card running')
   expect(html).toContain('dt-work-strip')
   expect(html).not.toContain('wb-call-history')

@@ -337,7 +337,10 @@ export function TacitPanel({ t, openSession, pickDirectory }: { t: T; openSessio
     </div>
     <iframe ref={frame} title={t('tacitPanel')} src={target} onLoad={loaded}
       style={{ width: '100%', flex: 1, minHeight: 0, border: 0, background: 'var(--dsw-alias-bg-base)' }} />
-    {connectionTarget && <FeishuConnectionDialog target={connectionTarget} t={t} onClose={() => setConnectionTarget(undefined)} onBound={() => { setConnectionTarget(undefined); const doc = frame.current?.contentDocument; if (doc) { const updated = doc.createEvent('Event'); updated.initEvent('tacit:sources-updated', true, false); doc.dispatchEvent(updated) }; setControlNotice({ text: '飞书会话已加入当前事项，本地目录和已有成果保留。', at: Date.now() }) }} onUse={id => {
+    {connectionTarget && <FeishuConnectionDialog target={connectionTarget} t={t} onClose={() => {
+      setConnectionTarget(undefined)
+      frame.current?.contentDocument?.dispatchEvent(new Event('tacit:sources-updated'))
+    }} onHistoryChanged={() => frame.current?.contentDocument?.dispatchEvent(new Event('tacit:sources-updated'))} onUse={id => {
       const form = sourceForm.current
       if (form?.isConnected) attachConnectionSource(form, id)
       else {

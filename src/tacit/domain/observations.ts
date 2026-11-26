@@ -1,5 +1,5 @@
 import { feishuKind } from '../../sources/feishu.ts'
-import { caseIsStopped } from './case-control-state.ts'
+import { assertCaseRunning, caseIsStopped } from './case-control-state.ts'
 import { KV } from '../../kv.ts'
 /** Case-scoped subscriptions ride the existing Feishu Source; no polling or retry loop lives here. */
 import { z } from 'zod'
@@ -11,19 +11,26 @@ import { serverLinkOptions } from './link-access.ts'
 import type { DomainCommands } from './commands.ts'
 import type { Material } from '../execution/types.ts'
 import { safeText } from '../data-policy.ts'
-import { revisionDependencies, traceImpact } from './impact.ts'
+import { caseImpact, invalidateDependents, revisionDependencies, traceImpact } from './impact.ts'
+import type { DomainRevision } from './contracts.ts'
+import { investigationCoverage } from './coverage.ts'
+import { LinkFailure } from '../execution/link-network.ts'
+import { linkDiagnostic } from '../execution/links.ts'
+import { coordinatorSessions } from './coordinator.ts'
 
 const id = z.string().min(1).max(200)
 const ObservationV1 = z.object({ schema: z.literal('deeptacit.source-observation.v1'), provider: z.literal('feishu'),
   chatId: z.string().regex(/^oc_[A-Za-z0-9_-]+$/), anchor: z.string(), delegationRevisionId: id,
   state: z.enum(['active', 'pending', 'paused', 'disconnected']), identity: z.string(), reason: z.string(),
   coverage: z.literal('received-events-only; history-is-permission-dependent'), verifiedMaterialRevisionId: id }).strict()
-const ObservationV2 = ObservationV1.omit({ schema: true }).extend({
+const ObservationV2 = ObservationV1.omit({ schema: true, verifiedMaterialRevisionId: true }).extend({
   schema: z.literal('deeptacit.source-observation.v2'),
   coverageState: z.enum(['complete', 'partial', 'unknown']),
   coverageFrom: z.string().datetime().optional(), coverageTo: z.string().datetime().optional(), coverageCursor: z.string().max(1000).optional(),
   lastHistoryAttemptRevisionId: id.optional(),
-}).strict()
+  verifiedMaterialRevisionId: id.optional(),
+  verifiedConnectionTestId: z.string().regex(/^[a-f0-9]{24}$/).optional(),
+}).strict().refine(value => !!(value.verifiedMaterialRevisionId || value.verifiedConnectionTestId), 'Missing verified Feishu anchor')
 export const ObservationSchema = z.union([ObservationV1, ObservationV2])
 export type Observation = z.infer<typeof ObservationV2>
 const normalizedObservation = (raw: unknown): Observation => {
@@ -58,6 +65,13 @@ const normalizedObservedMessage = (raw: unknown): ObservedMessage => {
     hasImagesOrAttachments: /(?:image_key|file_key|img_[a-z0-9_-]+|file_[a-z0-9_-]+|merge_forward|合并转发)/i.test(text),
     receivedAt: value.at, businessAt: value.at, evidenceOnly: true, acquired: false }
 }
+const observationChangeLabels = { support: '补充依据', correction: '更正', counterexample: '反例' } as const
+export interface ObservationAcquisition {
+  result: { revisionId: string; unchanged?: boolean }; materialRevisionIds: string[]; targetRevisionIds?: string[]
+}
+export function observationAcquisition(revision: DomainRevision | undefined): ObservationAcquisition | undefined {
+  return revision?.kind === 'source_observation_review' ? (revision.value as { acquisition?: ObservationAcquisition }).acquisition : undefined
+}
 export function observations(repository: DomainRepository, caseId: string) {
   return [...new Map(repository.revisions(caseId, 'source_observation').map(item => [item.objectId, item])).values()]
     .map(revision => ({ revision, value: normalizedObservation(revision.value) }))
@@ -80,29 +94,39 @@ function feishuCapability(runtime: Runtime, chatId: string, observe: boolean, re
   if (!explicit && (!config?.directMessages || !knownDirect)) return { ready: false, identity: bot.name, reason: '来源未启用群或私聊接收；不扩大 Source 配置。' }
   return { ready: true, identity: bot.name || '已验证机器人身份', reason: '仅收集当前授权范围内实际收到的新事件；历史仅以官方接口实际返回范围为准。' }
 }
-/** A successful official anchor read is required before even a pending subscription can be recorded. */
-export function connectReadObservation(runtime: Runtime, repository: DomainRepository, caseId: string, sourceInput: string) {
+/** The test receipt is supplied only after the same official reader verifies the anchor. */
+export function connectReadObservation(runtime: Runtime, repository: DomainRepository, caseId: string, sourceInput: string, verifiedConnectionTestId?: string) {
   const delegation = currentDelegation(repository, caseId)
   if (!delegation?.value.observeInputs?.includes(sourceInput)) return
   const match = /^feishu(?:-chat)?:(oc_[A-Za-z0-9_-]+):(om_[A-Za-z0-9_-]+)$/.exec(sourceInput)
   if (!match) return
-  const source = repository.revisions(caseId).findLast(item => item.kind === 'material' && (item.value as Material).remote?.chatId === match[1] && (item.value as Material).remote?.messageId === match[2] && !(item.value as Material).remote?.resourceKey)
-  if (!source) throw new Error('持续来源尚无成功取得的官方消息原件')
-  if ((source.value as Material).coverage === 'permission_required') return
-  const historySource = repository.revisions(caseId).findLast(item => item.kind === 'material'
+  const objectId = 'observe-' + domainDigest(['feishu', match[1]]), old = repository.latest(caseId, objectId)
+  const previous = old && normalizedObservation(old.value)
+  if (previous && ['paused', 'disconnected'].includes(previous.state)) return old
+  const revisions = repository.revisions(caseId, 'material')
+  const source = revisions.findLast(item => (item.value as Material).remote?.chatId === match[1] && (item.value as Material).remote?.messageId === match[2] && !(item.value as Material).remote?.resourceKey)
+  if (verifiedConnectionTestId) {
+    const test = runtime.store.get(KV.feishu.connectionTest(verifiedConnectionTestId))
+    if (!test?.received || test.appId !== runtime.deployment?.feishu?.appId || test.received.chatId !== match[1] || test.received.messageId !== match[2])
+      throw new Error('飞书收件验证与当前会话不一致')
+  }
+  const proof = verifiedConnectionTestId ?? (previous?.anchor === sourceInput ? previous.verifiedConnectionTestId : undefined)
+  if (!source && !proof) throw new Error('持续来源尚无成功取得的官方消息原件')
+  if (!proof && (source?.value as Material | undefined)?.coverage === 'permission_required') return
+  const historySource = revisions.findLast(item => !(item.value as Material).historical
     && (item.value as Material).paths?.includes('feishu-chat://' + match[1]))
-  const businessTimes = repository.revisions(caseId).filter(item => item.kind === 'material' && (item.value as Material).remote?.chatId === match[1])
+  const businessTimes = revisions.filter(item => (item.value as Material).remote?.chatId === match[1])
     .flatMap(item => (item.value as Material).regions.map(region => region.businessTime)).filter((value): value is string => !!value).sort()
-  const capability = observationCapability(runtime, match[1]!), objectId = 'observe-' + domainDigest(['feishu', match[1]])
-  const old = repository.latest(caseId, objectId)
-  if (old && normalizedObservation(old.value).state !== 'pending' && normalizedObservation(old.value).state !== 'active') return
-  return repository.write({ key: 'observe-connect-' + domainDigest([delegation.revision.id, source.id, capability]), caseId, objectId, kind: 'source_observation',
-    expectedRevision: old?.revision ?? 0, inputSnapshot: source.id, origin: 'agent', actor: 'delegation-coordinator',
+  const capability = observationCapability(runtime, match[1]!), snapshot = source?.id ?? proof!
+  const historyReadable = historySource && (historySource.value as Material).coverage !== 'permission_required'
+  return repository.write({ key: 'observe-connect-' + domainDigest([delegation.revision.id, snapshot, proof, historySource?.id, capability]), caseId, objectId, kind: 'source_observation',
+    expectedRevision: old?.revision ?? 0, inputSnapshot: snapshot, origin: 'agent', actor: 'delegation-coordinator',
     value: ObservationV2.parse({ schema: 'deeptacit.source-observation.v2', provider: 'feishu', chatId: match[1], anchor: sourceInput,
       delegationRevisionId: delegation.revision.id, state: capability.ready ? 'active' : 'pending', identity: capability.identity, reason: capability.reason,
-      coverage: 'received-events-only; history-is-permission-dependent', coverageState: historySource ? 'partial' : 'unknown',
+      coverage: 'received-events-only; history-is-permission-dependent', coverageState: historyReadable ? 'partial' : 'unknown',
       ...(businessTimes.length ? { coverageFrom: businessTimes[0], coverageTo: businessTimes.at(-1) } : {}),
-      ...(historySource ? { lastHistoryAttemptRevisionId: historySource.id } : {}), verifiedMaterialRevisionId: source.id }) })
+      ...(historySource ? { lastHistoryAttemptRevisionId: historySource.id } : {}),
+      ...(source ? { verifiedMaterialRevisionId: source.id } : {}), ...(proof ? { verifiedConnectionTestId: proof } : {}) }) })
 }
 /** Invoked only by the existing authenticated Source consumer, after normal Source ingestion. */
 export function captureSubscribedTrigger(runtime: Runtime, repository: DomainRepository, trigger: Trigger): boolean {
@@ -139,10 +163,16 @@ export function recordObservedTrigger(runtime: Runtime, repository: DomainReposi
     const versionHint = [trigger.meta.updateTime, trigger.meta.updatedAt, trigger.meta.editTime].find(value => typeof value === 'string' || typeof value === 'number')
     const contentVersion = String(versionHint ?? contentDigest)
     const objectId = 'observed-' + domainDigest([watch.revision.objectId, trigger.meta.chatId, trigger.meta.messageId]), old = repository.latest(caseId, objectId)
+    if (old) {
+      const previous = normalizedObservedMessage(old.value)
+      if (previous.contentDigest === contentDigest) { dispatchObservedMessage(runtime, repository, caseId, old); continue }
+      if (/^\d+$/.test(previous.contentVersion) && /^\d+$/.test(contentVersion) && Number(previous.contentVersion) > Number(contentVersion)) continue
+    }
     const messageText = content.toLowerCase()
     const hasImagesOrAttachments = /(?:image_key|file_key|img_[a-z0-9_-]+|file_[a-z0-9_-]+|merge_forward|合并转发)/i.test(messageText)
     const watchRevisionIds = new Set(repository.revisions(caseId, 'source_observation').filter(item => item.objectId === watch.revision.objectId).map(item => item.id))
-    const duplicate = repository.revisions(caseId, 'source_observation_message').filter(item => item.objectId !== objectId).findLast(item => {
+    const priorMessages = repository.revisions(caseId, 'source_observation_message')
+    const duplicate = !old && priorMessages.findLast(item => {
       const value = item.value as { sourceRevisionId?: string; contentDigest?: string }
       return !!value.sourceRevisionId && watchRevisionIds.has(value.sourceRevisionId) && value.contentDigest === contentDigest
     })
@@ -153,10 +183,10 @@ export function recordObservedTrigger(runtime: Runtime, repository: DomainReposi
     const digest = domainDigest({ chatId: value.chatId, messageId: value.messageId, contentVersion, contentDigest })
     // Backfill may encounter an older raw version after a newer receipt was
     // saved. Preserve both histories without reverting the current message.
-    const priorVersion = repository.revisions(caseId, 'source_observation_message').findLast(item => item.objectId === objectId && item.inputSnapshot === digest)
-    if (priorVersion && old?.id !== priorVersion.id) continue
+    const priorVersion = priorMessages.findLast(item => item.objectId === objectId && item.inputSnapshot === digest)
+    if (priorVersion) continue
     repository.store.atomic(() => {
-      const message = old?.inputSnapshot === digest ? old : repository.write({ key: 'observe-receive-' + digest, caseId, objectId, kind: 'source_observation_message', expectedRevision: old?.revision ?? 0,
+      const message = repository.write({ key: 'observe-receive-' + digest, caseId, objectId, kind: 'source_observation_message', expectedRevision: old?.revision ?? 0,
         inputSnapshot: digest, actor: 'feishu-source', origin: 'agent', value })
       dispatchObservedMessage(runtime, repository, caseId, message)
     })
@@ -200,8 +230,8 @@ export function reconcileObservedInbox(runtime: Runtime, repository: DomainRepos
   }
   return { pendingCapture }
 }
-export async function processObservedSource(commands: DomainCommands, repository: DomainRepository, raw: unknown, signal: AbortSignal) {
-  const input = ObservationAction.parse(raw), context = delegationForEvent(repository, input.eventId), caseId = context.event.caseId
+export async function processObservedSource(runtime: Runtime, commands: DomainCommands, repository: DomainRepository, raw: unknown, signal: AbortSignal) {
+  const input = ObservationAction.parse(raw), context = delegationForEvent(repository, input.eventId, true), caseId = context.event.caseId
   if (context.event.kind !== 'source.observed' || context.value.state !== 'active') throw new Error('来源事件未授权或委托暂停')
   const revision = repository.objectRevision(caseId, context.event.objectId, context.event.revision)!
   if (repository.latest(caseId, revision.objectId)?.id !== revision.id) throw new Error('来源消息已有新版本')
@@ -210,7 +240,8 @@ export async function processObservedSource(commands: DomainCommands, repository
   if (!watch || watch.value.state !== 'active' || watch.value.chatId !== message.chatId) throw new Error('观察已暂停或断开')
   const legacyObjectId = 'observation-review-' + revision.id, objectId = 'observation-review-' + revision.objectId
   const prior = repository.latest(caseId, objectId) ?? repository.latest(caseId, legacyObjectId)
-  if (prior && !input.assessment) return { replayed: true, revisionId: prior.id }
+  const priorFailure = (prior?.value as { acquisitionFailure?: string } | undefined)?.acquisitionFailure
+  if (prior?.inputSnapshot === revision.id && !input.assessment && !priorFailure) return { replayed: true, revisionId: prior.id }
   const assessment = input.assessment ?? { changeKind: input.action === 'skip' ? 'unrelated' as const : 'undetermined' as const,
     relatedRevisionIds: [], evidenceRevisionIds: [revision.id], rationale: input.reason, unresolvedQuestions: [] }
   const references = [...new Set([...assessment.relatedRevisionIds, ...assessment.evidenceRevisionIds])]
@@ -221,29 +252,83 @@ export async function processObservedSource(commands: DomainCommands, repository
     && !(assessment.changeKind === 'duplicate' && message.duplicateOfRevisionId)) throw new Error('截断摘要、图片、附件或合并转发必须先取得原件，不能仅凭摘要跳过')
   const valueDigest = domainDigest({ action: input.action, assessment })
   const priorValue = prior?.value as { action?: string; assessment?: z.infer<typeof ObservationAssessment> } | undefined
-  if (prior && domainDigest({ action: priorValue?.action, assessment: priorValue?.assessment }) === valueDigest) return { replayed: true, revisionId: prior.id }
+  if (prior?.inputSnapshot === revision.id && !priorFailure && domainDigest({ action: priorValue?.action, assessment: priorValue?.assessment }) === valueDigest)
+    return { replayed: true, revisionId: prior.id }
   if (prior) {
     const oldEvidence = new Set(priorValue?.assessment?.evidenceRevisionIds ?? [])
     const newBasis = assessment.evidenceRevisionIds.some(item => !oldEvidence.has(item)) || prior.inputSnapshot !== revision.id
-    if (!newBasis) throw new Error('重新评估必须引用新取得的依据或消息新版本；旧判断保持不变')
+    if (!newBasis && !priorFailure) throw new Error('重新评估必须引用新取得的依据或消息新版本；旧判断保持不变')
   }
-  let result: unknown
-  let acquiredMaterialRevisionIds: string[] = []
+  const assertCurrent = () => {
+    assertCaseRunning(repository, caseId)
+    const live = delegationForEvent(repository, input.eventId, true)
+    if (live.value.state !== 'active' || live.revision.id !== context.revision.id
+      || observations(repository, caseId).find(item => item.revision.objectId === watch.revision.objectId)?.value.state !== 'active'
+      || !feishuCapability(runtime, message.chatId, true, false).ready
+      || repository.latest(caseId, revision.objectId)?.id !== revision.id)
+      throw new Error('观察授权或消息版本已变化')
+  }
+  const save = (result?: ObservationAcquisition['result'], materials: DomainRevision[] = [], failure?: string) => repository.store.atomic(() => {
+    assertCurrent()
+    const saved = materials.filter(item => item.kind === 'material' && item.caseId === caseId)
+    const current = repository.latest(caseId, caseId)!, mandateId = (current.value as { mandateId: string }).mandateId
+    const history = repository.revisions(caseId), owners = new Set(history.filter(item => item.kind === 'candidate')
+      .flatMap(item => (item.value as { componentRevisionIds?: string[] }).componentRevisionIds ?? []))
+    const label = observationChangeLabels[assessment.changeKind as keyof typeof observationChangeLabels]
+    const readable = saved.some(item => {
+      const source = item.value as Material
+      return repository.sourceAllowed(mandateId, item.objectId) && source.coverage !== 'permission_required' &&
+        source.regions.some(region => region.text.trim() && !/^\[(?:正文未返回|原消息已删除|合并转发容器)/.test(region.text) &&
+          !(source.remote && !source.remote.resourceKey && /^\s*\{\s*"(?:file_key|image_key)"\s*:/.test(region.text)))
+    })
+    // A classifier can nominate a current, owned conclusion for review. Only
+    // the targeted investigator and independent verifier may revise its facts.
+    const exact = result && !result.unchanged && saved.length
+      ? caseImpact(repository, caseId).affected.filter(item => item.causeId === result.revisionId).map(item => item.revisionId) : []
+    const targetIds = [...new Set([...exact, ...label && readable ? assessment.relatedRevisionIds : []])].filter(targetId => {
+      const target = repository.revision(targetId)
+      return target?.caseId === caseId && target.kind === 'knowledge' && owners.has(target.id)
+        && repository.latest(caseId, target.objectId)?.id === target.id
+    })
+    if (failure && prior?.inputSnapshot === revision.id && priorFailure === failure) return prior.id
+    const review = repository.write({ key: 'observation-review-write-' + domainDigest([revision.id, valueDigest, prior?.id, failure]), caseId, objectId, kind: 'source_observation_review',
+      expectedRevision: prior?.objectId === objectId ? prior.revision : 0, inputSnapshot: revision.id, origin: 'agent', actor: 'source-observer',
+      value: { schema: 'deeptacit.observation-review.v2', action: input.action, reason: safeText(input.reason), assessment, sourceRevisionId: revision.id,
+        ...(prior ? { reassessmentOfRevisionId: prior.id } : {}), ...(failure ? { acquisitionFailure: failure } : {}),
+        ...(result ? { acquisition: { result, materialRevisionIds: saved.map(item => item.id), targetRevisionIds: targetIds } } : {}) } })
+    if (targetIds.length) invalidateDependents(repository, caseId, targetIds, review.id, '飞书新材料' + (label ? ' · ' + label : ' · 原件版本变化') +
+      '，需核对原文：' + safeText(assessment.rationale))
+    return review.id
+  })
+  let result: ObservationAcquisition['result'] | undefined, reviewRevisionId: string | undefined
   if (input.action === 'acquire') {
-    const current = repository.latest(caseId, caseId)!, info = current.value as { title: string; objective: string; scope: string }
-    result = await commands.investigate({ key: 'observation-acquire-' + revision.id, caseId, title: info.title, objective: info.objective, scope: info.scope,
-      directory: 'feishu:' + message.chatId + ':' + message.messageId, expectedRevision: current.revision, actor: 'source-observer' }, signal,
-    { materialUpdate: true, admit: () => { const live = delegationForEvent(repository, input.eventId); if (live.value.state !== 'active' || live.revision.id !== context.revision.id || observations(repository, caseId).find(item => item.revision.objectId === watch.revision.objectId)?.value.state !== 'active') throw new Error('观察授权已变化') } })
-    acquiredMaterialRevisionIds = [...new Map(repository.revisions(caseId).filter(item => item.kind === 'material').filter(item => {
-      const remote = (item.value as Material).remote
-      return remote?.chatId === message.chatId && (remote.messageId === message.messageId || remote.resourceMessageId === message.messageId)
-    }).map(item => [item.objectId, item])).values()].map(item => item.id)
+    const stored = prior?.inputSnapshot === revision.id ? observationAcquisition(prior) : undefined
+    if (stored) {
+      result = stored.result
+      reviewRevisionId = save(result, stored.materialRevisionIds.flatMap(id => repository.revision(id) ?? []))
+    } else {
+      const current = repository.latest(caseId, caseId)!, info = current.value as { title: string; objective: string; scope: string }
+      try {
+        result = await commands.investigate({ key: 'observation-acquire-' + revision.id, caseId, title: info.title, objective: info.objective, scope: info.scope,
+          directory: 'feishu:' + message.chatId + ':' + message.messageId, expectedRevision: current.revision, actor: 'source-observer' }, signal,
+        { materialUpdate: true, admit: assertCurrent, onSaved: (receipt, materials) => { reviewRevisionId = save(receipt, materials) } })
+      } catch (error) {
+        signal.throwIfAborted()
+        if (!(error instanceof LinkFailure)) throw error
+        const diagnostic = linkDiagnostic(error)
+        const failure = (diagnostic.stage === 'authorization' ? '飞书未授予该消息的读取权限'
+          : diagnostic.stage === 'policy' ? '返回的原件与授权消息不匹配'
+          : diagnostic.stage === 'parse' ? '飞书返回内容无法解析' : '飞书接口暂未返回原件') + '（' + diagnostic.category + '）'
+        return { acquisitionFailure: failure, reviewRevisionId: save(undefined, [], failure) }
+      }
+    }
   }
-  const review = repository.write({ key: 'observation-review-write-' + domainDigest([revision.id, valueDigest]), caseId, objectId, kind: 'source_observation_review', expectedRevision: prior?.objectId === objectId ? prior.revision : 0,
-    inputSnapshot: revision.id, origin: 'agent', actor: 'source-observer', value: { schema: 'deeptacit.observation-review.v2', action: input.action,
-      reason: safeText(input.reason), assessment, sourceRevisionId: revision.id, ...(prior ? { reassessmentOfRevisionId: prior.id } : {}),
-      ...(result && typeof result === 'object' ? { acquisition: { result, materialRevisionIds: acquiredMaterialRevisionIds } } : {}) } })
-  return { result, reviewRevisionId: review.id }
+  if (!reviewRevisionId && result) {
+    const existing = repository.latest(caseId, objectId)
+    if (existing?.inputSnapshot === revision.id && observationAcquisition(existing)?.result.revisionId === result.revisionId)
+      return { result, reviewRevisionId: existing.id, replayed: true }
+  }
+  return { result, reviewRevisionId: reviewRevisionId ?? save(result) }
 }
 
 /** One bounded, explicitly routed history read through the existing investigation command; never a listener or retry loop. */
@@ -273,20 +358,45 @@ export function observationProgress(repository: DomainRepository, caseId: string
   const messages = revisions.filter(item => item.kind === 'source_observation_message'
     && watchRevisionIds.has(String((item.value as { sourceRevisionId?: string }).sourceRevisionId)))
   const currentMessages = [...new Map(messages.map(item => [item.objectId, item])).values()]
-  const reviews = revisions.filter(item => item.kind === 'source_observation_review')
+  const messageRevisionIds = new Set(messages.map(item => item.id))
+  const reviews = revisions.filter(item => item.kind === 'source_observation_review'
+    && messageRevisionIds.has(String((item.value as { sourceRevisionId?: string }).sourceRevisionId)))
   const reviewed = new Set(reviews.map(item => (item.value as { sourceRevisionId?: string }).sourceRevisionId).filter(Boolean))
-  const materials = revisions.filter(item => item.kind === 'material' && (item.value as Material).remote?.chatId === watch.value.chatId)
-  const acquiredMessageIds = new Set(materials.map(item => (item.value as Material).remote?.messageId).filter(Boolean))
-  const acquired = messages.filter(item => acquiredMessageIds.has((item.value as { messageId: string }).messageId))
+  const materials = [...new Map(revisions.filter(item => item.kind === 'material').map(item => [item.objectId, item])).values()]
+    .filter(item => (item.value as Material).remote?.chatId === watch.value.chatId && !(item.value as Material).supersededBy?.length)
+  const acquired = reviews.filter(item => observationAcquisition(item)?.materialRevisionIds.length)
+  const originalRevisions = new Set(acquired.flatMap(item => observationAcquisition(item)!.materialRevisionIds))
+  const originalSources = [...originalRevisions].flatMap(id => repository.revision(id)?.objectId ?? [])
+  const materialIds = [...new Set([...materials.map(item => item.objectId), ...originalSources])]
+  const readMaterials = materialIds.length ? investigationCoverage(repository, caseId, { sourceIds: materialIds }).materials
+    .filter(item => item.readPages > 0 || item.state === 'image_sent') : []
+  const readSourceIds = new Set(readMaterials.map(item => item.sourceId))
   const readRows = repository.store.db.prepare("SELECT json_extract(value,'$.sourceId') AS source_id,json_extract(value,'$.at') AS at FROM tacit_read_receipt WHERE case_id=? ORDER BY rowid").all(caseId)
-  const readSourceIds = new Set(readRows.map(row => String(row.source_id)))
-  const readMaterials = materials.filter(item => readSourceIds.has(item.objectId))
-  const acquiredIds = new Set(materials.map(item => item.id))
+    .filter(row => readSourceIds.has(String(row.source_id)))
+  const acquiredIds = new Set([...materials.map(item => item.id), ...originalRevisions])
   const edges = revisionDependencies(revisions)
   const changed = new Set(traceImpact(edges, [...acquiredIds].map(revisionId => ({ revisionId, causeId: watch.revision.id, reason: '持续来源原件' })))
     .filter(item => !acquiredIds.has(item.revisionId)).map(item => item.revisionId))
+  const reviewIds = new Set(reviews.map(item => item.id))
+  for (const impact of caseImpact(repository, caseId).affected) if (reviewIds.has(impact.causeId)) changed.add(impact.revisionId)
   const meaningful = reviews.filter(item => !['unrelated', 'duplicate'].includes(String((item.value as { assessment?: { changeKind?: string } }).assessment?.changeKind)))
   const latestAt = (items: typeof revisions) => items.length ? items.at(-1)!.at : undefined
+  const reviewedByMessage = new Map(reviews.map(item => [(item.value as { sourceRevisionId: string }).sourceRevisionId, item]))
+  const recentReceipts = currentMessages.sort((left, right) => right.at.localeCompare(left.at)).slice(0, 5).map(item => {
+    const message = normalizedObservedMessage(item.value), review = reviewedByMessage.get(item.id)
+    const result = observationAcquisition(review)
+    const originals = (result?.materialRevisionIds ?? []).flatMap(id => {
+      const original = repository.revision(id)
+      if (original?.kind !== 'material' || original.caseId !== caseId) return []
+      const source = original.value as Material
+      return [{ revisionId: id, title: source.title }]
+    })
+    return { version: item.revision, receivedAt: item.at, savedAt: originals.length ? review?.at : undefined, originals,
+      summary: message.summary.slice(0, 180), duplicate: !!message.duplicateOfRevisionId, classified: !!review,
+      failure: (review?.value as { acquisitionFailure?: string } | undefined)?.acquisitionFailure,
+      priorVersions: messages.filter(row => row.objectId === item.objectId && row.revision < item.revision).slice(-5).reverse()
+        .map(row => ({ version: row.revision, receivedAt: row.at, summary: normalizedObservedMessage(row.value).summary.slice(0, 180) })) }
+  })
   return {
     schema: 'deeptacit.observation-progress.v1' as const, state: watch.value.state, coverageState: watch.value.coverageState,
     coverageFrom: watch.value.coverageFrom, coverageTo: watch.value.coverageTo,
@@ -294,13 +404,18 @@ export function observationProgress(repository: DomainRepository, caseId: string
     lastRevisionAt: latestAt(revisions.filter(item => changed.has(item.id))), receivedCount: messages.length,
     pendingCount: [...new Map(messages.map(item => [item.objectId, item])).values()].filter(item => !reviewed.has(item.id) && !(item.value as { duplicateOfRevisionId?: string }).duplicateOfRevisionId).length,
     duplicateCount: messages.filter(item => !!(item.value as { duplicateOfRevisionId?: string }).duplicateOfRevisionId).length,
-    acquiredCount: acquired.length, readCount: readMaterials.length, affectedRevisionCount: changed.size,
-    recentMeaningfulChange: meaningful.at(-1)?.value as unknown,
+    acquiredCount: new Set(acquired.map(item => (item.value as { sourceRevisionId: string }).sourceRevisionId)).size,
+    readCount: readMaterials.length, affectedRevisionCount: changed.size,
+    recentReceipts, recentMeaningfulChange: meaningful.at(-1)?.value as unknown,
   }
 }
 /** Runtime health and processing authorization are separate from the saved subscription. */
 export function sourceSubscriptionStatus(runtime: Runtime, repository: DomainRepository, caseId: string) {
   const stopped = caseIsStopped(repository, caseId), delegation = currentDelegation(repository, caseId)
+  const sessions = coordinatorSessions(runtime, caseId)
+  const waitingForRecovery = sessions.some(sessionId => repository.store.db.prepare(`SELECT 1 FROM tacit_model_call
+    WHERE state='unknown' AND json_extract(value,'$.sessionId')=? AND (? OR json_extract(value,'$.caseId')=?)
+    AND json_extract(value,'$.retryAuthorization') IS NULL LIMIT 1`).get(sessionId, sessions.length === 1 ? 1 : 0, caseId))
   return observations(repository, caseId).map(watch => {
     // The 10-second live status only needs inbox receipts. Dependency traversal
     // belongs to the detailed progress view, never a connection heartbeat.
@@ -317,7 +432,8 @@ export function sourceSubscriptionStatus(runtime: Runtime, repository: DomainRep
     const reason = /\[(?:connect|proxy|dns)\]/.test(health?.detail ?? '') ? '网络连接异常；DT 正在按退避策略重连。请检查本机网络或既有代理。' : /\[authorization\]/.test(health?.detail ?? '') ? '应用授权异常；请在连接飞书中核对原应用权限。' : live.reason
     return { objectId: watch.revision.objectId,
       connection: !enabled ? '来源已关闭' : watch.value.state === 'disconnected' ? '已断开' : watch.value.state === 'paused' ? '观察已暂停' : live.ready ? '在线收件' : health?.state === 'starting' ? '正在重连' : '连接异常 · 自动重连中',
-      processing: stopped ? '事项已停止 · 仅保存消息，不执行任务' : delegation?.value.state !== 'active' ? '委托已暂停 · 消息待处理' : runtime.store.settings().paused ? '系统处理已暂停 · 消息待处理' : '自动处理新消息',
+      processing: stopped ? '事项已停止 · 仅保存消息，不执行任务' : delegation?.value.state !== 'active' ? '委托已暂停 · 消息待处理'
+        : runtime.store.settings().paused ? '系统处理已暂停 · 消息待处理' : waitingForRecovery ? '收件继续 · 主 Agent 等待恢复授权' : '自动处理新消息',
       lastReceivedAt: progress.lastReceivedAt ?? null, lastClassifiedAt: progress.lastClassifiedAt ?? null, pendingCount: progress.pendingCount,
       reason }
   })

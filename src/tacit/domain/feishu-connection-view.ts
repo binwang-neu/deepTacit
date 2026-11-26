@@ -1,4 +1,5 @@
-import { observationCapability } from './observations.ts'
+import { observationCapability, type observations } from './observations.ts'
+import type { feishuHistoryImports } from './feishu-history.ts'
 import { randomUUID } from 'node:crypto'
 import type { WorkCase } from '../model.ts'
 import type { Runtime } from '../../app/runtime.ts'
@@ -28,18 +29,26 @@ export function groupReception(runtime: Runtime, token: string, caseId: string, 
       '</div>' + (!source?.enabled ? '<small>飞书来源已关闭</small>' : '') + '</form>'
   }
 }
-export function feishuConnectionPage(runtime: Runtime, token: string, owner: string, params: URLSearchParams, error = '', notice = '', current?: WorkCase, canManageGroups = true) {
+export function feishuConnectionPage(runtime: Runtime, token: string, owner: string, params: URLSearchParams, error = '', notice = '', current?: WorkCase,
+  canManageGroups = true, watches: ReturnType<typeof observations> = [], history?: ReturnType<ReturnType<typeof feishuHistoryImports>['publicStatus']>) {
   const state = feishuConnectionStatus(runtime), step = ['1', '2', '3'].includes(params.get('step') ?? '') ? params.get('step')! : '1'
   const caseId = params.get('case') ?? '', mode = params.get('mode') === 'group' ? 'group' : 'private', chatId = params.get('chat') ?? ''
   const path = (next: string, extra: Record<string, string> = {}) => FEISHU_CONNECTION + '?' + new URLSearchParams({ ...(caseId ? { case: caseId } : {}), step: next, mode, ...(chatId ? { chat: chatId } : {}), ...extra })
   const form = (action: string, body: string) => '<form method="post" action="' + FEISHU_CONNECTION + '/' + action + '">' + hidden('token', token) + hidden('case', caseId) + hidden('step', step) + body + '</form>'
   const bindForm = (testId: string) => {
     const test = ownedConnectionTest(runtime, testId, owner), capability = observationCapability(runtime, test.received!.chatId)
+    const watch = watches.find(item => item.value.chatId === test.received!.chatId)?.value
+    const receiving = watch?.state === 'active'
+    const fixed = !!(watch && watch.state !== 'pending')
     return '<form method="post" action="' + FEISHU_CONNECTION + '/bind" data-tacit-feishu-bind>'
     + hidden('token', token) + hidden('key', randomUUID()) + hidden('caseId', current!.id) + hidden('expectedRevision', current!.revision) + hidden('testId', testId)
-    + '<label class="fc-choice"><input type="checkbox" name="observe" value="true"' + (capability.ready ? '' : ' disabled') + '>持续接收此会话的新消息</label>'
-    + (capability.ready ? '' : '<p>' + e(capability.reason) + ' 本次仍可读取官方可访问的历史。</p>')
-    + '<p>将与本事项已有本地目录及其他来源一起使用；历史覆盖以官方接口实际返回为准。已添加的会话可再次点击重新读取，旧版本与记录保留。</p><button type="submit">添加到当前事项并读取</button></form>'
+    + '<label class="fc-choice" data-feishu-observe="' + e(test.received!.chatId) + '"><input type="checkbox" name="observe" value="true"'
+    + (receiving || watch?.state === 'pending' ? ' checked' : '') + (fixed || !capability.ready ? ' disabled' : '')
+    + '><span>' + (receiving ? '持续收件已开启' : '持续接收此会话的新消息') + '</span></label>'
+    + (watch?.state === 'paused' ? '<p>持续收件已暂停，可在事项的持续收件设置中恢复。</p>'
+      : watch?.state === 'disconnected' ? '<p>持续收件已断开，可在事项的持续收件设置中重新开启。</p>'
+      : capability.ready ? '' : '<p>' + e(capability.reason) + ' 本次仍可读取官方可访问的历史。</p>')
+    + '<p>历史材料在后台读取，范围以飞书实际返回为准。</p><button type="submit">' + (watch ? '重新读取历史材料' : '添加到当前事项并读取') + '</button></form>'
   }
   const badge = (ok: boolean, yes: string, no: string) => '<span class="fc-badge ' + (ok ? 'ready' : '') + '">' + (ok ? yes : no) + '</span>'
   const checks = '<ul class="fc-checks"><li>应用身份' + badge(state.configured, state.name, '尚未配置') + '</li><li>消息接收连接' + badge(state.enabled && state.eventReady, '连接就绪', '尚未就绪') + '</li><li>服务端材料读取' + badge(state.reader === 'matching', '与接收应用一致', ({ missing: '未配置读取凭据', invalid: '配置无效，请管理员核对', different: '应用身份不一致', matching: '' })[state.reader]) + '</li></ul>'
@@ -91,6 +100,9 @@ export function feishuConnectionPage(runtime: Runtime, token: string, owner: str
   const ready = current && !params.get('test') ? verifiedConnections(runtime, owner) : []
   const existing = ready.length ? '<section class="fc-success"><h2>添加已验证的飞书会话</h2><p>加入事项：' + e(current!.title) + '</p>'
     + ready.map(test => '<section><h3>' + e(test.mode === 'group' ? labels[test.received!.chatId] ?? '已验证业务群' : '已验证飞书私聊') + '</h3>' + bindForm(test.id) + '</section>').join('') + '</section>' : ''
-  return workbenchDocument('DeepTacit · 连接飞书', '<section class="fc-page"><header><a data-tacit-connection-close href="/tacit/workbench' + (caseId ? '?' + e(new URLSearchParams({ case: caseId, view: 'materials' })) : '') + '">← 返回工作台</a><span>信息来源 / 飞书</span></header><h1>连接飞书</h1><nav aria-label="飞书接入步骤">' + ['应用连接', '接收范围', '收件测试'].map((name, index) => '<a href="' + e(path(String(index + 1))) + '"' + (step === String(index + 1) ? ' aria-current="step"' : '') + '><span>' + (index + 1) + '</span>' + name + '</a>').join('') + '</nav>' + (notice ? '<div class="fc-success" role="status">' + e(notice) + '<p><a class="button secondary" href="' + e(path('1')) + '">刷新连接状态</a></p></div>' : '') + (error ? '<p role="alert" class="notice">' + e(error) + '</p>' : '') + reception + existing + '<article>' + body + '</article></section>')
+  const progress = history ? '<div class="fc-success" data-feishu-history="' + e(FEISHU_CONNECTION + '/history-status?' + new URLSearchParams({ case: caseId }))
+    + '" data-phase="' + e(history.phase) + '"><b>' + e(groupNames.get(history.chatId) ?? '飞书会话') + '</b><p role="status" data-feishu-history-text>'
+    + e(history.text) + '</p><p data-feishu-history-receiving' + (history.receiving ? '' : ' hidden') + '>持续收件已开启。</p></div>' : ''
+  return workbenchDocument('DeepTacit · 连接飞书', '<section class="fc-page"><header><a data-tacit-connection-close href="/tacit/workbench' + (caseId ? '?' + e(new URLSearchParams({ case: caseId, view: 'materials' })) : '') + '">← 返回工作台</a><span>信息来源 / 飞书</span></header><h1>连接飞书</h1><nav aria-label="飞书接入步骤">' + ['应用连接', '接收范围', '收件测试'].map((name, index) => '<a href="' + e(path(String(index + 1))) + '"' + (step === String(index + 1) ? ' aria-current="step"' : '') + '><span>' + (index + 1) + '</span>' + name + '</a>').join('') + '</nav>' + progress + (notice ? '<div class="fc-success" role="status">' + e(notice) + '<p><a class="button secondary" href="' + e(path('1')) + '">刷新连接状态</a></p></div>' : '') + (error ? '<p role="alert" class="notice">' + e(error) + '</p>' : '') + reception + existing + '<article>' + body + '</article></section>')
     .replace('<html lang="zh-CN">', '<html lang="zh-CN" data-tacit-surface>')
 }

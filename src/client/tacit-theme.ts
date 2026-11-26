@@ -1,5 +1,5 @@
 /** Mirror the host's resolved design tokens across the same-origin document boundary. */
-import { currentWorkLoadingStyles } from '../tacit/conversation-style.ts'
+import { currentWorkLoadingStyles, knowledgeToolbarStyles } from '../tacit/conversation-style.ts'
 const tokens = [
   '--dsw-alias-bg-base', '--dsw-alias-bg-layer-1', '--dsw-alias-bg-layer-2',
   '--dsw-alias-label-primary', '--dsw-alias-label-secondary', '--dsw-alias-label-tertiary', '--dsw-alias-label-caption',
@@ -15,7 +15,7 @@ export function followWorkbenchTheme(child: Document, host: Document = document)
   if (child.documentElement.hasAttribute('data-tacit-surface')) {
     const style = child.createElement('style')
     style.dataset.tacitWorkLoading = ''
-    style.textContent = currentWorkLoadingStyles
+    style.textContent = currentWorkLoadingStyles + knowledgeToolbarStyles
     child.head.append(style)
     return () => style.remove()
   }

@@ -1,5 +1,6 @@
 /** Joins authoritative task/call records with native Session observations. Never advances execution. */
 import type { Runtime } from '../../app/runtime.ts'
+import { coordinatorSessions } from './coordinator.ts'
 import type { CallReservation } from './budget.ts'
 import type { RunProjection } from './contracts.ts'
 import type { DomainRepository } from './repository.ts'
@@ -109,10 +110,12 @@ export function workbenchActivities(runtime: Runtime, repository: DomainReposito
   })
   // The first native inbox claim precedes the model reservation. Show that real
   // preparation too, but resolve the claimed immutable event to this exact case.
-  const coordinator = runtime.sessions?.activity?.(runtime.masterId)
-  const preparingHere = coordinator?.running && coordinator.inputEventIds?.some(id => repository.event(id)?.caseId === caseId)
-  if (runtime.masterId && (preparingHere || calls.some(call => call.sessionId === runtime.masterId && ['reserved', 'dispatched'].includes(call.state))))
-    items.push(project(runtime.masterId, { title: '主 Agent 协调调查与核验', role: '任务协调', state: 'running', step: '正在组织下一步' }))
+  for (const sessionId of coordinatorSessions(runtime, caseId)) {
+    const coordinator = runtime.sessions?.activity?.(sessionId)
+    const preparingHere = coordinator?.running && coordinator.inputEventIds?.some(id => repository.event(id)?.caseId === caseId)
+    if (preparingHere || calls.some(call => call.sessionId === sessionId && ['reserved', 'dispatched'].includes(call.state)))
+      items.push(project(sessionId, { title: '主 Agent 协调调查与核验', role: '任务协调', state: 'running', step: '正在组织下一步' }))
+  }
   const active = items.filter(item => ['running', 'pending'].includes(item.state))
   const recent = items.filter(item => !['running', 'pending'].includes(item.state)).sort((a, b) => (b.at ?? '').localeCompare(a.at ?? '')).slice(0, active.length ? 1 : 3)
   return [...active.slice(0, 61), ...recent]

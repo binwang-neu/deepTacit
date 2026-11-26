@@ -125,6 +125,12 @@ test('unsettled Harness tools protect the gap between paid calls; idle waiting o
     expect(restartProtection(f.state)).toBe('harness_step_unsettled')
     save('orchestrator-test', { openStep: null, pendingCalls: {} }, { draft: '' }, { openTurnStartSeq: null })
     expect(restartProtection(f.state)).toBe('idle')
+    db.exec('CREATE TABLE tacit_domain_meta(key TEXT PRIMARY KEY,value TEXT)')
+    db.prepare('INSERT INTO tacit_domain_meta VALUES (?,?)').run('case-coordinator:dt-coordinator-test', 'case')
+    save('dt-coordinator-test', { openStep: null, pendingCalls: {} }, {}, { openTurnStartSeq: 1 })
+    expect(restartProtection(f.state)).toBe('harness_step_unsettled')
+    save('dt-coordinator-test', { openStep: null, pendingCalls: {} }, {}, { openTurnStartSeq: null })
+    expect(restartProtection(f.state)).toBe('idle')
     writeFileSync(join(directory, 'worker-test.json'), '{partial')
     expect(restartProtection(f.state)).toBe('execution_state_unreadable')
   } finally { db.close() }

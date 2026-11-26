@@ -16,6 +16,10 @@ export function restartProtection(state: string): RestartProtection {
     const sessions = new Set<string>()
     const master = db.prepare("SELECT value FROM kv WHERE key='master-id'").get()
     if (master) sessions.add(JSON.parse(String(master.value)))
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='tacit_domain_meta' AND type='table'").get()) {
+      for (const row of db.prepare("SELECT key FROM tacit_domain_meta WHERE key GLOB 'case-coordinator:*'").all())
+        sessions.add(String(row.key).slice('case-coordinator:'.length))
+    }
     for (const row of db.prepare(`SELECT DISTINCT session_id FROM tacit_task_binding
       WHERE ticket_id IN (SELECT id FROM ticket WHERE json_extract(value,'$.ended') IS NULL)` ).all()) {
       sessions.add(String(row.session_id))

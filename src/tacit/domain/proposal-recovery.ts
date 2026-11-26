@@ -6,6 +6,7 @@ import type { DomainToolContext, DomainRevision } from './contracts.ts'
 import { domainDigest, type DomainRepository } from './repository.ts'
 import { handoffPage } from './handoff.ts'
 export const PROPOSAL_REPAIR_POLICY = 'deeptacit.proposal-checkpoint-policy.v1'
+const ARCHIVE_GRAPH_VALIDATION = 'archive-graph-validation.v2'
 
 export const ProposalInput = z.object({ key: z.string().min(1).max(200), objectId: z.string().min(1).max(200),
   expectedRevision: z.number().int().nonnegative(), output: OutputSchema }).strict()
@@ -33,9 +34,12 @@ export function assertProposalTarget(repository: DomainRepository, binding: Doma
     throw new Error('候选提交目标不正确（Object kind cannot change or candidate outside assigned matter）。' + JSON.stringify({
       path: '/objectId', actualKind: old?.kind ?? 'reserved_checkpoint_namespace', submission: proposalTarget(repository, binding), correction: '使用独立候选对象，不修改事项、原件或其他事项成果。仅修正提交目标与对应CAS。' }))
 }
-function fingerprint(repository: DomainRepository, binding: DomainToolContext, input: ProposalInput) {
+function fingerprint(repository: DomainRepository, binding: DomainToolContext, input: ProposalInput, failure: string) {
   const reads = repository.store.db.prepare("SELECT id FROM tacit_read_receipt WHERE case_id=? AND json_extract(value,'$.sessionId')=? ORDER BY id").all(binding.caseId, binding.sessionId)
-  return domainDigest([input, reads, repository.latest(binding.caseId, input.objectId)?.id])
+  // An old graph validation failure gets one check under the corrected policy.
+  // A failure recorded under this policy still needs a changed input or read.
+  const validation = failure.startsWith('Graph reference is stale;') ? [ARCHIVE_GRAPH_VALIDATION] : []
+  return domainDigest([input, reads, repository.latest(binding.caseId, input.objectId)?.id, ...validation])
 }
 function save(repository: DomainRepository, binding: DomainToolContext, value: z.infer<typeof Checkpoint>) {
   const old = repository.latest(binding.caseId, proposalCheckpointId(binding.ticketId, binding.sessionId))
@@ -47,7 +51,7 @@ function save(repository: DomainRepository, binding: DomainToolContext, value: z
 export function retainRejectedProposal(repository: DomainRepository, binding: DomainToolContext, input: ProposalInput, error: unknown) {
   const failure = safeText(error instanceof Error ? error.message : '成果提交失败，需核对当前输入。').slice(0, 5000)
   return save(repository, binding, { schema: 'deeptacit.proposal-checkpoint.v1', sessionId: binding.sessionId, ticketId: binding.ticketId,
-    inputSnapshot: binding.inputSnapshot, input, failure, status: 'needs_correction', fingerprint: fingerprint(repository, binding, input) })
+    inputSnapshot: binding.inputSnapshot, input, failure, status: 'needs_correction', fingerprint: fingerprint(repository, binding, input, failure) })
 }
 export function markProposalSubmitted(repository: DomainRepository, binding: DomainToolContext, input: ProposalInput, candidateRevisionId: string) {
   const draft = proposalCheckpoint(repository, binding)
@@ -112,16 +116,19 @@ export async function repairProposal(repository: DomainRepository, binding: Doma
   }
   if (raw.action === 'commit') {
     if (draft.value.status === 'submitted') return repository.revision(draft.value.candidateRevisionId!)
-    if (draft.value.status === 'needs_correction' && fingerprint(repository, binding, draft.value.input) === draft.value.fingerprint)
+    if (draft.value.status === 'needs_correction' && fingerprint(repository, binding, draft.value.input, draft.value.failure) === draft.value.fingerprint)
       throw new Error('失败输入、读取回执和目标版本均未变化；先按具体错误补读或 patch，不重复整份提交。')
     const result = await submit({ ...draft.value.input, key: 'proposal-repair-' + domainDigest(draft.revision.id) })
     if (proposalCheckpoint(repository, binding)?.value.status !== 'submitted')
       save(repository, binding, { ...draft.value, status: 'submitted', candidateRevisionId: result.id })
     return result
   }
-  return { revision: draft.revision.revision, status: draft.value.status, failure: draft.value.status === 'submitted' ? undefined : draft.value.failure,
+  const canCommit = draft.value.status === 'corrected' || draft.value.status === 'needs_correction'
+    && fingerprint(repository, binding, draft.value.input, draft.value.failure) !== draft.value.fingerprint
+  return { revision: draft.revision.revision, status: draft.value.status, canCommit, failure: draft.value.status === 'submitted' ? undefined : draft.value.failure,
     objectId: draft.value.input.objectId, expectedRevision: draft.value.input.expectedRevision, submission: proposalTarget(repository, binding),
     counts: { matters: draft.value.input.output.matters.length, knowledge: draft.value.input.output.knowledge.length, artifacts: draft.value.input.output.artifacts.length },
     notice: draft.value.status === 'submitted' ? '成果已提交，无须重复提交；沿确切候选衔接独立核验，提交成功不代表核验通过。'
+      : canCommit ? '检查点提交条件或校验规则已有变化。将本检查点的 revision 作为 commit 的 expectedRevision，按当前证据、权限和版本门禁重新校验。'
       : '失败正文已保留。按错误路径 read/patch，只修改相关字段；证据不匹配时先用 tacit_read 核对原文，不能猜引文。然后 commit，不重写整份成果。不代表候选或核验完成。' }
 }

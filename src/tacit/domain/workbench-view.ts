@@ -8,6 +8,7 @@ import { escape as e } from '../page.ts'
 import { workbenchDocument } from '../workbench-style.ts'
 import { WORKBENCH } from '../platform-navigation.ts'
 import type { WorkCase } from '../model.ts'
+import type { caseNameHistory } from './case-naming.ts'
 import type { WorkbenchActivity } from './workbench-activity.ts'
 import { renderCurrentWorkStatus, renderWorkbenchStatus, type WorkbenchStatus } from '../workbench-status.ts'
 export const WORKBENCH_VIEWS = ['overview', 'materials', 'progress', 'results', 'questions', 'work', 'skills', 'advanced'] as const
@@ -25,13 +26,14 @@ export interface WorkbenchState {
   skillRepairs?: ReturnType<typeof skillTaskRepairs>
   taskContinuations?: ReturnType<typeof blockedTaskContinuations>
   routingBlocker?: { code: string; reason: string }
+  caseScopeRepairCount?: number
   lastActivityAt?: string
 }
 export const viewUrl = (caseId: string, view: WorkbenchView, extra: Record<string, string> = {}) => WORKBENCH + '?' + new URLSearchParams({ case: caseId, view, ...extra })
 const hidden = (name: string, value: unknown) => `<input type="hidden" name="${name}" value="${e(value)}">`
 export function caseForm(token: string, current?: WorkCase): string {
   return '<form method="post" action="/tacit/cases/save">' + hidden('token', token) + hidden('key', randomUUID()) + hidden('action', 'save') +
-    hidden('caseId', current?.id ?? '') + hidden('expectedRevision', current?.revision ?? 0) + hidden('note', '保存调查问题与范围') +
+    hidden('caseId', current?.id ?? '') + hidden('expectedRevision', current?.revision ?? 0) + hidden('note', '保存调查问题与范围') + (current?.titleRevision ? hidden('expectedTitleRevision', current.titleRevision) : '') +
     '<label>事项名称<input name="title" required maxlength="160" placeholder="例如：集成电路生产" value="' + e(current?.title ?? '') + '"></label>' +
     '<label>你希望得到什么答案？<textarea name="objective" required maxlength="3000" rows="3" placeholder="例如：平台新建项目、起草生产计划，通常由哪个岗位负责？">' + e(current?.objective ?? '') + '</textarea></label>' +
     '<details><summary>调查范围与排除项' + (current ? '' : '（已填入安全默认值，可修改）') + '</summary><label>这次只看什么？<textarea name="scope" required maxlength="3000" rows="3">' + e(current?.scope ?? '仅本次提交的材料；不访问未授权资料，不将未提供的事实当作结论。') + '</textarea></label></details>' +
@@ -58,12 +60,12 @@ export function statusText(state: WorkbenchState): { title: string; description:
   if (state.paused) return { title: state.results ? '已有可审阅结果 · 处理已暂停' : state.materials ? '材料已准备 · AI 处理已暂停' : '处理已暂停',
     description: '这是处理开关暂停，不代表提交失败。浏览和下载不会调用 AI；需要继续时，请在“运行管理”的暂停开关中恢复。此页不会自动恢复或重试。', tone: 'paused' }
   if (state.providerReadiness?.state === 'waiting') return { title: '模型服务等待处理', description: providerReadinessText(state.providerReadiness), tone: 'warning' }
-  if (state.skillRepairs?.length) return { title: 'Skill 草稿提交受阻，可修复续跑', description: state.skillRepairs[0]!.reason + ' 点击“检查原因并继续”，从已保存草稿恢复。', tone: 'warning' }
-  if (state.taskContinuations?.length && !state.runningTasks) return { title: '任务受阻，等待处理后续跑', description: (state.taskContinuations[0]!.scopeChange?.reason ?? state.taskContinuations[0]!.reason) + ' 点击“检查原因并继续”，查看阻断并续接原任务。', tone: 'warning' }
+  if (state.skillRepairs?.length) return { title: 'Skill 草稿提交受阻，可修复续跑', description: state.skillRepairs[0]!.reason + ' 在工作详情的“修复与续跑”中从已保存草稿恢复。', tone: 'warning' }
+  if (state.taskContinuations?.length && !state.runningTasks) return { title: '任务受阻，等待处理后续跑', description: (state.taskContinuations[0]!.scopeChange?.reason ?? state.taskContinuations[0]!.reason) + ' 在工作详情的“修复与续跑”中查看原因并续接原任务。', tone: 'warning' }
   if (state.failed) return { title: '任务未完成，需要处理原因', description: '输入和检查点已保留。先查看下方失败原因，不要把再次提交整个目录当作恢复。', tone: 'warning' }
   if (state.delegation?.state === 'paused') return { title: '委托已暂停', description: '已停止派发新工作，已有成果与在途调用记录保留。可在对话中的委托信息里继续。', tone: 'paused' }
   if (state.runningTasks) return { title: 'AI 正在处理', description: '当前没有在途模型请求，任务正在衔接或执行工具。下方展示实际任务和最近活动；刷新只检查状态。', tone: 'running' }
-  if (state.routingBlocker) return { title: '任务衔接受阻，尚未完成', description: state.routingBlocker.reason + (state.routingBlocker.code === 'shared_coordinator_unknown' ? ' 已保存成果保留。' : ' 已保存成果保留，请通过“检查原因并继续”处理。'), tone: 'warning' }
+  if (state.routingBlocker) return { title: '任务衔接受阻，尚未完成', description: state.routingBlocker.reason + (state.routingBlocker.code === 'shared_coordinator_unknown' ? ' 已保存成果保留。' : ' 已保存成果保留，可在工作详情的“修复与续跑”中处理。'), tone: 'warning' }
   if (!state.tasks && !state.needsRevalidation && state.delegation?.delivery?.stage === 'check' && state.delegation.delivery.needsEvidenceCount) return {
     title: '独立核验已提交，Skill 待补充依据', description: '核验结果已保存。有支持的辅助能力和待补充依据请见成果；后续任务尚未完成，受限试用和正式发布分别记录。', tone: 'waiting' }
   if (!state.tasks && !state.needsRevalidation && state.delegation?.delivery?.pending) return {
@@ -106,15 +108,21 @@ export function workbenchStatus(state: WorkbenchState, caseId: string): Workbenc
 }
 export function guidedWorkbench(input: {
   cases: WorkCase[]; current?: WorkCase; token: string; view: WorkbenchView; state?: WorkbenchState;
-  initialDetail?: string; slots?: Partial<Record<WorkbenchView, string>>; context?: string; downloads?: string; conversation?: string; resultSummary?: string; knowledge?: { html: string; count: number }; knowledgeGraph?: string; skillGraph?: string
+  nameHistory?: ReturnType<typeof caseNameHistory>; initialDetail?: string; slots?: Partial<Record<WorkbenchView, string>>; context?: string; downloads?: string; conversation?: string; resultSummary?: string; knowledge?: { html: string; count: number }; knowledgeGraph?: string; skillGraph?: string
 }): string {
   const { current, cases, token, view, state, slots = {} } = input
+  const nameStates = { exploring: '探索中', focused: '已聚焦', final: '已定版', manual: '手工命名' }
+  const names = input.nameHistory
+  const nameHistory = current && names?.length ? '<details data-case-name-history><summary>命名记录 · ' + e(nameStates[names[0]!.state]) + '</summary><ol>' +
+    names.map(item => '<li><strong>' + e(item.title) + ' · ' + e(nameStates[item.state]) + '</strong><p>' + e(item.reason) + '</p>' +
+      (item.knowledgeRevisionIds?.map((id, index) => '<a href="' + e(viewUrl(current.id, 'work', { selected: id })) + '#knowledge-detail">查看依据 ' + (index + 1) + '</a> ').join('') ?? '') + '</li>').join('') +
+    '</ol></details>' : ''
   const caseLinks = cases.map(item => '<a data-matter-id="' + e(item.id) + '" class="dt-matter matter' + (current?.id === item.id ? ' active' : '') + '" href="' + e(viewUrl(item.id, 'overview')) + '"' + (current?.id === item.id ? ' aria-current="page"' : '') + '><i class="dot" aria-hidden="true"></i><span class="name">' + e(item.title) + '</span><span class="dt-matter-grip" aria-hidden="true">⠿</span>' + (current?.id === item.id ? uiIcon('chevron') : '') + '</a>').join('')
   const newLink = '<a class="button secondary new-case" href="' + WORKBENCH + '#delegation-entry">' + uiIcon('plus') + '新建工作</a>'
   const sidebar = '<aside class="dt-sidebar sidebar"><a class="dt-brand brand" href="' + WORKBENCH + '">' + uiLogo + '<span>DeepTacit</span></a>' + newLink + '<div class="dt-nav-label side-label">我的事项</div><nav class="dt-matters matters">' + (caseLinks || '<p class="dt-muted">从一个业务目标开始。</p>') + '</nav><div class="dt-sidebar-foot side-bottom"><div style="display:flex;align-items:center;gap:8px"><span class="avatar">W</span><span>个人工作空间</span></div>' + '<button type="button" class="side-settings" data-tacit-workspace-info aria-label="工作空间说明">' + uiIcon('settings') + '</button>' + '</div></aside>'
 
   const notifications = '<details class="dt-notification-center" data-tacit-notification-center><summary aria-label="消息中心" title="消息中心"><svg class="dt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9Z"/><path d="M10 21h4"/></svg><span data-tacit-notification-badge hidden></span></summary><section aria-label="最近系统消息"><h2>消息中心 <small>最近 10 条</small></h2><ol data-tacit-notification-list><li>暂无系统消息</li></ol></section></details>'
-  const header = '<header class="dt-topbar topbar"><div class="dt-title title-stack"><p class="eyebrow">DEEPTACIT / ' + (current ? '工作空间' : '新的开始') + '</p>' + (current ? '<div class="dt-title-row title-row"><h1>' + e(current.title) + '</h1><a class="dt-edit-title plain-icon" data-tacit-open-settings href="' + e(viewUrl(current.id, 'overview')) + '#matter-settings" aria-label="修改事项名称" title="修改事项名称">' + uiIcon('edit') + '</a></div>' : '') + '</div><div class="dt-top-actions top-actions">' + (current && view === 'overview' ? '<button type="button" class="dt-chat-toggle chat-toggle" data-tacit-chat-toggle aria-controls="dt-conversation-panel" aria-expanded="true">' + uiIcon('chat') + '<span>对话</span></button>' : '') + notifications + (current ? '<a class="dt-sources-link top-source" data-tacit-drawer="信息源" href="' + e(viewUrl(current.id, 'materials')) + '">' + uiIcon('source') + '<span class="dt-source-label">信息源</span><i class="source-dot" aria-hidden="true"></i><span class="dt-source-count source-count">' + (state?.materials ?? 0) + '</span></a>' : '') + '</div></header>'
+  const header = '<header class="dt-topbar topbar"><div class="dt-title title-stack"><p class="eyebrow">DEEPTACIT / ' + (current ? '工作空间' : '新的开始') + '</p>' + (current ? '<div class="dt-title-row title-row"><h1 data-case-display-title>' + e(current.title) + '</h1><a class="dt-edit-title plain-icon" data-tacit-open-settings href="' + e(viewUrl(current.id, 'overview')) + '#matter-settings" aria-label="修改事项名称" title="修改事项名称">' + uiIcon('edit') + '</a></div>' : '') + '</div><div class="dt-top-actions top-actions">' + (current && view === 'overview' ? '<button type="button" class="dt-chat-toggle chat-toggle" data-tacit-chat-toggle aria-controls="dt-conversation-panel" aria-expanded="true">' + uiIcon('chat') + '<span>对话</span></button>' : '') + notifications + (current ? '<a class="dt-sources-link top-source" data-tacit-drawer="信息源" href="' + e(viewUrl(current.id, 'materials')) + '">' + uiIcon('source') + '<span class="dt-source-label">信息源</span><i class="source-dot" aria-hidden="true"></i><span class="dt-source-count source-count">' + (state?.materials ?? 0) + '</span></a>' : '') + '</div></header>'
   let content: string
   if (!current || !state) {
     content = '<section class="dt-welcome new-start" id="delegation-entry"><div class="dt-welcome-inner new-start-inner">' + uiLogo + '<h2>和 DeepTacit 一起工作</h2><p>说出你想解决的问题。已有知识会沉淀为 Tacit 知识，可复用的方法再编成可执行 Skill。</p>' + delegationForm(token).replace('dt-composer"', 'dt-composer composer"').replace('placeholder="和DeepTacit一起工作"', 'placeholder="例如：帮我理清生产验收规则，并整理成可用的 Skill。"') + '</div></section>'
@@ -138,7 +146,7 @@ export function guidedWorkbench(input: {
     content = '<section class="dt-secondary-view"><a class="dt-view-back" href="' + e(viewUrl(current.id, 'overview')) + '">← 返回对话与成果</a><details><summary>切换深入阅读内容</summary><nav class="wb-tabs">' + labels.map(([key, label]) => '<a href="' + e(viewUrl(current.id, key)) + '"' + (view === key ? ' aria-current="page"' : '') + '>' + label + '</a>').join('') + '</nav></details>' + renderWorkbenchStatus(workbenchStatus(state, current.id)) + (slots[view] ?? '') + '</section>'
   }
   const dialog = '<dialog class="dt-drawer" aria-labelledby="dt-drawer-title"><header class="dt-drawer-header"><h2 id="dt-drawer-title">详情</h2><div class="dt-drawer-toolbar"><button type="button" class="dt-icon-button" data-tacit-drawer-close aria-label="关闭详情">' + uiIcon('close') + '</button></div></header><p class="dt-drawer-message" role="status" hidden></p><div class="dt-drawer-content"></div></dialog>'
-  return workbenchDocument('DeepTacit · ' + e(current?.title ?? '工作台'), sidebar + '<div class="dt-main workspace">' + header + (input.context ? '<p class="notice" role="status">' + e(input.context) + '</p>' : '') + content + '</div>' + dialog + (current ? '<dialog class="dt-settings-dialog" aria-labelledby="dt-settings-title"><header><h2 id="dt-settings-title">事项设置</h2><button type="button" class="dt-icon-button" data-tacit-close-settings aria-label="关闭设置">' + uiIcon('close') + '</button></header>' + (state?.readOnly ? '<p>当前为只读模式。</p>' : caseForm(token, current)) + '</dialog>' : ''))
+  return workbenchDocument('DeepTacit · ' + e(current?.title ?? '工作台'), sidebar + '<div class="dt-main workspace">' + header + (input.context ? '<p class="notice" role="status">' + e(input.context) + '</p>' : '') + content + '</div>' + dialog + (current ? '<dialog class="dt-settings-dialog" aria-labelledby="dt-settings-title"><header><h2 id="dt-settings-title">事项设置</h2><button type="button" class="dt-icon-button" data-tacit-close-settings aria-label="关闭设置">' + uiIcon('close') + '</button></header>' + (state?.readOnly ? '<p>当前为只读模式。</p>' : caseForm(token, current)) + nameHistory + '</dialog>' : ''))
     .replace('<html lang="zh-CN">', '<html lang="zh-CN" data-tacit-surface>')
     .replace('<main>', '<main class="dt-shell dt-exact app"' + (input.initialDetail ? ' data-tacit-initial-detail="' + e(input.initialDetail) + '"' : '') + (current && state ? ' data-tacit-poll-url="' + WORKBENCH + '/status?' + e(new URLSearchParams({ case: current.id })) + '" data-tacit-revision="' + e(state.revision) + '"' + (' data-tacit-poll-mode="' + (['overview', 'progress'].includes(view) ? 'progress' : 'status') + '"') : '') + '>')
 }

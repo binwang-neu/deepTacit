@@ -7,6 +7,7 @@ import type { SettingsVersion } from './app/store.ts'
 import type { SettingsSave } from './policy.ts'
 import type { Retry } from './sources/github.ts'
 import type { FeishuConnectionTest } from './tacit/domain/feishu-connection.ts'
+import type { FeishuHistoryReceipt } from './tacit/domain/feishu-history.ts'
 
 /** Key of a KV record whose value has type `V`; a plain string represents an untyped key. */
 export type Key<V> = string & { readonly __value?: V }
@@ -53,7 +54,10 @@ export const KV = {
    * Feishu Source: known chats (`true` for direct messages); per-chat history cursor and active topics mapped from topic ID
    * to last-seen timestamp; and per-polled-thread seen message IDs and initialization flag.
    */
-  feishu: { connectionTest: family<FeishuConnectionTest>('tacit-feishu-connection-test:'), chats: record<Record<string, boolean>>('feishu-chats'), history: family<string, [chat: string]>('feishu-history:'),
+  feishu: { connectionTest: family<FeishuConnectionTest>('tacit-feishu-connection-test:'),
+    historyImport: family<FeishuHistoryReceipt>('tacit-feishu-history-import:'),
+    latestHistoryImport: family<string>('tacit-feishu-latest-history-import:'),
+    chats: record<Record<string, boolean>>('feishu-chats'), history: family<string, [chat: string]>('feishu-history:'),
     topics: family<Record<string, string>, [chat: string]>('feishu-history-threads:'),
     seen: family<string[], [thread: string]>('thread-seen:'), initialized: family<boolean, [thread: string]>('thread-initialized:') },
 }

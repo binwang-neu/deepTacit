@@ -8,6 +8,7 @@ import { domainDigest, type DomainRepository } from './repository.ts'
 export interface Dependency { revisionId: string; dependsOn: string; relation: string; propagates?: false }
 export interface ChangeSeed { revisionId: string; causeId: string; reason: string }
 export interface Impact extends ChangeSeed { rootRevisionId: string; path: string[] }
+export const ARCHIVE_CONTENT_DISCOVERED = '已从原 ZIP 取得包内正文，需复核引用该附件或原消息的判断'
 type CandidateValue = { matterId?: string; componentRevisionIds?: string[]; evidence?: Citation[]; output?: Output }
 
 /** Source references resolve at creation time, never to a newer revision of the same material. */
@@ -154,7 +155,7 @@ export function revisionDependencies(revisions: readonly DomainRevision[]): Depe
 }
 
 /** Breadth-first traversal yields one deterministic shortest explanation per cause and target. */
-export function traceImpact(dependencies: readonly Dependency[], seeds: readonly ChangeSeed[]): Impact[] {
+export function traceImpact(dependencies: readonly Dependency[], seeds: readonly ChangeSeed[], follows?: (impact: Impact, next: string) => boolean): Impact[] {
   const dependents = new Map<string, string[]>()
   for (const edge of dependencies) {
     if (edge.propagates === false) continue
@@ -170,7 +171,8 @@ export function traceImpact(dependencies: readonly Dependency[], seeds: readonly
     const item = queue[index]!, key = JSON.stringify([item.causeId, item.revisionId])
     if (found.has(key)) continue
     found.set(key, item)
-    for (const next of dependents.get(item.revisionId) ?? []) queue.push({ ...item, revisionId: next, path: [...item.path, next] })
+    for (const next of dependents.get(item.revisionId) ?? []) if (!follows || follows(item, next))
+      queue.push({ ...item, revisionId: next, path: [...item.path, next] })
   }
   return [...found.values()]
 }
@@ -181,12 +183,17 @@ export function caseImpact(repository: DomainRepository, caseId: string) {
 
 function calculateCaseImpact(repository: DomainRepository, caseId: string) {
   const revisions = repository.revisions(caseId), known = new Map(revisions.map(revision => [revision.id, revision]))
-  const dependencies = revisionDependencies(revisions), seeds: ChangeSeed[] = []
+  const dependencies = revisionDependencies(revisions), seeds: ChangeSeed[] = [], archiveSeeds: ChangeSeed[] = []
   const rows = repository.store.db.prepare('SELECT revision_id,cause_id,value FROM tacit_invalidation WHERE revision_id IN (SELECT id FROM tacit_revision WHERE case_id=?)').all(caseId)
   for (const row of rows) {
     const value = JSON.parse(String(row.value)) as { reason?: string; rootRevisionId?: string }
-    seeds.push({ revisionId: value.rootRevisionId && known.has(value.rootRevisionId) ? value.rootRevisionId : String(row.revision_id),
-      causeId: String(row.cause_id), reason: value.reason ?? 'Evidence or context changed' })
+    const seed = { revisionId: value.rootRevisionId && known.has(value.rootRevisionId) ? value.rootRevisionId : String(row.revision_id),
+      causeId: String(row.cause_id), reason: value.reason ?? 'Evidence or context changed' }
+    // Existing archive repairs use this durable reason. Their byte-identical
+    // originals can support new work, while earlier conclusions stay invalid.
+    if (seed.reason === ARCHIVE_CONTENT_DISCOVERED && known.get(seed.revisionId)?.kind === 'material' && known.get(seed.causeId)?.kind === 'case')
+      archiveSeeds.push(seed)
+    else seeds.push(seed)
   }
   // Earlier releases did not always persist downstream invalidations. Derive them without rewriting history.
   const latest = new Map(revisions.map(revision => [revision.objectId, revision]))
@@ -194,9 +201,24 @@ function calculateCaseImpact(repository: DomainRepository, caseId: string) {
     for (const revision of revisions.filter(item => item.objectId === current.objectId))
       seeds.push({ revisionId: revision.id, causeId: current.id, reason: '原件已有新版本，引用旧快照的结论需要复核' })
   // Exact references cannot acquire a newer OCR/link/knowledge revision by following an object alias.
-  for (const current of latest.values()) if (['work_pilot_review', 'work_trace', 'work_event', 'work_decision', 'work_relation', 'material', 'knowledge', 'skill_request', 'skill_spec', 'skill_capability_bundle', 'skill_change_set', 'skill_candidate'].includes(current.kind) && current.revision > 1)
-    for (const revision of revisions.filter(item => item.objectId === current.objectId && item.id !== current.id))
-      seeds.push({ revisionId: revision.id, causeId: current.id, reason: '依赖对象已有新修订，引用旧版本的技能或结论需要复核' })
+  for (const current of latest.values()) if (['work_pilot_review', 'work_trace', 'work_event', 'work_decision', 'work_relation', 'material', 'knowledge', 'skill_request', 'skill_spec', 'skill_capability_bundle', 'skill_change_set', 'skill_candidate'].includes(current.kind) && current.revision > 1) {
+    const material = current.kind === 'material' ? current.value as Material : undefined
+    let sameExtraction = !!material
+    for (const revision of revisions.filter(item => item.objectId === current.objectId && item.id !== current.id).reverse()) {
+      if (material && sameExtraction) {
+        const prior = revision.value as Material
+        // Skip only a contiguous suffix whose content and provenance match. An
+        // intervening evidence change must still affect earlier dependencies.
+        sameExtraction = revision.inputSnapshot === current.inputSnapshot &&
+          domainDigest({ ...prior, parserVersion: material.parserVersion }) === domainDigest(material)
+        if (sameExtraction) continue
+      }
+      // Republishing parser metadata for the same ZIP must not invalidate the
+      // unchanged bytes of an entry with a provenance edge to the earlier ZIP.
+      const destination = material?.kind === 'zip' && !material.supersededBy?.length && (revision.value as Material).hash === material.hash ? archiveSeeds : seeds
+      destination.push({ revisionId: revision.id, causeId: current.id, reason: '依赖对象已有新修订，引用旧版本的技能或结论需要复核' })
+    }
+  }
   for (const current of latest.values()) if (current.kind === 'candidate' && current.revision > 1)
     for (const revision of revisions.filter(item => item.objectId === current.objectId && item.id !== current.id))
       seeds.push({ revisionId: revision.id, causeId: current.id, reason: '候选已有较新修订，原发布不能作为当前结论' })
@@ -217,6 +239,21 @@ function calculateCaseImpact(repository: DomainRepository, caseId: string) {
       if (known.has(id)) seeds.push({ revisionId: id, causeId: review.id, reason: '人工审阅要求复核：' + value.decision + '；' + (value.reason ?? '') })
   }
   const affected = traceImpact(dependencies, seeds)
+  if (archiveSeeds.length) {
+    const order = new Map(revisions.map((revision, index) => [revision.id, index]))
+    const strongImpacts = new Set(affected.map(change => JSON.stringify([change.causeId, change.revisionId])))
+    // Once the path reaches an old conclusion, later work that relies on that
+    // conclusion still inherits its invalidation. Only raw evidence reuse is exempt.
+    for (const change of traceImpact(dependencies, archiveSeeds, (impact, next) => {
+      if (known.get(impact.revisionId)?.kind !== 'material') return true
+      // A byte-identical archive's catalog update does not change derived originals.
+      // The audited discovery event and changes to an entry's own content still propagate.
+      if (known.get(impact.causeId)?.kind === 'material' && known.get(next)?.kind === 'material') return false
+      return order.get(next)! < order.get(impact.causeId)!
+    })) {
+      if (!strongImpacts.has(JSON.stringify([change.causeId, change.revisionId]))) affected.push(change)
+    }
+  }
   const nodes = revisions.map(revision => {
     const value = revision.value as { title?: string; question?: string }
     return { revisionId: revision.id, objectId: revision.objectId, kind: revision.kind, revision: revision.revision,

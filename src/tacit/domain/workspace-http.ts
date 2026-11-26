@@ -2,7 +2,7 @@ import { acquireRecordedLink } from './link-acquisition.ts'
 import { assertCaseRunning, caseIsStopped } from './case-control-state.ts'
 import { manageKnowledge } from './knowledge-lifecycle.ts'
 import { feishuKind } from '../../sources/feishu.ts'
-import { sourceSubscriptionStatus } from './observations.ts'
+import { observations, sourceSubscriptionStatus } from './observations.ts'
 import { currentDelegation } from './delegation.ts'
 import { workGraph } from '../work-graph/repository.ts'
 import { workCanvasView } from '../work-graph/canvas-view.ts'
@@ -15,6 +15,9 @@ import { continueDelegation, delegationContinuationSection } from './delegation-
 import { serverLinkOptions } from './link-access.ts'
 import { FEISHU_CONNECTION, feishuConnectionPage, groupReception } from './feishu-connection-view.ts'
 import { repairFeishuDirectConnection, bindFeishuConnection, beginConnectionTest, connectionSource, saveConnectionScope, saveFeishuApplication, checkFeishuApplication, connectionSetupError } from './feishu-connection.ts'
+import { feishuHistoryImports, feishuHistoryRunning } from './feishu-history.ts'
+import { PARSER_VERSION } from '../ingest/discovery.ts'
+import type { Material } from '../execution/types.ts'
 import { ZodError } from 'zod'
 import { MASK, safeText } from '../data-policy.ts'
 import { skillTrialFormCommand } from '../skills/qualification-view.ts'
@@ -34,6 +37,7 @@ import { inputPanel } from '../panels.ts'
 import { guidedWorkbench, workbenchStatus, viewUrl, WORKBENCH_VIEWS, type WorkbenchView } from './workbench-view.ts'
 import { renderWorkbenchStatus } from '../workbench-status.ts'
 import { workbenchState } from './workbench-state.ts'
+import { caseNameHistory } from './case-naming.ts'
 import { observationCapability } from './observations.ts'
 import { withReadProjection } from './read-projection.ts'
 import { delegationResultSummary, readableResults, workbenchKnowledge, workbenchKnowledgeDetail } from './workbench-results.ts'
@@ -45,7 +49,7 @@ import { domainDigest, type DomainRepository } from './repository.ts'
 import type { BudgetLedger } from './budget.ts'
 import type { DomainCommands } from './commands.ts'
 import { executionPack, executionMarkdown } from '../execution/export.ts'
-import { validSourceCategory, platformLink, workspaceTarget, workspaceDocumentEntry, WORKBENCH } from '../platform-navigation.ts'
+import { validSourceCategory, platformLink, workspaceTarget, workspaceDocumentEntry, WORKBENCH, workContinuationActions } from '../platform-navigation.ts'
 import { styleWorkbench, workbenchDocument } from '../workbench-style.ts'
 import { caseQuestions, type HumanAnswer } from './questions.ts'
 import { revalidationSection } from './workbench-revalidation.ts'
@@ -85,12 +89,28 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
   access: AccessPolicy = { principalId: 'local-profile-operator', principalLabel: 'Harness 本地操作员', roles: ['admin'] },
   readiness?: () => Promise<ProviderReadiness>) {
   const token = randomBytes(32).toString('hex'), workspace = new DomainWorkspace(runtime, repository, ledger)
+  const historyImports = feishuHistoryImports(runtime, repository, commands)
+  const connectionPage = (owner: string, params: URLSearchParams, error = '', notice = '') => {
+    const caseId = params.get('case') ?? ''
+    return feishuConnectionPage(runtime, token, owner, params, error, notice, workspace.workCase('local', caseId),
+      hasRole(access, 'admin') && !repository.readOnly(), observations(repository, caseId), historyImports.publicStatus(caseId))
+  }
   const releaseWorkspace = ctx.webServer.register({ kind: 'prefix', path: '/tacit', handler: async (request, response) => {
     const origin = `${ctx.webServer.protocol ?? 'http:'}//127.0.0.1:${ctx.webServer.port}`, url = new URL(request.url ?? '/', origin)
     response.setHeader('Cache-Control', 'no-store'); response.setHeader('X-Content-Type-Options', 'nosniff')
     response.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'none'; form-action 'self'; frame-ancestors 'self'; base-uri 'none'")
     response.setHeader('X-Frame-Options', 'SAMEORIGIN')
-    const inlineMessage = request.method === 'POST' && url.pathname === '/tacit/delegation/submit' && request.headers.accept === 'application/json' && request.headers['x-tacit-request'] === '1'
+    const inlinePost = request.method === 'POST' && request.headers.accept === 'application/json' && request.headers['x-tacit-request'] === '1'
+    const inlineMessage = inlinePost && url.pathname === '/tacit/delegation/submit'
+    const inlineContinuation = inlinePost && workContinuationActions.has(url.pathname)
+    const finishContinuation = (caseId: string, anchor: string) => {
+      if (inlineContinuation) {
+        response.setHeader('Content-Type', 'application/json; charset=utf-8')
+        response.end(JSON.stringify({ caseId }))
+      } else {
+        response.writeHead(303, { Location: viewUrl(caseId, 'progress') + anchor }); response.end()
+      }
+    }
     let investigationDraft: URLSearchParams | undefined
     let delegationDraft: URLSearchParams | undefined
     let continuationCaseId: string | undefined
@@ -116,9 +136,15 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
         response.setHeader('Content-Type', 'application/json; charset=utf-8')
         response.end(JSON.stringify({ caseId, sources: sourceSubscriptionStatus(runtime, repository, caseId) })); return
       }
+      if (request.method === 'GET' && url.pathname === FEISHU_CONNECTION + '/history-status') {
+        const caseId = url.searchParams.get('case') ?? ''
+        if (!workspace.workCase('local', caseId)) throw new Error('未找到当前事项')
+        response.setHeader('Content-Type', 'application/json; charset=utf-8')
+        response.end(JSON.stringify(historyImports.publicStatus(caseId))); return
+      }
       if (request.method === 'GET' && url.pathname === FEISHU_CONNECTION) {
         response.setHeader('Content-Type', 'text/html; charset=utf-8')
-        response.end(feishuConnectionPage(runtime, token, admission.signature.principalId, url.searchParams, '', '', workspace.workCase('local', url.searchParams.get('case') ?? ''), hasRole(access, 'admin') && !repository.readOnly())); return
+        response.end(connectionPage(admission.signature.principalId, url.searchParams)); return
       }
       if (request.method === 'POST') {
         repository.assertWritable()
@@ -167,43 +193,45 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
         }
         if (url.pathname === '/tacit/recovery/shared-coordinator') {
           const result = recoverSharedCoordinator(runtime, repository, ledger, signedCommand(Object.fromEntries(fields), admission.signature), access)
-          response.writeHead(303, { Location: viewUrl(result.caseId, 'overview') + '#delegation-conversation' }); response.end(); return
+          finishContinuation(result.caseId, '#model-recovery'); return
         }
         if (url.pathname === '/tacit/recovery/continue-group') {
           const result = recoverModelGroup(runtime, repository, ledger, signedCommand(Object.fromEntries(fields), admission.signature), access)
-          response.writeHead(303, { Location: viewUrl(result.caseId, 'overview') + '#delegation-conversation' }); response.end(); return
+          finishContinuation(result.caseId, '#model-recovery'); return
         }
         if (url.pathname === '/tacit/recovery/continue') {
           const result = recoverModelTask(runtime, repository, ledger, signedCommand(Object.fromEntries(fields), admission.signature), access)
-          response.writeHead(303, { Location: viewUrl(result.caseId, 'overview') + '#delegation-conversation' }); response.end(); return
+          finishContinuation(result.caseId, '#model-recovery'); return
         }
         if (url.pathname === '/tacit/skills/repair-and-continue') {
           continuationCaseId = fields.get('caseId') ?? ''
           const result = continueSkillRepair(runtime, repository, ledger, Object.fromEntries(fields))
-          response.writeHead(303, { Location: viewUrl(result.caseId, 'overview') + '#delegation-conversation' }); response.end(); return
+          finishContinuation(result.caseId, '#delegation-continuation'); return
         }
         if (url.pathname === '/tacit/tasks/continue') {
           continuationCaseId = fields.get('caseId') ?? ''
           const result = continueBlockedTask(runtime, repository, ledger, Object.fromEntries(fields))
-          response.writeHead(303, { Location: viewUrl(result.caseId, 'overview') + '#delegation-conversation' }); response.end(); return
+          finishContinuation(result.caseId, '#investigation-progress'); return
         }
         if (url.pathname === '/tacit/delegation/continue') {
           continuationCaseId = fields.get('caseId') ?? ''
           const result = continueDelegation(runtime, repository, ledger, commands, { ...Object.fromEntries(fields), expectedRevision: Number(fields.get('expectedRevision')) })
-          response.writeHead(303, { Location: viewUrl(result.caseId, 'overview') + '#delegation-conversation' }); response.end(); return
+          finishContinuation(result.caseId, '#delegation-continuation'); return
         }
         if (url.pathname === FEISHU_CONNECTION + '/bind') {
-          connectionDraft = new URLSearchParams({ case: fields.get('caseId') ?? '', step: '1' })
-          const result = bindFeishuConnection(runtime, repository, commands, { key: fields.get('key'), caseId: fields.get('caseId'), testId: fields.get('testId'),
-            expectedRevision: Number(fields.get('expectedRevision')), observe: fields.get('observe') === 'true', actor: admission.signature.principalLabel }, admission.signature.principalId)
-          if (currentDelegation(repository, result.caseId)?.value.state === 'active') await commands.updateMaterials({
-            key: 'feishu-bind-read-' + fields.get('key'), caseId: result.caseId,
-            expectedRevision: Number(fields.get('expectedRevision')) + (result.kind === 'delegation' ? 0 : 1),
-            directory: connectionSource(runtime, fields.get('testId')!, admission.signature.principalId), actor: admission.signature.principalLabel,
-          }, runtime.lifetime)
+          const caseId = fields.get('caseId') ?? '', key = fields.get('key') ?? '', testId = fields.get('testId') ?? ''
+          const observe = fields.get('observe') === 'true', owner = admission.signature.principalId, actor = admission.signature.principalLabel
+          connectionDraft = new URLSearchParams({ case: caseId, step: '1' })
+          const alreadyRunning = feishuHistoryRunning(historyImports.status(caseId))
+          let notice = ''
+          if (!alreadyRunning && !historyImports.submitted(caseId, key)) {
+            bindFeishuConnection(runtime, repository, commands, { key, caseId, testId, expectedRevision: Number(fields.get('expectedRevision')), observe, actor }, owner)
+            if (currentDelegation(repository, caseId)?.value.state === 'active')
+              historyImports.start({ caseId, key, testId, observe, actor, owner, source: connectionSource(runtime, testId, owner) })
+            else notice = '会话已加入信息源。委托目前暂停，可在继续委托后提交历史读取。'
+          }
           response.setHeader('Content-Type', 'text/html; charset=utf-8')
-          response.end(feishuConnectionPage(runtime, token, admission.signature.principalId, new URLSearchParams({ case: result.caseId, step: '1' }), '', '飞书会话已加入当前事项；实际读取结果、覆盖与权限缺口已保存在信息源中，本地目录和已有成果保留。', workspace.workCase('local', result.caseId))
-            .replace('<section class="fc-page">', '<section class="fc-page" data-tacit-feishu-bound="' + e(result.caseId) + '">')); return
+          response.end(connectionPage(owner, connectionDraft, '', notice)); return
         }
         if ([FEISHU_CONNECTION + '/scope', FEISHU_CONNECTION + '/test', FEISHU_CONNECTION + '/refresh', FEISHU_CONNECTION + '/application', FEISHU_CONNECTION + '/check'].includes(url.pathname)) {
           if (!hasRole(access, 'admin')) { response.writeHead(403); response.end('DeepTacit role required: admin'); return }
@@ -219,11 +247,11 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
                 await saveFeishuApplication(runtime, Number(fields.get('revision')), fields.get('appId') ?? '', fields.get('appSecret') ?? '', fields.get('cli') ?? '')
                 // Restart uses the existing Source/Setup lifecycle. The next page checks the new identity after restart.
                 response.setHeader('Content-Type', 'text/html; charset=utf-8')
-                response.end(feishuConnectionPage(runtime, token, admission.signature.principalId, new URLSearchParams({ ...Object.fromEntries(next), step: '1' }), '', '应用已保存，正在重新建立消息连接。请稍候点击“刷新连接状态”。')); return
+                response.end(connectionPage(admission.signature.principalId, new URLSearchParams({ ...Object.fromEntries(next), step: '1' }), '', '应用已保存，正在重新建立消息连接。请稍候点击“刷新连接状态”。')); return
               }
               const info = await checkFeishuApplication(serverLinkOptions(runtime.machine.stateDir).options, AbortSignal.any([runtime.lifetime, AbortSignal.timeout(45000)]))
               response.setHeader('Content-Type', 'text/html; charset=utf-8')
-              response.end(feishuConnectionPage(runtime, token, admission.signature.principalId, new URLSearchParams({ ...Object.fromEntries(next), step: '1' }), '', '官方认证已通过：' + info.name + '。消息权限及实际收件仍需单独验证。')); return
+              response.end(connectionPage(admission.signature.principalId, new URLSearchParams({ ...Object.fromEntries(next), step: '1' }), '', '官方认证已通过：' + info.name + '。消息权限及实际收件仍需单独验证。')); return
             } catch (error) { throw new Error(connectionSetupError(error)) }
             finally { fields.delete('appSecret') }
           }
@@ -262,6 +290,14 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
           if (fields.get('budgetMode') === 'limited' && !configuration().maxOutputTokens) throw new Error('当前模型没有单次输出预留上限；请选择仅计量，或先由管理员配置预算与输出预留。尚未导入或启动调查。')
           const result = await commands.investigate({ ...Object.fromEntries(fields), expectedRevision: Number(fields.get('expectedRevision')) }, runtime.lifetime, { userSelectedSource: true })
           response.writeHead(303, { Location: WORKBENCH + '/investigation?case=' + encodeURIComponent(result.caseId) + '&view=progress#investigation-progress' }); response.end(); return
+        }
+        if (url.pathname === '/tacit/material/reparse-archive') {
+          const caseId = fields.get('caseId') ?? '', revisionId = fields.get('revisionId') ?? ''
+          await commands.reparseArchive({ caseId, revisionId, key: 'reparse-archive-' + fields.get('key'), actor: admission.signature.principalLabel }, runtime.lifetime)
+          const selected = repository.revision(revisionId)!, latest = repository.latest(caseId, selected.objectId)!
+          const source = latest.value as Material
+          const filters: Record<string, string> = source.remote?.provider === 'feishu' ? { sourceCategory: 'feishu', sourceChat: source.remote.chatId } : {}
+          response.writeHead(303, { Location: viewUrl(caseId, 'materials', { ...filters, source: latest.id }) + '#material-preview' }); response.end(); return
         }
         if (url.pathname === '/tacit/work-graph/tasks') {
           const result = commands.requestWorkTask({ ...Object.fromEntries(fields), expectedRevision: Number(fields.get('expectedRevision')) })
@@ -341,6 +377,7 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
         if (routes[url.pathname] !== fields.get('action')) throw new Error('Unknown workspace operation')
         const input: Record<string, unknown> = Object.fromEntries(fields)
         if (fields.has('expectedRevision')) input.expectedRevision = Number(fields.get('expectedRevision'))
+        if (input.action === 'save' && fields.has('expectedTitleRevision')) input.expectedTitleRevision = Number(fields.get('expectedTitleRevision'))
         if (input.action === 'analyze') input.sourceIds = fields.getAll('sourceIds')
         const result = workspace.save('local', input)
         const nextView: WorkbenchView = input.action === 'save' && input.expectedRevision === 0 ? 'materials' : input.action === 'result' || input.action === 'feedback' ? 'results' : input.action === 'analyze' ? 'progress' : input.action === 'source' ? 'materials' : 'overview'
@@ -462,7 +499,15 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
         }).join('') + '</section>'
         const sessionLink = (sessionId: string, label: string) => '<a data-tacit-session="' + e(sessionId) + '" target="_top" href="' + e(platformLink(WORKBENCH + '?case=' + encodeURIComponent(current.id)) + '&tacitSession=' + encodeURIComponent(sessionId)) + '">' + e(label) + '</a>'
         const statusLabels: Record<string, string> = { pending: '等待派发', running: '任务进行中', waiting: '等待补充信息', blocked: '需要处理阻碍', ready: '任务已提交成果', ended: '该阶段已结束', failed: '任务未完成' }
-        const progress = () => modelRecoverySection(runtime, repository, ledger, current.id, token, access) + delegationContinuationSection(state!, current, token) + `<article id="investigation-progress"><h2>调查进度</h2><p class="muted">本页每10秒只检查状态，有更新时自动显示或提示你刷新；不会因此开始 AI，也不会覆盖正在填写的内容。</p><div class="wb-actions"><a class="button secondary" href="${e(viewUrl(current.id, 'progress'))}">刷新进度</a><a href="${e(viewUrl(current.id, 'results'))}">查看已有结果</a></div>${tasks.map(task => {
+        const coordinatorLink = () => {
+          const isolated = runtime.coordinatorId?.(current.id)
+          const registered = isolated && isolated !== runtime.masterId &&
+            repository.store.db.prepare('SELECT 1 FROM tacit_domain_meta WHERE key=?').get('case-coordinator:' + isolated)
+          const id = state?.callHistory?.coordinatorSessionId ?? (registered ? isolated : runtime.masterId)
+          return id && (id !== runtime.masterId || caseCalls.some(call => call.sessionId === id) || !isolated || isolated === id)
+            ? sessionLink(id, '打开协调会话') : ''
+        }
+        const progress = () => modelRecoverySection(runtime, repository, ledger, current.id, token, access) + delegationContinuationSection(state!, current, token) + `<article id="investigation-progress"><h2>调查进度</h2><p class="muted">本页每10秒只检查状态，有更新时自动显示或提示你刷新；不会因此开始 AI，也不会覆盖正在填写的内容。</p><div class="wb-actions"><a class="button secondary" data-tacit-refresh-progress href="${e(viewUrl(current.id, 'progress'))}">刷新进度</a><a href="${e(viewUrl(current.id, 'results'))}">查看已有结果</a></div>${tasks.map(task => {
           const role = repository.binding(task.ticketId, task.assignmentId!)?.role
           const name = role === 'verifier' ? '独立核验' : role?.startsWith('skill_') ? '业务技能处理' : '材料调查'
           return '<section class="wb-task"><h3>' + e(name) + ' · ' + e(statusLabels[task.status] ?? '状态待核对') + '</h3>' +
@@ -470,7 +515,7 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
             (task.sessionId ? sessionLink(task.sessionId, '查看' + name + '会话') : '会话尚未创建') + '</details></section>'
         }).join('') || (state!.materials ? '<p>材料已保存。' + (state!.paused ? '当前处理暂停，因此尚未派发 AI 任务。不要重复提交目录。' : '尚未派发 AI 任务，请检查模型和处理状态。') + '</p>' : '<p>尚未添加材料。请先完成添加材料这一步。</p>')}
           <p><a href="${e(viewUrl(current.id, 'materials'))}">添加或替换材料 →</a></p>
-          <details><summary>用量、历史调用与高级诊断</summary><section id="model-call-history">${budgetContent()}${caseCalls.filter(call => call.state === 'unknown' || call.state === 'rejected' || call.completionStatus).map(call => '<p class="notice">历史模型调用 ' + e(call.completionStatus ?? call.state) + '：' + e(JSON.stringify(call.diagnostic ?? {})) + '<br>调用记录：' + e(call.callId) + (call.retryAuthorization ? '<br>该历史未知调用已有明确重试授权，保守费用仍保留。' : '') + '</p>').join('')}<p>${sessionLink(runtime.masterId, '打开协调会话')}</p></section></details></article>`
+          <details><summary>用量、历史调用与高级诊断</summary><section id="model-call-history">${budgetContent()}${caseCalls.filter(call => call.state === 'unknown' || call.state === 'rejected' || call.completionStatus).map(call => '<p class="notice">历史模型调用 ' + e(call.completionStatus ?? call.state) + '：' + e(JSON.stringify(call.diagnostic ?? {})) + '<br>调用记录：' + e(call.callId) + (call.retryAuthorization ? '<br>该历史未知调用已有明确重试授权，保守费用仍保留。' : '') + '</p>').join('')}<p>${coordinatorLink()}</p></section></details></article>`
         const revisions = repository.revisions(current.id), latest = new Map(revisions.map(revision => [revision.objectId, revision]))
         const outcomes = caseOutcomes(repository, current.id)
         const outcomeContent = () => '<article id="outcome-assurance"><h2>成果核验与发布</h2><p class="muted">任务完成、提交候选、独立核验、发布与人工确认分别记录。当前状态绑定具体修订；旧记录不会被删除。</p>' +
@@ -568,6 +613,12 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
             reception: params.get('sourceCategory') === 'feishu' ? groupReception(runtime, hasRole(access, 'admin') && !repository.readOnly() ? token : '', current.id) : undefined,
             feishu: selectedChat => delegationEnvironment(repository, current.id, token, repository.readOnly(), chatId => observationCapability(runtime, chatId), sourceSubscriptionStatus(runtime, repository, current.id), selectedChat),
             settings: () => delegationSettings(repository, current.id, token, repository.readOnly()) + '<details><summary>AI 读取范围与未读缺口</summary>' + coverageContent() + '</details>',
+            reparse: !repository.readOnly() && hasRole(access, 'operator') ? revision => {
+              const material = revision.value as Material
+              return material.kind === 'zip' && !material.historical && (material.parserVersion !== PARSER_VERSION || !material.attachments?.some(item => item.materialId))
+                ? '<form method="post" action="/tacit/material/reparse-archive">' + hidden('token', token) + hidden('key', randomUUID()) +
+                  hidden('caseId', current.id) + hidden('revisionId', revision.id) + '<button class="secondary" type="submit">从已保存的 ZIP 提取正文</button></form>' : ''
+            } : undefined,
           }),
           progress,
           results: () => (params.get('panel') === '1' ? skillResultCards(repository, current.id) : '') + impactContent() + readableResults(repository, workspace, current.id, params.get('result') ?? undefined) + '<details><summary>核验、发布与人工审阅明细</summary>' + outcomeContent() + evidence() + '</details>',
@@ -586,6 +637,7 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
         conversation: current ? delegationConversation(repository, current.id, token, current, repository.readOnly(), chatId => observationCapability(runtime, chatId)) : undefined,
         knowledgeGraph: current && view === 'overview' ? workCanvasView(repository, workGraph(repository, current.id, { offset: 0, limit: 100 }), new URLSearchParams(), true).replace(/data-work-select=/g, 'data-tacit-drawer="依据与版本" data-graph-record=').replace(/&amp;graphView=(?:canvas|list)/g, '') : undefined,
         skillGraph: current && view === 'overview' ? allSkillGraphView(repository, runtime.machine.stateDir, current.id, new URLSearchParams(), true).replace(/data-work-select=/g, 'data-tacit-drawer="技能与依据" data-graph-record=') : undefined,
+        nameHistory: current?.titleRevision ? caseNameHistory(repository, current.id) : undefined,
         knowledge: current && view === 'overview' ? workbenchKnowledge(repository, current.id) : undefined,
         resultSummary: current && view === 'overview' ? delegationResultSummary(repository, workspace, current.id) : undefined,
         context: repository.readOnly() ? '只读恢复模式：已有材料和结果可查看，不能新建或提交任务。' : '' })
@@ -604,7 +656,7 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
       })
     } catch (error) {
       const message = error instanceof Error ? error.message : '工作台操作失败'
-      if (inlineMessage || (url.pathname === '/tacit/knowledge/manage' || url.pathname === FEISHU_CONNECTION + '/reception') && request.headers.accept === 'application/json') {
+      if (inlineMessage || inlineContinuation || (url.pathname === '/tacit/knowledge/manage' || url.pathname === FEISHU_CONNECTION + '/reception') && request.headers.accept === 'application/json') {
         const issues = error instanceof ZodError ? error.issues.map(issue => issue.message).join('；') : message
         response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
         response.end(JSON.stringify({ error: safeText(issues) })); return
@@ -617,7 +669,7 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
       }
       if (connectionDraft) {
         response.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' })
-        response.end(feishuConnectionPage(runtime, token, access.principalId, connectionDraft, safeText(message), '', workspace.workCase('local', connectionDraft.get('case') ?? ''))); return
+        response.end(connectionPage(access.principalId, connectionDraft, safeText(message))); return
       }
       if (delegationDraft && !runtime.lifetime?.aborted) {
         const current = workspace.workCase('local', delegationDraft.get('caseId') ?? '')

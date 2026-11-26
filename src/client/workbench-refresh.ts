@@ -120,6 +120,33 @@ export async function syncWorkbenchContent(document: Document, target: string, s
   const log = document.querySelector('.wb-conversation'), follow = !!log && log.scrollHeight - log.clientHeight - log.scrollTop <= 24 && !reading(document, log)
   let complete = true
   preserveWorkbenchScroll(document, () => {
+    const title = document.querySelector('[data-case-display-title]'), nextTitle = main.querySelector('[data-case-display-title]')?.textContent
+    if (title && nextTitle && title.textContent !== nextTitle) {
+      title.textContent = nextTitle
+      document.title = 'DeepTacit · ' + nextTitle
+    }
+    const labels = new Map(Array.from(main.querySelectorAll<HTMLElement>('.dt-matter[data-matter-id]')).map(link => [link.dataset.matterId, link.querySelector('.name')?.textContent]))
+    for (const link of document.querySelectorAll<HTMLElement>('.dt-matter[data-matter-id]')) {
+      const name = link.querySelector('.name'), next = labels.get(link.dataset.matterId)
+      if (name && next && name.textContent !== next) name.textContent = next
+    }
+    const settings = document.querySelector<HTMLDialogElement>('.dt-settings-dialog')
+    const field = settings?.querySelector<HTMLInputElement>('input[name="title"]')
+    const version = settings?.querySelector<HTMLInputElement>('input[name="expectedTitleRevision"]')
+    const nextVersion = main.querySelector<HTMLInputElement>('.dt-settings-dialog input[name="expectedTitleRevision"]')?.value
+    if (field && version && nextVersion && version.value !== nextVersion && nextTitle &&
+      field.value === field.defaultValue && document.activeElement !== field) {
+      field.defaultValue = nextTitle
+      field.value = nextTitle
+      version.value = nextVersion
+    }
+    const namingHistory = settings?.querySelector<HTMLDetailsElement>('[data-case-name-history]')
+    const newHistory = main.querySelector<HTMLDetailsElement>('[data-case-name-history]')
+    if (namingHistory && newHistory && validRegion(newHistory) && markup(namingHistory) !== markup(newHistory)) {
+      const replacement = document.importNode(newHistory, true)
+      replacement.open = namingHistory.open
+      namingHistory.replaceWith(replacement)
+    }
     for (const { current, next } of regions) {
       if (current.matches('.wb-conversation')) syncConversation(document, current, next!)
       else if (!syncResults(document, current, next!)) complete = false

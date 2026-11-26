@@ -13,6 +13,7 @@ import type { Trigger } from '../src/core/index.ts'
 import { KV } from '../src/kv.ts'
 import { bindFeishuConnection, verifiedConnections, beginConnectionTest, connectionSource, connectionTests, connectionTestText, ownedConnectionTest, receiveConnectionTest, saveConnectionScope } from '../src/tacit/domain/feishu-connection.ts'
 import { feishuConnectionPage } from '../src/tacit/domain/feishu-connection-view.ts'
+import { connectReadObservation, observations } from '../src/tacit/domain/observations.ts'
 import { delegationForm } from '../src/tacit/domain/delegation-view.ts'
 import { workspaceTarget } from '../src/tacit/platform-navigation.ts'
 import { attachConnectionSource } from '../src/client/feishu-connection.tsx'
@@ -192,7 +193,17 @@ test('an already validated group can be appended to an existing case without rep
   const page = feishuConnectionPage(runtime, 'csrf', 'operator', new URLSearchParams({ case: current.id, step: '1' }), '', '', current)
   const doc = new JSDOM(page).window.document
   expect(doc.querySelector('form[data-tacit-feishu-bind]')?.getAttribute('action')).toBe('/tacit/connections/feishu/bind')
+  expect(doc.querySelector<HTMLInputElement>('input[name="observe"]')?.checked).toBe(false)
   expect(page).toContain('添加到当前事项并读取')
+  expect(() => connectReadObservation(runtime, repository, initial.caseId, delegation.value.observeInputs![0]!, 'a'.repeat(24))).toThrow('验证与当前会话不一致')
+  connectReadObservation(runtime, repository, initial.caseId, delegation.value.observeInputs![0]!, test.id)
+  expect(repository.revisions(initial.caseId, 'material')).toHaveLength(0)
+  const refreshed = new JSDOM(feishuConnectionPage(runtime, 'csrf', 'operator', new URLSearchParams({ case: current.id }), '', '', current,
+    true, observations(repository, current.id))).window.document
+  const checkbox = refreshed.querySelector<HTMLInputElement>('input[name="observe"]')!
+  expect(checkbox.checked).toBe(true)
+  expect(checkbox.disabled).toBe(true)
+  expect(checkbox.parentElement?.textContent).toContain('持续收件已开启')
 })
 
 test('binding an additional group preserves a paused delegation and never dispatches it', () => {

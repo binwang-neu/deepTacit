@@ -26,7 +26,6 @@ function showControl(document: Document, caseId: string, c: CaseControlStatus) {
       card.querySelector('.dt-work-description')!.textContent = c.phase === 'stopped'
         ? '本事项已停止，原件、成果及检查点保留。点击“继续事项”从已有进度恢复。'
         : '正在结束本事项的协调、模型请求与工具执行，原件、成果及检查点保留。'
-      card.querySelector('.dt-work-strip-actions')?.remove()
     }
   }
 }

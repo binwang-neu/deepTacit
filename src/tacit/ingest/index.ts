@@ -84,7 +84,7 @@ export function inventory(directory: string, blobs: string, prior: Material[] = 
   return [...result.values()]
 }
 type Parsed = Pick<Material, 'coverage' | 'regions' | 'warnings' | 'links' | 'attachments' | 'images'> & {
-  assets: { hash: string; blob: string; kind: string; title: string }[]
+  assets: { hash: string; blob: string; kind: string; title: string; locator?: string }[]
 }
 let compiler: Promise<string> | undefined
 async function imageRegions(path: string, toolsDir: string, signal: AbortSignal): Promise<{ regions: Region[]; method: string }> {
@@ -143,9 +143,12 @@ export async function parseMaterial(source: Material, blobs: string, signal: Abo
   if (masked) parsed.warnings.push('敏感信息候选已遮蔽，涉及' + masked + '个区域；原件仅保留在本地快照。')
   if (parsed.links.some(l => l.url.includes('[redacted]') || l.url.includes('已遮蔽')))
     parsed.warnings.push('敏感链接参数已遮蔽；保留链接关系，但不自动访问。')
-  const assets: Material[] = parsed.assets.map(asset => ({
+  if (source.kind === 'zip') method = 'bounded-zip'
+  else if (source.kind === 'svg') method = 'static-svg-text'
+  else if (source.kind === 'html' || source.kind === 'htm') method = 'static-html-text'
+  const assets: Material[] = parsed.assets.map(({ locator, ...asset }) => ({
     ...asset, id: 'material-' + asset.hash + '-' + asset.kind, paths: [], importedAt: source.importedAt,
-    parents: parsed.images.filter(i => i.hash === asset.hash).map(i => ({ sourceId: source.id, locator: i.locator })),
+    parents: locator ? [{ sourceId: source.id, locator }] : parsed.images.filter(i => i.hash === asset.hash).map(i => ({ sourceId: source.id, locator: i.locator })),
     coverage: 'unreadable', regions: [], warnings: ['尚未识读'], links: [], images: [], attachments: []
   }))
   const { assets: _assets, ...fields } = parsed

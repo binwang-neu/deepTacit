@@ -40,7 +40,10 @@ export interface SessionsHost {
   tools(agent: Agent, ticket?: Ticket): Tool[]
   prompt?(agent: Agent, ticket?: Ticket): string
   inheritedTools?: readonly string[]
-  admitRelay?(text: string): boolean
+  admitRelay?(text: string, eventId?: string): boolean
+  coordinatorCase?(sessionId: string): string | undefined
+  coordinatorRelay?(text: string, eventId?: string): { sessionId: string; title: string } | undefined
+  coordinatorDirectory?: string
   skillEntries?(): [string, string][]
   decorateSession?(agent: Agent, ticket?: Ticket): Promise<() => void>
 }
@@ -103,6 +106,7 @@ export class Sessions {
   private readonly agentDelivery: AgentDelivery
   /** Decorated agents mapped to their registered disposers and skill scope until the agent is disposed or `Sessions.dispose()` runs. */
   private readonly bindings = new Map<Agent, SessionBinding>()
+  private readonly coordinatorStarts = new Map<string, Promise<Agent>>()
   private readonly retryHealth = new RetryHealth()
   private readonly activities = new SessionActivities()
   private readonly ctx: Context
@@ -111,7 +115,7 @@ export class Sessions {
     this.ctx = host.context
     this.agentDelivery = new AgentDelivery(host.context)
     // Deliver relays and notices to the main Session in the order they were queued.
-    host.effects.handle('relay', ({ text }, requestId) => this.prompt(host.masterId, requestId, text, 'steer'), { ordered: true })
+    host.effects.handle('relay', ({ text, eventId }, requestId) => this.steerCoordinator(requestId, text, eventId), { ordered: !host.coordinatorRelay })
     host.effects.handle('notice', ({ value, summary }, name) => this.inject(name, value, summary), { ordered: true })
   }
   /** Subscribes to host agent and session events so newly created sessions are decorated and model-budget retries are reflected in health. Call once at startup. */
@@ -136,7 +140,7 @@ export class Sessions {
     ctx.inject(['agentPresets'], child => {
       child.on('agent-preset/selected', (sessionId, preset) => {
         const ticketId = ticketOfSession(sessionId), agent = ctx.agents.get(sessionId as SessionId)
-        const ours = sessionId === this.host.masterId ? ROUTER_PRESET : ticketId && this.host.store.tickets.get(ticketId) ? WORKER_PRESET : undefined
+        const ours = this.isCoordinator(sessionId) ? ROUTER_PRESET : ticketId && this.host.store.tickets.get(ticketId) ? WORKER_PRESET : undefined
         const legacy = ours === ROUTER_PRESET ? LEGACY_ROUTER_PRESET : LEGACY_WORKER_PRESET
         if (!ours || preset === ours || preset === legacy || !agent) return
         const presets = child.get('agentPresets') as { select(agent: Agent, preset: string): Promise<string> }
@@ -197,6 +201,25 @@ export class Sessions {
       authorize?.()
     }, accepted)
   }
+  async steerCoordinator(requestId: string, text: string, eventId?: string) {
+    if (this.host.admitRelay?.(text, eventId) === false) return
+    const target = this.host.coordinatorRelay?.(text, eventId)
+    if (!target) return this.prompt(this.host.masterId, requestId, text, 'steer')
+    let starting = this.coordinatorStarts.get(target.sessionId)
+    if (!starting) {
+      starting = this.ensure(target.sessionId, this.host.coordinatorDirectory!, target.title, 'orchestrator')
+        .finally(() => { this.coordinatorStarts.delete(target.sessionId) })
+      this.coordinatorStarts.set(target.sessionId, starting)
+    }
+    const agent = await starting
+    await this.agentDelivery.send(agent, key(requestId), text, 'steer', this.host.lifetime, () => {
+      if (this.host.admitRelay?.(text, eventId) === false) return false
+      this.host.coordinatorRelay!(text, eventId)
+    })
+  }
+  managedSessionIds() {
+    return [...this.bindings].flatMap(([agent, binding]) => binding.subagent ? [] : [agent.id])
+  }
   /** The id of the message `prompt` delivers under `requestId`, which DSH's inbox events name it by. */
   promptedId(requestId: string): MessageId { return messageId(key(requestId)) }
   /** Enqueues a steering relay to the main Session; relays are durable and retried by `Effects` until delivered, at most once per `requestId`. */
@@ -230,7 +253,7 @@ export class Sessions {
   private relayTrigger(message: UserMessage): string | undefined {
     if (message.source?.kind !== 'dsh-superagent' || message.source.form !== 'relay') return
     for (const block of message.content) if (block.type === 'text') {
-      try { const card = JSON.parse(block.text); if (['candidate', 'worker_report', 'follow_up'].includes(card.kind) && typeof card.trigger_id === 'string') return card.trigger_id } catch { /* Not a relay card. */ }
+      try { const card = JSON.parse(block.text); if (['candidate', 'worker_report', 'follow_up', 'case_recovery'].includes(card.kind) && typeof card.trigger_id === 'string') return card.trigger_id } catch { /* Not a relay card. */ }
     }
   }
   pendingRelayTriggers(sessionId: string): string[] {
@@ -298,10 +321,11 @@ export class Sessions {
     const ticketId = ticketOfSession(agent.id)
     return ticketId === undefined ? undefined : this.host.store.tickets.get(ticketId)
   }
+  private isCoordinator(id: string) { return id === this.host.masterId || !!this.host.coordinatorCase?.(id) }
   private async decorate(agent: Agent): Promise<void> {
     if (this.bindings.has(agent)) return
     const host = this.host
-    const master = agent.id === host.masterId
+    const master = this.isCoordinator(agent.id)
     const ticket = master ? undefined : this.ticketOf(agent)
     if (!master && !ticket) { this.limitSubagent(agent); return }
     const binding: SessionBinding = { disposers: [] }

@@ -184,19 +184,23 @@ test('live progress contract rejects malformed, fabricated and out-of-range coun
 test('current work keeps earlier-goal verification in history and reports actual latest coordinator activity', () => {
   const status: WorkbenchStatus = { caseId: 'case', title: '电源 Skill 尚未完成', description: '下一步核验电源候选', tone: 'waiting',
     configured: true, revalidationCount: 0, needsRevalidation: false, lastActivityAt: '2026-11-18T08:48:51.025Z', canContinue: true,
+    caseControl: { phase: 'active', digest: 'a'.repeat(64), revision: 0, pendingUnknown: 0, canControl: true },
     activities: [{ title: '旧 IC 核验', role: '核验', state: 'completed', step: '已提交', currentGoal: false, at: '2026-11-18T08:19:28Z',
       verificationProgress: { rules: { saved: 5, total: 5 }, gaps: { saved: 8, total: 8 }, procedure: { saved: 160, total: 160 }, submitted: true } }] }
   const doc = new JSDOM(renderCurrentWorkStatus(status)).window.document
   expect(doc.querySelector('.dt-work-card > .dt-verification-progress')).toBeNull()
-  expect(doc.querySelector('.dt-work-detail')?.getAttribute('href')).toContain('view=progress')
-  expect(doc.querySelector('.dt-work-detail')?.getAttribute('title')).toContain('16:48:51')
-  expect(doc.querySelector('.dt-work-strip-actions .wb-actions a')?.textContent).toContain('检查原因并继续')
+  const details = doc.querySelector('.dt-work-heading > h2 + strong + .dt-work-detail')
+  expect(details?.getAttribute('href')).toContain('view=progress')
+  expect(details?.getAttribute('title')).toContain('16:48:51')
+  expect(doc.querySelector('.dt-work-strip-nav > .dt-case-control')?.getAttribute('aria-label')).toBe('停止')
+  expect([...doc.querySelectorAll('.dt-work-strip a')].map(link => link.textContent)).toEqual(['详情 ↗'])
   const nextTask = new JSDOM(renderCurrentWorkStatus({ ...status, tone: 'running', activities: [
-    { title: '编制下一份成果', role: '作者', state: 'running', step: '核对当前材料' },
+    { title: '主 Agent 协调调查与核验', role: '任务协调', state: 'running', step: '核对当前材料' },
     { ...status.activities[0]!, currentGoal: true },
   ] })).window.document
   expect(nextTask.querySelector('[data-tacit-verification-progress]')).toBeNull()
-  expect(nextTask.querySelector('.dt-work-heading')?.textContent).toContain('编制下一份成果')
+  expect(nextTask.querySelector('.dt-work-heading > strong')?.textContent).toBe('主 Agent 协调调查与核验')
+  expect(nextTask.querySelector('.dt-work-heading > strong + .dt-work-detail')?.textContent).toBe('详情 ↗')
   expect(isWorkbenchStatus({ ...status, lastActivityAt: 'invalid' })).toBe(false)
 })
 

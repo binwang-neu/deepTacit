@@ -16,7 +16,7 @@ import { domainTrigger } from '../src/tacit/domain/source.ts'
 import { caseOutcomes } from '../src/tacit/domain/outcomes.ts'
 import { invalidateDependents } from '../src/tacit/domain/impact.ts'
 import { materialSnapshot } from '../src/tacit/domain/materials.ts'
-import { currentDelegation, delegationGoal, delegationRoutingBlockers, delegationDelivery } from '../src/tacit/domain/delegation.ts'
+import { currentDelegation, delegationGoal, delegationRoutingBlockers, delegationDelivery, withDelegationRoute } from '../src/tacit/domain/delegation.ts'
 import { workbenchState } from '../src/tacit/domain/workbench-state.ts'
 import { workbenchStatus } from '../src/tacit/domain/workbench-view.ts'
 import { continueDelegation, delegationContinuationSection } from '../src/tacit/domain/delegation-continuation.ts'
@@ -205,6 +205,33 @@ test('successful full resubmission also settles its old correction checkpoint, r
   } finally { f.close() }
 })
 
+test('a legacy stale-graph checkpoint can revalidate once using the corrected policy and its saved output', async () => {
+  const f = await fixture()
+  try {
+    const binding = f.repository.context(f.investigator.sessionId, 'checkpoint', 'propose')
+    const output = structuredClone(f.propose.output)
+    output.matters[0]!.title = '使用现有原文的新成果'
+    restoreRejectedProposal(f.repository, binding, [
+      { type: 'tool/call', data: { name: 'tacit_propose', callId: 'graph-stale', arguments: JSON.stringify({ ...f.propose, expectedRevision: 1, output }) } },
+      { type: 'tool/result', data: { message: { toolCallId: 'graph-stale', isError: true, content: [{ type: 'text', text: 'Graph reference is stale; rebuild from current evidence' }] } } },
+    ])
+    const draft = proposalCheckpoint(f.repository, binding)!
+    expect(await f.investigator.run('tacit_proposal', {})).toMatchObject({ canCommit: false })
+    await expect(f.investigator.run('tacit_proposal', { action: 'commit', expectedRevision: draft.revision.revision })).rejects.toThrow('未变化')
+    const reads = f.store.db.prepare("SELECT id FROM tacit_read_receipt WHERE case_id=? AND json_extract(value,'$.sessionId')=? ORDER BY id").all('case', binding.sessionId)
+    const legacy = f.repository.write({ key: 'legacy-graph-checkpoint', caseId: 'case', objectId: draft.revision.objectId, kind: 'artifact',
+      actor: binding.sessionId, origin: 'agent', expectedRevision: draft.revision.revision, inputSnapshot: binding.inputSnapshot,
+      value: { ...draft.value, fingerprint: domainDigest([draft.value.input, reads, f.candidate.id]) } })
+    expect(await f.investigator.run('tacit_proposal', {})).toMatchObject({ revision: legacy.revision, canCommit: true })
+    const commit = { action: 'commit', expectedRevision: legacy.revision }
+    const next = await f.investigator.run('tacit_proposal', commit) as DomainRevision
+    expect(next).toMatchObject({ kind: 'candidate', revision: 2, value: { output } })
+    const submitted = proposalCheckpoint(f.repository, binding)!
+    expect(submitted.value).toMatchObject({ status: 'submitted', candidateRevisionId: next.id })
+    expect(await f.investigator.run('tacit_proposal', { ...commit, expectedRevision: submitted.revision.revision })).toEqual(next)
+  } finally { f.close() }
+})
+
 test('product recovery resumes the exact blocked worker once, retaining history and guarding stale, foreign, paused and unknown calls', async () => {
   const f = await fixture(true)
   try {
@@ -275,7 +302,9 @@ test('blocked task recovery waits for native execution and hands changed materia
     const oldTicket = f.store.tickets.get(plan.ticketId)!
     const receipt = continueBlockedTask(f.runtime, f.repository, f.ledger, { key: 'changed', actor: 'human', caseId: 'case', ticketId: plan.ticketId, expectedDigest: plan.expectedDigest })
     const request = f.repository.revision((receipt.value as { requestRevisionId: string }).requestRevisionId)!
-    expect(f.repository.mandate((request.value as { mandateId: string }).mandateId)?.sourceIds).toEqual(['source'])
+    const event = f.repository.event('evt-' + domainDigest([request.id, 'investigation.requested']))!
+    expect(f.repository.mandate(event.mandateId)?.sourceIds).toEqual(['source'])
+    expect(f.repository.mandate((request.value as { mandateId: string }).mandateId)?.sourceIds).toEqual(['source', 'other'])
     expect(f.store.tickets.get(plan.ticketId)).toEqual(oldTicket)
     expect(blockedTaskContinuations(f.runtime, f.repository, f.ledger, 'case')).toEqual([])
   } finally { f.close() }
@@ -629,33 +658,102 @@ test('product continuation is CAS/idempotent and never authorizes unknown fees o
   } finally { f.close() }
 })
 
-test('new authorized source recovery preserves old bindings and candidates, deduplicates handoff, and routes the actual current materials', async () => {
+test.each(['blocked', 'waiting'] as const)('new authorized sources resume a %s investigation through one current-scope handoff', async state => {
   const f = await fixture(true)
   try {
-    await f.investigator.run('tacit_report', { state: 'blocked', summary: '原任务尚未绑定新增群来源' })
+    await f.investigator.run('tacit_report', { state, summary: '原任务尚未绑定新增群来源' })
     const ticket = f.store.tickets.get(f.investigator.ticket.id)!, assignment = ticket.assignments.at(-1)!
     const original = f.repository.binding(ticket.id, assignment.id)!
+    const eventId = f.investigator.ticket.origin.triggerId
+    const input = { eventId, action: 'recover', ticketId: ticket.id, repair: 'source_scope' }
+    const actions = async () => (await f.main('tacit_delegation', { eventId }) as { nextActions: { tool: string; arguments: unknown }[] }).nextActions
+    const scopeAction = { tool: 'tacit_task_recovery', arguments: input }
+    expect(await actions()).not.toContainEqual(expect.objectContaining(scopeAction))
     f.material('new-group', '群内真实补充')
     f.repository.authorize({ ...f.repository.mandate('mandate')!, id: 'new-scope', sourceIds: ['source', 'other', 'new-group'] })
     const current = f.repository.latest('case', 'case')!
     f.repository.write({ key: 'new-scope-case', caseId: 'case', objectId: 'case', kind: 'case', expectedRevision: current.revision,
       inputSnapshot: materialSnapshot(f.repository, 'case'), actor: 'human', origin: 'user', value: { ...current.value as object, mandateId: 'new-scope' } })
-    const eventId = f.investigator.ticket.origin.triggerId
     const inspect = await f.main('tacit_task_recovery', { eventId, action: 'inspect' }) as any
     expect(inspect.plans.find((p: any) => p.repair === 'source_scope')).toMatchObject({ ticketId: ticket.id, scopeChange: { addedSourceCount: 1, sourceIds: ['new-group', 'source'] } })
-    const input = { eventId, action: 'recover', ticketId: ticket.id, repair: 'source_scope' }
+    const ready = await actions()
+    expect(ready[0]).toMatchObject({ tool: 'tacit_route', arguments: { triggerId: f.candidateEvent.id, role: 'verifier' } })
+    expect(ready).toContainEqual(expect.objectContaining(scopeAction))
     const receipt = await f.main('tacit_task_recovery', input) as DomainRevision
     expect(f.repository.binding(ticket.id, assignment.id)).toEqual(original)
     expect(f.repository.revision(f.candidate.id)).toEqual(f.candidate)
     expect(blockedTaskContinuations(f.runtime, f.repository, f.ledger, 'case')).toEqual([])
     await expect(f.main('tacit_task_recovery', input)).rejects.toThrow('没有新的可执行修复')
     const request = f.repository.revision((receipt.value as { requestRevisionId: string }).requestRevisionId)!
-    const worker = await f.start(f.eventFor(request, 'investigation.requested'), 'investigator')
+    const requested = f.eventFor(request, 'investigation.requested')
+    const pending = await actions()
+    expect(pending).not.toContainEqual(expect.objectContaining(scopeAction))
+    expect(pending).toContainEqual(expect.objectContaining({ tool: 'tacit_route', arguments: expect.objectContaining({ triggerId: requested.id, role: 'investigator' }) }))
+    const worker = await f.start(requested, 'investigator')
     expect(worker.scope.sourceIds).toEqual(['new-group', 'source'])
     expect(worker.scope.matterId).toBe(original.matterId)
     const read = await worker.run('tacit_read', { sourceId: 'new-group', regionId: 'r' }) as any
     expect(JSON.stringify(read)).toContain('群内真实补充')
     expect(workbenchState(f.runtime, f.repository, f.ledger, 'case', true).activities?.some(a => a.ticketId === ticket.id)).toBe(false)
+  } finally { f.close() }
+})
+
+test('a bare continuation still routes every unread material update in its goal and deduplicates superseded updates', async () => {
+  const f = await fixture(true)
+  try {
+    const add = (sourceId: string, content: string) => {
+      f.material(sourceId, content)
+      const current = f.repository.latest('case', 'case')!
+      const previous = f.repository.mandate((current.value as { mandateId: string }).mandateId)!
+      const grant = f.repository.authorize({ ...previous, id: 'material-intake-' + current.revision, sourceIds: [...new Set([...previous.sourceIds, sourceId])] })
+      const intake = f.repository.write({ key: grant.id, caseId: 'case', objectId: 'case', kind: 'case', expectedRevision: current.revision,
+        inputSnapshot: materialSnapshot(f.repository, 'case'), actor: 'source', origin: 'agent',
+        value: { ...current.value as object, mandateId: grant.id, changedSourceIds: [sourceId] },
+        event: { kind: 'material.changed', mandateId: grant.id, source: 'material', actor: 'source', summary: '新收飞书正文' } })
+      return f.eventFor(intake, 'material.changed')
+    }
+    const older = add('group-a', '第一条消息的初版')
+    const other = add('group-b', '第二条消息的原文')
+    const latest = add('group-a', '第一条消息的修订正文')
+    const continued = f.commands.delegate({ key: 'user-continues', caseId: 'case', expectedRevision: f.repository.latest('case', 'case')!.revision,
+      actor: 'human', message: '继续' })
+    const eventId = f.eventFor(continued, 'delegation.submitted').id
+    const next = async () => (await f.main('tacit_delegation', { eventId }) as { nextActions: { arguments: { sourceIds?: string[]; triggerId: string } }[] }).nextActions
+    expect((await next()).filter(item => item.arguments.sourceIds).map(item => [item.arguments.triggerId, item.arguments.sourceIds]))
+      .toEqual([[latest.id, ['group-a']], [other.id, ['group-b']]])
+    const worker = await f.start(latest, 'investigator', { sourceIds: ['group-a'] })
+    expect(worker.scope.sourceIds).toEqual(['group-a'])
+    expect(JSON.stringify(await worker.run('tacit_read', { sourceId: 'group-a', regionId: 'r' }))).toContain('第一条消息的修订正文')
+    const remaining = (await next()).map(item => item.arguments.triggerId)
+    expect(remaining).toContain(other.id)
+    expect(remaining).not.toContain(latest.id)
+    expect(remaining).not.toContain(older.id)
+  } finally { f.close() }
+})
+
+test.each(['parser metadata only', 'changed evidence'])('a prior stale verification stays retryable only when the exact evidence is current (%s)', async kind => {
+  const f = await fixture(true)
+  try {
+    const triggerId = f.candidateEvent.id
+    expect(() => withDelegationRoute(f.repository, { triggerId, decision: 'accept', role: 'verifier' }, () => {
+      throw new Error('Candidate handoff is stale; investigate current evidence before verification')
+    })).toThrow('Candidate handoff is stale')
+    if (kind === 'changed evidence') f.material('source', '更正后的工艺材料')
+    else f.repository.write({ key: 'parser-only', caseId: 'case', objectId: f.source.objectId, kind: 'material',
+      expectedRevision: f.source.revision, inputSnapshot: f.source.inputSnapshot, actor: 'human', origin: 'user',
+      value: { ...f.source.value as Material, parserVersion: 6 } })
+    const eventId = f.investigator.ticket.origin.triggerId
+    const actions = await f.main('tacit_delegation', { eventId }) as { nextActions: { arguments: { triggerId?: string } }[]; blockedWork: unknown[] }
+    expect(actions.nextActions.some(item => item.arguments.triggerId === triggerId)).toBe(kind === 'parser metadata only')
+    if (kind === 'changed evidence') {
+      expect(actions.blockedWork).toContainEqual(expect.objectContaining({ triggerId, code: 'stale_input' }))
+      return
+    }
+    const verifier = await f.start(f.candidateEvent, 'verifier')
+    expect(verifier.sessionId).not.toBe(f.investigator.sessionId)
+    await verifier.read()
+    const check = await verifier.run('tacit_verify', f.verifyInput) as DomainRevision
+    expect(check.value).toMatchObject({ candidateRevisionId: f.candidate.id, verdict: 'supported' })
   } finally { f.close() }
 })
 

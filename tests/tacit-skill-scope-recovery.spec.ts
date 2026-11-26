@@ -79,7 +79,7 @@ test('DeepTacit diagnoses and resumes the same blocked author; stale, duplicate,
     const state = { revision: 'fixture', paused: false, readOnly: false, configured: true, materials: 1, activeCalls: 0,
       tasks: 1, runningTasks: 0, failed: false, unresolvedUnknown: false, results: 1, questions: 0, published: 0, needsRevalidation: false,
       delegation: { state: 'active' as const, hasReply: true }, skillRepairs: plans }
-    expect(renderCurrentWorkStatus(workbenchStatus(state, 'case'))).toContain('检查原因并继续')
+    expect(renderCurrentWorkStatus(workbenchStatus(state, 'case'))).toContain('在工作详情的“修复与续跑”中')
     expect(delegationContinuationSection(state, { id: 'case' } as never, 'csrf')).toContain('修复草稿并继续')
     const input = { key: 'continue', caseId: 'case', ticketId: w.ticket.id, draftRevisionId: revision.id, actor: 'human' }
     expect(() => continueSkillRepair(f.runtime, f.repository, f.ledger, { ...input, draftRevisionId: 'stale' })).toThrow(/已变化/)

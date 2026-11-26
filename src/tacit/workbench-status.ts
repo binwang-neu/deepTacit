@@ -113,31 +113,27 @@ export function renderCurrentWorkStatus(status: WorkbenchStatus, now = Date.now(
   const active = current.find(item => item.state === 'running')
   const latest = status.lastActivityAt ?? current.flatMap(item => item.at ? [item.at] : []).sort().at(-1)
   const url = WORKBENCH + '?' + new URLSearchParams({ case: status.caseId, view: 'progress' })
-  const description = (status.tone === 'running' && active ? active.step : status.description)
-    + (status.tone === 'running' && active?.since ? ' · 本次请求已等待 ' + elapsed(active.since, now) : '')
+  const running = status.tone === 'running'
+  const pending = !status.caseControl || status.caseControl.phase === 'active' ? status.callHistory?.recoveryTasks?.length ?? 0 : 0
+  const recoveryNote = pending ? ' · ' + pending + ' 项工作待恢复' : ''
+  const description = (running && active ? active.step : status.description)
+    + (running && active?.since ? ' · 本次请求已等待 ' + elapsed(active.since, now) : '')
+    + (running ? recoveryNote : '')
   const verification = active ? active.verificationProgress ? active : undefined : current.find(item => item.verificationProgress)
   const p = verification?.verificationProgress
   const count = p && (p.procedure.total ? p.procedure : p.rules)
   const label = p?.procedure.total ? '规程核验' : '规则核验'
-  const pending = status.callHistory?.recoveryTasks
-  const recoverable = (!status.caseControl || status.caseControl.phase === 'active') && !!status.callHistory && status.callHistory.unknownCount > status.callHistory.authorizedUnknownCount && (!pending || !!pending.length)
-  const running = status.tone === 'running'
-  const recoveryHint = running ? (pending?.length === 1 && pending[0]!.sessionId === status.callHistory?.coordinatorSessionId
-    ? '主 Agent 尚待恢复；当前任务继续进行' : '另有工作等待恢复；当前任务继续进行') : '核对要继续的工作和费用授权'
-  const recovery = recoverable ? '<a class="' + (running ? 'dt-work-recovery-note' : 'button secondary') + '" data-tacit-drawer="当前工作" href="' +
-    escape(url + '#model-recovery') + '" title="' + recoveryHint + '">查看待恢复工作 →</a>' : ''
-  const title = status.tone === 'running' && active ? active.title : status.title
+  const title = running && active ? active.title : status.title
+  const details = '<a class="dt-work-detail" data-tacit-drawer="当前工作" href="' + escape(url) + '" title="查看工作记录' + recoveryNote + (latest ? ' · 最近活动：' + escape(formatTime(latest)) : '') + '">详情 ↗</a>'
   const c = status.caseControl
   const control = c ? '<button type="button" class="dt-case-control" title="' + caseControlLabel(c.phase) + '" aria-label="' + caseControlLabel(c.phase) + '" data-tacit-case-action="' + (c.phase === 'stopped' ? 'resume' : 'stop') + '" data-case-id="' + escape(status.caseId) + '" data-control-digest="' + escape(c.digest) + '" data-control-revision="' + c.revision + '" data-control-phase="' + c.phase + '" data-unknown-count="' + c.pendingUnknown + '"' + (!c.canControl || c.phase === 'stopping' || c.phase === 'active' && c.canStop === false ? ' disabled' : '') + '>' + renderCaseControlContent(c.phase) + '</button>' : ''
   return '<section class="dt-work-card dt-work-strip ' + escape(status.tone) + '" aria-label="当前处理状态" data-tacit-live-status data-tacit-compact-status>' +
-    '<div class="dt-work-strip-heading"><div class="dt-work-heading"><span class="dt-work-dot" aria-hidden="true">' + renderCurrentWorkIcon(status) + '</span><h2>当前工作</h2><strong title="' + escape(title) + '">' + escape(title) + '</strong></div>' +
-    '<div class="dt-work-strip-nav">' + (running ? recovery : '') + '<a class="dt-work-detail" data-tacit-drawer="当前工作" href="' + escape(url) + '" title="查看工作记录' + (latest ? ' · 最近活动：' + escape(formatTime(latest)) : '') + '">详情 ↗</a>' + control + '</div></div>' +
+    '<div class="dt-work-strip-heading"><div class="dt-work-heading"><span class="dt-work-dot" aria-hidden="true">' + renderCurrentWorkIcon(status) + '</span><h2>当前工作</h2><strong title="' + escape(title) + '">' + escape(title) + '</strong>' + details + '</div>' +
+    '<div class="dt-work-strip-nav">' + control + '</div></div>' +
     '<p class="dt-work-description" title="' + escape(description) + '">' + escape(description) + '</p>' +
     (p && count ? '<div class="dt-work-progress-inline" data-tacit-verification-progress="' + escape(verification!.ticketId ?? verification!.sessionId ?? '') + '">' +
       '<span>' + label + ' <b>' + count.saved + '/' + count.total + '</b></span>' +
       (count.total ? '<progress max="' + count.total + '" value="' + count.saved + '" aria-label="' + label + '已保存" aria-valuetext="' + count.saved + '/' + count.total + ' 项已保存"></progress>' : '') +
       '<span class="dt-work-progress-state" title="规则 ' + p.rules.saved + '/' + p.rules.total + ' · 缺口 ' + p.gaps.saved + '/' + p.gaps.total + '">' + (p.submitted ? '完整核验已提交' : ['failed', 'stopped', 'ended'].includes(verification!.state) ? '进度保留 · 尚未最终提交' : '已保存 · 尚未最终提交') + '</span></div>' : '') +
-    (status.canContinue || recovery && !running ? '<div class="dt-work-strip-actions">' +
-      (!running ? recovery : '') + continuationLink(status) + '</div>' : '') +
     '</section>'
 }

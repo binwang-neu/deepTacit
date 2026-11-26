@@ -6,6 +6,7 @@ export const CaseControlValue = z.object({ schema: z.literal('deeptacit.case-con
   stopId: z.string(), at: z.string(), actor: z.string(),
   tickets: z.array(z.object({ id: z.string(), endedAt: z.string(), sessionId: z.string() }).strict()),
   pendingTriggerIds: z.array(z.string()), masterInterrupted: z.boolean(), delegationWasActive: z.boolean().optional(), eventCursor: z.number().int().nonnegative().optional(), masterTurn: z.number().int().optional(),
+  coordinatorInterruptions: z.array(z.object({ sessionId: z.string(), turn: z.number().int().optional() }).strict()).optional(),
   resumedTicketIds: z.array(z.string()).optional(), skippedTicketIds: z.array(z.string()).optional(),
 }).strict()
 export function caseControlRecord(repository: DomainRepository, caseId: string) {

@@ -1,6 +1,10 @@
 /** Browser/server shared links. Business content stays in the Harness main-panel seat. */
 export const TACIT_PANEL = 'deeptacit'
 export const WORKBENCH = '/tacit/workbench'
+export const workContinuationActions = new Set([
+  '/tacit/tasks/continue', '/tacit/delegation/continue', '/tacit/skills/repair-and-continue',
+  '/tacit/recovery/continue', '/tacit/recovery/continue-group', '/tacit/recovery/shared-coordinator',
+])
 const paths = new Set([WORKBENCH, WORKBENCH + '/', WORKBENCH + '/investigation', '/tacit/history', '/tacit/history/investigation', '/tacit/legacy', '/tacit/connections/feishu'])
 export const sourceCategories = { local: '本地目录', links: '链接', feishu: '飞书', other: '其他信息源' } as const
 export type SourceCategory = keyof typeof sourceCategories

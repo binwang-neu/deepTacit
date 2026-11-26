@@ -1,6 +1,6 @@
 import { exactWorkbenchStyles } from './workbench-exact-style.ts'
 /** Presentation for the shared Harness workbench; material content remains script-free. */
-import { conversationStyles } from './conversation-style.ts'
+import { conversationStyles, knowledgeToolbarStyles } from './conversation-style.ts'
 import { workGraphStyles } from './work-graph/style.ts'
 export const workbenchStyles = `
 .dt-recovery-current{padding:16px 20px;background:#f1f6f2;border:1px solid #d9e5dc;border-radius:12px;margin:12px 0 18px}.dt-recovery-current h3{margin:4px 0 10px}.dt-recovery-earlier,.dt-recovery-technical,.dt-recovery-other{padding:14px 0;border-top:1px solid #dce4dc;margin-top:18px}.dt-recovery-group{padding:16px 0}.dt-recovery-group+section{border-top:1px solid #dce4dc}.dt-recovery-group form{margin-top:16px}
@@ -33,7 +33,7 @@ html[data-tacit-surface] form[action="/tacit/delegation/state"]>button.secondary
 .wb-chat-card,.fc-group{border:1px solid #d5dfd1;background:#fafbf8;border-radius:10px}.wb-chat-card .wb-source-category{border:0;background:transparent}.fc-groups{margin:18px 0}.fc-groups>p{font-size:13px;color:#4e604e}.fc-group{padding:12px 14px;margin-bottom:8px}.fc-group>strong{color:#233729}
 form.fc-reception{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0;padding:6px 0;border:0;background:transparent;color:#3b5141;font-size:13px}.wb-chat-card form.fc-reception{padding:0 16px 14px}.fc-reception [role=group]{display:inline-flex;gap:2px;padding:3px;border:1px solid #c7d3c5;border-radius:9px;background:white}.fc-reception button[type=submit]{margin:0;min-height:30px;padding:4px 10px;background:transparent;color:#38503e;border:0;border-radius:6px;box-shadow:none;font-size:13px}.fc-reception button[aria-pressed=true]{background:#324f3b;color:#fff;font-weight:600}.fc-reception button:focus-visible{outline:2px solid #477854;outline-offset:2px}
 @media(max-width:520px){.wb-source-index .wb-source-category{grid-template-columns:30px minmax(0,1fr) auto 12px;gap:7px;padding:12px}.wb-source-category>.dt-icon:first-child{width:30px;height:30px}}
-` + workGraphStyles + conversationStyles + exactWorkbenchStyles
+` + workGraphStyles + conversationStyles + exactWorkbenchStyles + knowledgeToolbarStyles
 
 /** Strip only trusted page templates' old styles. Escaped business text is never interpreted as markup. */
 export function styleWorkbench(html: string): string {
