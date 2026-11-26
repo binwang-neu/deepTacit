@@ -197,3 +197,36 @@ test('reference fixed header and nested scrolling body update cards while preser
   expect(document.querySelector('input')).toBe(field); expect(field.value).toBe('未清空'); expect(document.activeElement).toBe(field)
   expect(document.querySelector('.dt-result-scroll')).toBe(scroll); expect(scroll.scrollTop).toBe(38)
 })
+
+test.each(['search', 'card'] as const)('new first-card links never create a second result window while %s has focus', async focus => {
+  const card = (id: string, revision: string, text: string) => '<article class="dt-knowledge-card" data-knowledge-object="' + id + '"><a href="?selected=' + revision + '">' + text + '</a></article>'
+  const dashboard = (cards: string) => results('<div class="dt-result-head">成果</div><div class="dt-result-scroll" data-tacit-live-container><section id="dt-output-knowledge" data-tacit-live-container><div data-tacit-output-ui><input type="search"></div><div data-output-list="knowledge">' + cards + '</div></section></div><footer class="dt-output-foot">已关联材料</footer>')
+  document.body.innerHTML = dashboard(card('known', 'rev-1', '正在阅读'))
+  const panel = document.querySelector('.dt-results')!, scroll = panel.querySelector('.dt-result-scroll')!
+  const list = scroll.querySelector('[data-output-list]')!, original = list.querySelector('article')!
+  const field = scroll.querySelector('input')!, link = original.querySelector('a')!
+  field.value = '未清空的搜索'
+  const active = focus === 'search' ? field : link
+  const footer = panel.querySelector('footer')!
+  active.focus(); scroll.scrollTop = 38
+  const before = 80
+  vi.spyOn(scroll, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 400, height: 400 } as DOMRect)
+  vi.spyOn(original, 'getBoundingClientRect').mockImplementation(() => {
+    const top = before + 38 + (list.querySelector('[data-knowledge-object="new"]') ? 150 : 0) - scroll.scrollTop
+    return { top, bottom: top + 100, height: 100 } as DOMRect
+  })
+  vi.mocked(fetch).mockImplementation(async () => reply(snapshot(dashboard(card('new', 'rev-new', '新增知识') + card('known', 'rev-2', '已修订的知识')))))
+  await sync()
+  expect(panel.querySelectorAll('.dt-result-scroll')).toHaveLength(1)
+  expect(panel.querySelector('[data-output-list]')).toBe(list)
+  expect(panel.children).toHaveLength(3); expect(panel.lastElementChild).toBe(footer)
+  expect(scroll.querySelector('input')).toBe(field); expect(field.value).toBe('未清空的搜索')
+  expect(document.activeElement).toBe(active)
+  if (focus === 'card') {
+    expect(original.querySelector('a')).toBe(link)
+    expect(original.getBoundingClientRect().top).toBe(before)
+  }
+  active.blur(); expect(await sync()).toBe('after')
+  expect(panel.querySelectorAll('[data-knowledge-object]')).toHaveLength(2)
+  expect(list.querySelector('[data-knowledge-object="known"]')?.textContent).toBe('已修订的知识')
+})

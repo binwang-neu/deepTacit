@@ -26,7 +26,7 @@ export function preserveWorkbenchScroll(document: Document, change: () => void) 
     const visible = (item: Element) => { const rect = item.getBoundingClientRect(); return rect.height > 0 && rect.bottom > top && rect.top < bottom }
     const active = document.activeElement
     const anchor = active && node.contains(active) && visible(active) ? active
-      : [...node.querySelectorAll('.wb-message,.dt-result-card,.dt-conversation,form.dt-composer'), ...node.children]
+      : [...node.querySelectorAll('.wb-message,.dt-result-card,.dt-knowledge-card,.dt-conversation,form.dt-composer'), ...node.children]
         .find(item => !item.closest('[data-tacit-live-status]') && visible(item))
     return { node, top: node.scrollTop, left: node.scrollLeft, anchor, anchorTop: anchor?.getBoundingClientRect().top }
   })
@@ -53,7 +53,14 @@ function syncConversation(document: Document, current: Element, next: Element) {
   current.scrollTop = follow ? current.scrollHeight : top
 }
 function resultKey(node: Element): string {
-  return node.id || (node.tagName === 'DETAILS' ? node.className : node.className + ':' + (node.querySelector('a[href]')?.getAttribute('href') ?? node.tagName))
+  if (node.id) return node.id
+  // These regions and cards keep their identity when their first link changes.
+  for (const attribute of ['data-output-list', 'data-output-graph', 'data-knowledge-object']) {
+    const value = node.getAttribute(attribute)
+    if (value !== null) return attribute + ':' + value
+  }
+  if (node.matches('[data-tacit-live-container],[data-tacit-output-ui]')) return node.tagName + ':' + node.className
+  return node.tagName === 'DETAILS' ? node.className : node.className + ':' + (node.querySelector('a[href]')?.getAttribute('href') ?? node.tagName)
 }
 /** Reconcile read-only cards; preserve expanded history and never touch the matter editing form. */
 function syncResults(document: Document, current: Element, next: Element): boolean {
@@ -64,9 +71,9 @@ function syncResults(document: Document, current: Element, next: Element): boole
     let target: Element
     if (prior) {
       used.add(prior)
-      if (prior.matches('[data-tacit-live-container]')) { if (!syncResults(document, prior, node)) complete = false; target = prior }
+      if (prior.matches('[data-tacit-live-container],[data-output-list="knowledge"]')) { if (!syncResults(document, prior, node)) complete = false; target = prior }
       else if (prior.matches('.dt-matter-details,[data-tacit-output-ui]') || markup(prior) === markup(node)) target = prior
-      else if (reading(document, prior) || prior.querySelector('form,input,textarea,select,[contenteditable="true"]')) { target = prior; complete = false }
+      else if (reading(document, prior) || !prior.matches('[data-output-graph][hidden]') && prior.querySelector('form,input,textarea,select,[contenteditable="true"]')) { target = prior; complete = false }
       else {
         target = document.importNode(node, true)
         const opened = [prior, ...prior.querySelectorAll('details')].filter(item => item.tagName === 'DETAILS' && item.hasAttribute('open'))
