@@ -14,7 +14,7 @@ import type { WorkbenchState } from './workbench-view.ts'
 import { revalidationItems } from './revalidation.ts'
 import { workbenchActivities } from './workbench-activity.ts'
 import { coordinatorSessions } from './coordinator.ts'
-export function workbenchState(runtime: Runtime, repository: DomainRepository, ledger: BudgetLedger, caseId: string, configured: boolean, providerReadiness?: ProviderReadiness): WorkbenchState {
+export function workbenchState(runtime: Runtime, repository: DomainRepository, ledger: BudgetLedger, caseId: string, configured: boolean, providerReadiness?: ProviderReadiness, canOperate = true): WorkbenchState {
   const revisions = repository.revisions(caseId), latest = new Map(revisions.map(revision => [revision.objectId, revision]))
   const tasks = [...new Map(repository.projections(caseId).map(task => [task.ticketId, task])).values()]
     .filter(task => !investigationHandoff(repository, caseId, task.ticketId) && (!supersededVerification(repository, caseId, task.ticketId) || ['pending', 'running'].includes(task.status)))
@@ -68,7 +68,15 @@ export function workbenchState(runtime: Runtime, repository: DomainRepository, l
   const caseScopeRepairCount = routingBlockers.some(item => item.code === 'authorization') ? caseMaterialScopeRepair(repository, caseId)?.restored.length : undefined
   const skillRepairs = skillTaskRepairs(runtime, repository, ledger, caseId)
   const taskContinuations = blockedTaskContinuations(runtime, repository, ledger, caseId)
-  const state = { caseControl: caseControlStatus(runtime, repository, ledger, caseId), skillRepairs, taskContinuations, ...(delegation ? { delegation: { state: delegation.value.state, delivery: delegationDelivery(repository, caseId), hasReply: revisions.some(item => item.kind === 'delegation_message' && item.origin === 'agent') } } : {}),
+  const caseControl = caseControlStatus(runtime, repository, ledger, caseId)
+  const mandateId = (latest.get(caseId)?.value as { mandateId?: string } | undefined)?.mandateId
+  const mandate = mandateId && repository.mandate(mandateId)
+  const revalidationBlockedReason = repository.readOnly() ? '当前为只读模式，无法提交复核。'
+    : !canOperate ? '提交复核需要操作员权限。'
+      : caseControl.phase === 'stopping' ? '事项正在停止。'
+        : caseControl.phase === 'stopped' ? '事项已停止，请先在首页点击“继续事项”。'
+          : !mandate || !mandate.active || !mandate.sourceIds.length ? '当前材料授权不可用，请先检查信息源授权。' : undefined
+  const state = { caseControl, skillRepairs, taskContinuations, ...(delegation ? { delegation: { state: delegation.value.state, delivery: delegationDelivery(repository, caseId), hasReply: revisions.some(item => item.kind === 'delegation_message' && item.origin === 'agent') } } : {}),
     ...(routingBlocker ? { routingBlocker: { code: routingBlocker.code, reason: routingBlocker.code === 'authorization' && caseScopeRepairCount
       ? '旧版局部任务覆盖了事项的材料范围，' + caseScopeRepairCount + ' 份仍有原授权的材料可恢复。' : routingBlocker.reason } } : {}),
     caseScopeRepairCount,
@@ -85,7 +93,9 @@ export function workbenchState(runtime: Runtime, repository: DomainRepository, l
     results: outcomes.items.length, questions: questions.filter(question => question.status !== 'answer_supplied').length,
     published: outcomes.items.filter(item => item.publication.current).length,
     needsRevalidation: revalidation.length > 0, revalidationCount: revalidation.length,
-    revalidationInProgress: revalidation.filter(item => ['queued', 'running', 'verifying'].includes(item.status)).length,
+    revalidationInProgress: revalidation.filter(item => ['queued', 'running'].includes(item.status)).length,
+    revalidationVerifying: revalidation.filter(item => item.status === 'verifying').length,
+    revalidationBlockedReason,
     revalidationWaiting: revalidation.filter(item => ['waiting', 'failed'].includes(item.status)).length, budgetMode: budget?.mode }
   const { activities: _activities, ...contentState } = state
   return { ...state, revision: domainDigest({ state: contentState, tasks, calls: recoveryCalls.map(call => [call.callId, call.state, call.settledAt, call.retryAuthorization]),

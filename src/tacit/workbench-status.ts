@@ -3,7 +3,7 @@ import type { WorkbenchActivity } from './domain/workbench-activity.ts'
 import { platformLink, WORKBENCH } from './platform-navigation.ts'
 export interface WorkbenchStatus {
   caseId: string; title: string; description: string; tone: string; configured: boolean
-  revalidationCount: number; needsRevalidation: boolean; activities: WorkbenchActivity[]
+  revalidationCount: number; revalidationDescription?: string; needsRevalidation: boolean; activities: WorkbenchActivity[]
   caseControl?: { phase: 'active' | 'stopping' | 'stopped'; revision: number; digest: string; pendingUnknown: number; canControl: boolean; canStop?: boolean }
   callHistory?: { unknownCount: number; authorizedUnknownCount: number; terminalCount: number; coordinatorSessionId?: string
     recoveryTasks?: { sessionId: string; title: string }[] }
@@ -33,8 +33,14 @@ function continuationLink(status: WorkbenchStatus): string {
   if (!status.canContinue) return ''
   return '<p class="wb-actions"><a class="button" data-tacit-drawer="修复与续跑" href="' + escape(WORKBENCH + '?' + new URLSearchParams({ case: status.caseId, view: 'progress' }) + '#delegation-continuation') + '">检查原因并继续 →</a></p>'
 }
+function revalidationSummaryLink(status: WorkbenchStatus): string {
+  if (!status.needsRevalidation) return ''
+  const url = WORKBENCH + '?' + new URLSearchParams({ case: status.caseId, view: 'results' }) + '#change-impact'
+  return '<a class="dt-work-revalidation-link" data-tacit-drawer="成果待复核" href="' + escape(url) + '">成果待复核' +
+    (status.revalidationCount ? ' · ' + status.revalidationCount + ' 项' : '') + ' ↗</a>'
+}
 export function renderWorkbenchStatus(status: WorkbenchStatus, now = Date.now()): string {
-  const e = escape, url = WORKBENCH + '?' + new URLSearchParams({ case: status.caseId, view: 'results' }) + '#change-impact'
+  const e = escape, revalidation = revalidationSummaryLink(status)
   const history = status.callHistory, diagnostics = WORKBENCH + '?' + new URLSearchParams({ case: status.caseId, view: 'progress' }) + '#model-call-history'
   return '<section class="wb-status ' + e(status.tone) + '" aria-label="当前处理状态" data-tacit-live-status><strong class="wb-status-title">' +
     (status.tone === 'running' ? '<span class="wb-status-spinner" aria-hidden="true"></span>' : '') + e(status.title) + '</strong><p>' + e(status.description) + '</p>' +
@@ -58,9 +64,11 @@ export function renderWorkbenchStatus(status: WorkbenchStatus, now = Date.now())
         '<a data-tacit-session="' + e(history.coordinatorSessionId) + '" target="_top" href="' + e(platformLink(WORKBENCH + '?case=' + encodeURIComponent(status.caseId)) + '&tacitSession=' + encodeURIComponent(history.coordinatorSessionId)) + '">查看主 Agent 会话 →</a></p>' : '') +
       '<a href="' + e(diagnostics) + '">核对调用记录与费用 →</a></aside>' : '') +
     (status.hasSkills ? '<p class="wb-skill-assurance">Skill 核验与发布单独记录，任务完成不代表验收通过。<a href="' + e(WORKBENCH + '?' + new URLSearchParams({ case: status.caseId, view: 'advanced' }) + '#business-skills') + '">查看 Skill 核验与发布状态 →</a></p>' : '') +
-    (status.needsRevalidation ? '<div class="wb-actions"><a class="button secondary" href="' + e(url) + '">查看受影响结果并复核' + (status.revalidationCount ? ' · ' + status.revalidationCount + ' 项' : '') + ' →</a></div>' : '') +
     (!status.configured ? '<p>模型服务尚未配置。可以先保存事项和准备材料；AI 处理需管理员在运行管理中配置模型引用。</p>' : '') +
-    continuationLink(status) + '<p class="meta wb-status-check">状态检查：' + e(formatTime(now)) + '（北京时间） · 每 10 秒只读检查，不会调用 AI</p></section>'
+    continuationLink(status) +
+    (revalidation ? '<aside class="wb-result-revalidation" aria-label="成果复核">' + revalidation +
+      (status.revalidationDescription ? '<p>' + e(status.revalidationDescription) + '</p>' : '') + '</aside>' : '') +
+    '<p class="meta wb-status-check">状态检查：' + e(formatTime(now)) + '（北京时间） · 每 10 秒只读检查，不会调用 AI</p></section>'
 }
 /** Validate the small same-origin status contract before using it in the embedded document. */
 export function isWorkbenchStatus(value: unknown): value is WorkbenchStatus {
@@ -72,6 +80,7 @@ export function isWorkbenchStatus(value: unknown): value is WorkbenchStatus {
   return text(v.caseId, 200) && !!v.caseId && text(v.title) && text(v.description, 4000) && ['running', 'warning', 'waiting', 'paused', 'ready'].includes(v.tone)
     && (control === undefined || !!control && ['active', 'stopping', 'stopped'].includes(control.phase) && count(control.revision) && /^[a-f0-9]{64}$/.test(control.digest) && count(control.pendingUnknown) && typeof control.canControl === 'boolean' && (control.canStop === undefined || typeof control.canStop === 'boolean'))
     && typeof v.configured === 'boolean' && typeof v.needsRevalidation === 'boolean' && Number.isSafeInteger(v.revalidationCount) && v.revalidationCount >= 0
+    && (v.revalidationDescription === undefined || text(v.revalidationDescription, 500))
     && (v.hasSkills === undefined || typeof v.hasSkills === 'boolean')
     && (v.canContinue === undefined || typeof v.canContinue === 'boolean')
     && time(v.lastActivityAt)
@@ -135,5 +144,5 @@ export function renderCurrentWorkStatus(status: WorkbenchStatus, now = Date.now(
       '<span>' + label + ' <b>' + count.saved + '/' + count.total + '</b></span>' +
       (count.total ? '<progress max="' + count.total + '" value="' + count.saved + '" aria-label="' + label + '已保存" aria-valuetext="' + count.saved + '/' + count.total + ' 项已保存"></progress>' : '') +
       '<span class="dt-work-progress-state" title="规则 ' + p.rules.saved + '/' + p.rules.total + ' · 缺口 ' + p.gaps.saved + '/' + p.gaps.total + '">' + (p.submitted ? '完整核验已提交' : ['failed', 'stopped', 'ended'].includes(verification!.state) ? '进度保留 · 尚未最终提交' : '已保存 · 尚未最终提交') + '</span></div>' : '') +
-    '</section>'
+    revalidationSummaryLink(status) + '</section>'
 }

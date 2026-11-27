@@ -118,10 +118,16 @@ export function revalidationItems(repository: DomainRepository, caseId: string) 
         status = 'waiting'; statusReason = '此候选曾通过核验，但当前证据或输入已变化；需核读变化后的依据，不是等待首次核验。'
       }
     }
+    // Keep the old request visible until a new candidate is independently checked.
+    // The next request must be bound to the current revision of the same object.
+    const retry = request && result && resultAssurance?.verdict === 'supported' && !resultAssurance.supported &&
+      !['running', 'pending'].includes(task?.status ?? '') && revision.kind !== 'skill_candidate'
+      ? latest.get(revision.objectId) : undefined
     return [{ revisionId: revision.id, objectId: revision.objectId, revision: revision.revision, kind: revision.kind,
       label: labels[revision.kind], title, reasons,
       status, statusLabel: status === 'running' && role === 'verifier' ? '独立核验中' : statusLabels[status], statusReason,
       ticketId: task?.ticketId, resultRevisionId: result?.id,
+      ...(retry && result ? { retry: { revisionId: retry.id, revision: retry.revision, previousResultId: result.id } } : {}),
       paths: changes.map(change => ({ causeId: change.causeId,
         cause: impact.nodes.find(item => item.revisionId === change.causeId)?.title ?? '变更记录',
         steps: change.path.map(id => { const item = impact.nodes.find(node => node.revisionId === id); return item ? item.title + '（r' + item.revision + '）' : id }) })) }]
@@ -129,10 +135,13 @@ export function revalidationItems(repository: DomainRepository, caseId: string) 
 }
 
 export function revalidationTarget(repository: DomainRepository, caseId: string, revisionId: string) {
-  const target = revalidationItems(repository, caseId).find(item => item.revisionId === revisionId)
-  if (!target || repository.latest(caseId, target.objectId)?.id !== target.revisionId)
-    throw new Error('复核目标已变化或不属于本事项，请查看本次候选与核验结果，继续原复核任务。')
-  return target
+  const target = revalidationItems(repository, caseId).find(item => item.revisionId === revisionId || item.retry?.revisionId === revisionId)
+  const current = target && repository.latest(caseId, target.objectId)
+  if (!target || current?.id !== revisionId)
+    throw new Error('复核目标已变化或不属于本事项，请回到受影响列表选择当前修订。')
+  if (!target.retry) return target
+  const value = current.value as { title?: string; output?: { matters?: { title: string }[] } }
+  return { ...target, revisionId, revision: current.revision, title: value.title ?? value.output?.matters?.[0]?.title ?? target.title }
 }
 
 export function revalidationObjective(target: Pick<ReturnType<typeof revalidationTarget>, 'label' | 'title' | 'revisionId' | 'objectId' | 'reasons' | 'kind'>) {

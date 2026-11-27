@@ -28,12 +28,30 @@ label{display:block;margin:14px 0;color:var(--dsw-alias-label-secondary,var(--ta
 .ws-knowledge-list{max-height:640px;overflow-y:auto;overscroll-behavior-y:contain;scrollbar-gutter:stable;border:1px solid var(--tacit-border);border-radius:10px;padding:0 16px}.ws-knowledge{padding:16px 0;border-bottom:1px solid var(--tacit-border)}.ws-knowledge:last-child{border-bottom:0}.ws-knowledge p{font-size:13px;margin:8px 0}.ws-knowledge .wb-check{margin:0}.ws-knowledge details{margin-top:8px}.ws-knowledge blockquote{margin:12px 0;padding-left:12px;border-left:2px solid var(--tacit-border)}.ws-knowledge[hidden],[data-skill-scope-warning][hidden]{display:none}
 .wb-source-index{margin:0 0 22px}.wb-source-index h2,.wb-source-heading h2{font-size:18px;margin:0 0 14px}.wb-source-index nav{display:grid;gap:9px;padding:0;border:0;margin:0}
 .wb-source-index .wb-source-category{display:grid;grid-template-columns:36px minmax(0,1fr) auto 16px;gap:12px;align-items:center;padding:15px 16px;min-height:66px;background:#fafbf8;border:1px solid #dce4d8;border-radius:10px;color:#304b38;text-decoration:none;white-space:normal}
-html[data-tacit-surface] form[action="/tacit/delegation/state"]>button.secondary{font-size:12px}
 .wb-source-category:hover,.wb-source-category:focus-visible{background:#eff4eb;border-color:#a6b99d}.wb-source-category>.dt-icon:first-child{box-sizing:border-box;width:36px;height:36px;padding:8px;border-radius:8px;background:#eaf0e5}.wb-source-category>.dt-icon:last-child{width:14px;height:14px}.wb-source-category strong,.wb-source-category small{display:block}.wb-source-category strong{font-size:14px}.wb-source-category small{font-size:12px;color:#596858;margin-top:3px}.wb-source-count{white-space:nowrap;font-size:12px;color:#51624e;font-variant-numeric:tabular-nums}.wb-source-heading{display:block;margin:0 0 15px}.wb-source-back{display:inline-block;margin-bottom:12px;font-size:12px}.wb-source-origins{margin:12px 0;overflow-wrap:anywhere}.wb-source-origins ul{max-height:260px;overflow:auto;padding-inline-start:20px}.wb-source-origins li{margin:5px 0}
 .wb-chat-card,.fc-group{border:1px solid #d5dfd1;background:#fafbf8;border-radius:10px}.wb-chat-card .wb-source-category{border:0;background:transparent}.fc-groups{margin:18px 0}.fc-groups>p{font-size:13px;color:#4e604e}.fc-group{padding:12px 14px;margin-bottom:8px}.fc-group>strong{color:#233729}
 form.fc-reception{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0;padding:6px 0;border:0;background:transparent;color:#3b5141;font-size:13px}.wb-chat-card form.fc-reception{padding:0 16px 14px}.fc-reception [role=group]{display:inline-flex;gap:2px;padding:3px;border:1px solid #c7d3c5;border-radius:9px;background:white}.fc-reception button[type=submit]{margin:0;min-height:30px;padding:4px 10px;background:transparent;color:#38503e;border:0;border-radius:6px;box-shadow:none;font-size:13px}.fc-reception button[aria-pressed=true]{background:#324f3b;color:#fff;font-weight:600}.fc-reception button:focus-visible{outline:2px solid #477854;outline-offset:2px}
 @media(max-width:520px){.wb-source-index .wb-source-category{grid-template-columns:30px minmax(0,1fr) auto 12px;gap:7px;padding:12px}.wb-source-category>.dt-icon:first-child{width:30px;height:30px}}
-` + workGraphStyles + conversationStyles + exactWorkbenchStyles + knowledgeToolbarStyles
+#change-impact form[action="/tacit/delegation/revalidation"]{margin:10px 0 14px;padding:12px;border:1px solid #cad9c4;border-radius:8px;background:#f5f8f1}
+#change-impact form[action="/tacit/delegation/revalidation"]>p{margin:0 0 10px}
+#change-impact .wb-review-actions>form{margin:0;padding:0;border:0;background:none}
+#change-impact .wb-review-actions button.secondary,#change-impact .wb-review-actions>a.button.secondary{font-size:12px;min-height:32px;padding:5px 10px;line-height:18px}
+.wb-review-back{display:inline-block;margin-bottom:12px;font-size:12px}
+.wb-result-revalidation{margin:12px 0 0;padding-top:10px;border-top:1px solid var(--tacit-border)}
+.wb-result-revalidation>.dt-work-revalidation-link{font-size:13px;font-weight:550}
+#work-revalidation>h2{overflow-wrap:anywhere}
+.dt-knowledge-supplement{margin:16px 0;padding:14px 16px;border:1px solid var(--tacit-border);border-radius:8px;background:var(--tacit-layer);overflow-wrap:anywhere}
+.dt-knowledge-supplement h3{margin:0 0 8px}
+.dt-knowledge-supplement ul{padding-inline-start:20px}
+.dt-knowledge-supplement details:last-child,.dt-knowledge-supplement form{margin-bottom:0}
+#knowledge-supplement>button[data-tacit-supplement-in-chat],
+#knowledge-supplement>details>form[action="/tacit/questions/answer"]>button[type=submit],
+#change-impact form[action="/tacit/delegation/revalidation"]>button[type=submit]{box-sizing:border-box;min-height:27px;padding:0 10px;line-height:16px}
+` + workGraphStyles + conversationStyles + exactWorkbenchStyles + knowledgeToolbarStyles + `
+/* Legacy layouts set their own button type sizes. Keep the shared size across views and breakpoints. */
+:is(button,.button,input:is([type=button],[type=submit],[type=reset])){font-size:12px!important}
+:where(button,.button),input:is([type=button],[type=submit],[type=reset]){inline-size:fit-content;max-inline-size:100%}
+`
 
 /** Strip only trusted page templates' old styles. Escaped business text is never interpreted as markup. */
 export function styleWorkbench(html: string): string {

@@ -93,6 +93,42 @@ test('no poll marker means no state requests or timer', async () => {
   expect(fetch).not.toHaveBeenCalled()
 })
 
+test('an early empty workbench load waits for the host and retries the exact view without reloading the shell', async () => {
+  const target = path + '&view=results#change-impact'
+  window.history.replaceState(null, '', '/?' + new URLSearchParams({ tacit: target }))
+  vi.mocked(fetch).mockRejectedValueOnce(new Error('Host restarting'))
+    .mockResolvedValueOnce(Response.json({ alive: true, runtime: 'superagent+harness' }))
+  const { iframe } = await mount('<pre>Service unavailable</pre>', undefined, target)
+  expect(container.querySelector('[data-tacit-frame-recovery]')?.textContent).toContain('正在重新连接')
+  await tick(1500)
+  expect(container.querySelector('iframe')).toBe(iframe)
+  await tick(1500)
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(fetch).toHaveBeenLastCalledWith('/tacit/api/liveness', expect.objectContaining({ method: 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error' }))
+  const reopened = container.querySelector('iframe')!
+  expect(reopened).not.toBe(iframe)
+  expect(reopened.getAttribute('src')).toBe(target)
+  await load(reopened, '<main>Restored</main>', target)
+  expect(container.querySelector('[data-tacit-frame-recovery]')).toBeNull()
+  expect(new URLSearchParams(window.location.search).get('tacit')).toBe(target)
+  await tick(6000)
+  expect(container.querySelector('iframe')).toBe(reopened)
+})
+
+test('frame recovery stops on an authentication error and keeps native login recovery visible', async () => {
+  vi.mocked(fetch).mockResolvedValue(new Response('', { status: 401 }))
+  const { iframe } = await mount('<pre>Service unavailable</pre>')
+  const navigate = vi.spyOn(iframe, 'setAttribute')
+  await tick(1500)
+  expect(container.querySelector('[data-tacit-frame-recovery]')?.textContent).toContain('本机启动入口登录')
+  await tick(10000)
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(navigate).not.toHaveBeenCalled()
+  await load(iframe, '<main data-tacit-login-required>需要重新登录</main>')
+  expect(container.querySelector('[data-tacit-frame-recovery]')).toBeNull()
+  expect(iframe.contentDocument!.querySelector('main')?.textContent).toBe('需要重新登录')
+})
+
 test('history link reveals collapsed destination, keeps the shell URL and highlights for five seconds on every click', async () => {
   const location = path + '&view=advanced'
   const { child, iframe } = await mount('<main><a href="' + location + '#skill-draft-history">History</a><details><summary>Skills</summary><article id="business-skills"><div id="skill-draft-history">History contents</div></article></details></main>', undefined, location)

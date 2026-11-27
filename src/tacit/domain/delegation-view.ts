@@ -24,7 +24,11 @@ export function delegationForm(token: string, current?: WorkCase, draft?: { mess
 }
 export function delegationConversation(repository: DomainRepository, caseId: string, token: string, current: WorkCase, readOnly = false,
   capability?: (chatId: string) => { ready: boolean; reason: string }, receipts?: ReturnType<typeof import('./observations.ts').sourceSubscriptionStatus>): string {
-  const messages = repository.revisions(caseId).filter(item => item.kind === 'delegation_message' && (item.value as { action?: string }).action !== 'routing').slice(-30)
+  const messages = repository.revisions(caseId).filter(item => {
+    if (item.kind !== 'delegation_message') return false
+    const message = item.value as { action?: string; internal?: boolean }
+    return message.action !== 'routing' && !message.internal
+  }).slice(-30)
   return '<section id="delegation-conversation" class="dt-conversation" aria-label="对话"><h2>对话</h2><div class="wb-conversation conversation-scroll" role="log" aria-label="业务委托对话">' +
     (messages.map(item => {
       const message = item.value as { role: string; text: string }, user = message.role === 'user'

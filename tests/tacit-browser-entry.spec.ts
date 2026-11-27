@@ -3,9 +3,11 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { mkdtempSync, rmSync, statSync, readFileSync, writeFileSync, chmodSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { runInNewContext } from 'node:vm'
 import type { Context } from '@deepseek-ai/cordis'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import { installBrowserEntry } from '../src/tacit/domain/browser-entry.ts'
+import { BROWSER_RECOVERY_WORKER, browserRecoveryWorker, injectBrowserRecovery } from '../src/tacit/domain/browser-recovery.ts'
 import { readBrowserEntry, verifyBrowserEntry, browserHandoff, openMain } from '../scripts/tacit-open.ts'
 
 let root: string, state: string, origin: string, port: number, routes: WebRoute[], authorize: ReturnType<typeof vi.fn>, release: () => void
@@ -37,7 +39,7 @@ beforeEach(async () => {
   })
   const ctx = { connection: { authorizeIndex: authorize, authenticatedUrl: () => origin + '/?token=' + secret }, webServer: { port, protocol: 'http:', register: (route: WebRoute) => {
     routes.push(route); return () => { routes.splice(routes.indexOf(route), 1) }
-  } } } as unknown as Context
+  }, tapIndex: () => () => {} } } as unknown as Context
   release = installBrowserEntry(ctx, state, root)
 })
 afterEach(async () => { release(); await new Promise<void>(resolve => server.close(() => resolve())); rmSync(root, { recursive: true, force: true }); vi.restoreAllMocks() })
@@ -66,7 +68,11 @@ test('official root exchange retains native cookie flags, removes token and pres
   expect(new URL(next, origin).searchParams.get('tacitSession')).toBe('worker-exact-session'); expect(next).not.toContain(secret); expect(new URL(next, origin).searchParams.get('tacit')).toBe(target)
   const clean = await fetch(origin + next, { headers: { Cookie: cookie }, redirect: 'manual' })
   expect(clean.status).toBe(303); expect(clean.headers.get('location')).toContain('/index.html?')
-  const app = await fetch(origin + clean.headers.get('location'), { headers: { Cookie: cookie } })
+  const entryLocation = clean.headers.get('location')!
+  expect(new URL(entryLocation, origin).searchParams.get('dtBoot')).toMatch(/^[a-f0-9-]{36}$/)
+  const repeated = await fetch(origin + next, { headers: { Cookie: cookie }, redirect: 'manual' })
+  expect(repeated.headers.get('location')).toBe(entryLocation)
+  const app = await fetch(origin + entryLocation, { headers: { Cookie: cookie } })
   expect(await app.text()).toBe('native-index')
   const external = await fetch(origin + '/?tacit=https%3A%2F%2Fevil.invalid', { headers: { Cookie: cookie }, redirect: 'manual' })
   expect(new URL(external.headers.get('location')!, origin).searchParams.get('tacit')).toBe('/tacit/workbench')
@@ -127,4 +133,41 @@ test('an existing but unauthenticated service is never restarted and an outdated
   const file = join(state + '.host', 'browser-entry.json'); writeFileSync(file, readFileSync(file, 'utf8').replace(secret, 'stale'))
   await expect(openMain(['--state', state, '--port', String(port), '--check'])).rejects.toThrow('不会重启或打断任务')
   expect((await fetch(origin + '/')).status).toBe(401)
+})
+
+test('the recovery worker is served to authenticated local browsers without using the token exchange route', async () => {
+  const url = origin + BROWSER_RECOVERY_WORKER
+  expect((await fetch(url)).status).toBe(401)
+  const bogusExchange = await fetch(url + '?token=' + secret, { redirect: 'manual' })
+  expect(bogusExchange.status).toBe(404)
+  expect(bogusExchange.headers.get('set-cookie')).toBeNull()
+  const response = await fetch(url, { headers: { Cookie: cookie } })
+  expect(response.headers.get('content-type')).toContain('text/javascript')
+  expect(response.headers.get('cache-control')).toBe('no-store')
+  expect(await response.text()).toBe(browserRecoveryWorker)
+  expect(injectBrowserRecovery('<body><div id="root"></div></body>')).toContain(BROWSER_RECOVERY_WORKER)
+})
+
+test('an offline browser gets a retry page only for clean top-level DT navigation', async () => {
+  const native = vi.fn().mockRejectedValueOnce(new TypeError('connection refused'))
+    .mockResolvedValueOnce(new Response('native authentication', { status: 401 }))
+  const handlers = new Map<string, (event: unknown) => void>()
+  runInNewContext(browserRecoveryWorker, { self: { location: { origin }, addEventListener: (name: string, handler: (event: unknown) => void) => handlers.set(name, handler) },
+    URL, Response, AbortController, setTimeout, clearTimeout, fetch: native })
+  const target = '/?' + new URLSearchParams({ tacit: '/tacit/workbench?case=kept&view=results#change-impact' })
+  const intercept = (url: string, attributes: Record<string, string> = {}) => {
+    let response: Promise<Response> | undefined
+    handlers.get('fetch')!({ request: { url: new URL(url, origin).href, mode: 'navigate', destination: 'document', method: 'GET', ...attributes },
+      respondWith: (next: Promise<Response>) => { response = next } })
+    return response
+  }
+  for (const value of [intercept(target + '&token=secret'), intercept(target, { method: 'POST' }), intercept(target, { destination: 'iframe' }),
+    intercept('/tacit/api/liveness'), intercept('/'), intercept('https://elsewhere.invalid' + target)]) expect(value).toBeUndefined()
+  expect(native).not.toHaveBeenCalled()
+  const offline = await intercept(target)
+  expect(offline?.status).toBe(503)
+  expect(offline?.headers.get('content-security-policy')).toContain("connect-src 'self'")
+  expect(await offline?.text()).toContain('正在重新连接 DeepTacit')
+  expect((await intercept(target))?.status).toBe(401)
+  expect(native).toHaveBeenCalledTimes(2)
 })

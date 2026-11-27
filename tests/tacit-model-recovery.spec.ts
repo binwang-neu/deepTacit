@@ -59,7 +59,9 @@ test('viewing recovery or sending an ordinary continue never grants unknown-call
   const html = modelRecoverySection(runtime, repo, ledger, caseId, 'csrf-token', access)
   const document = new JSDOM(html).window.document
   expect(document.querySelector('form')?.action).toContain('/tacit/recovery/continue-group')
-  expect(document.querySelector('form button[type=submit]')?.textContent).toBe('授权并继续')
+  expect(document.querySelector('form button[type=submit]')?.textContent).toBe('授权并继续当前事项')
+  expect(document.querySelectorAll('form')).toHaveLength(1)
+  expect(document.querySelector('#model-recovery .dt-recovery-group')?.textContent).toContain('收到响应前连接中断')
   expect(document.querySelector<HTMLInputElement>('[name=confirmation]')?.checked).toBe(false)
   expect(document.querySelector('[name=confirmation][required]')).not.toBeNull()
   expect(document.querySelector<HTMLSelectElement>('[name=recoveryMode]')?.value).toBe('once')

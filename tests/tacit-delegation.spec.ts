@@ -7,7 +7,7 @@ import type { Runtime } from '../src/app/runtime.ts'
 import { DomainRepository, domainDigest } from '../src/tacit/domain/repository.ts'
 import { BudgetLedger } from '../src/tacit/domain/budget.ts'
 import { DomainCommands } from '../src/tacit/domain/commands.ts'
-import { currentDelegation, delegationDelivery, delegationContext, delegationSources, DelegationCommand } from '../src/tacit/domain/delegation.ts'
+import { currentDelegation, delegationDelivery, delegationContext, delegationSources, handoffDelegatedRevalidation, DelegationCommand } from '../src/tacit/domain/delegation.ts'
 import { domainTrigger } from '../src/tacit/domain/source.ts'
 import { domainTools } from '../src/tacit/domain/tools.ts'
 import { DomainWorkspace } from '../src/tacit/domain/workspace.ts'
@@ -20,6 +20,9 @@ import { delegationSkillProgress } from '../src/tacit/domain/delegation-skill-pr
 import { delegationActions } from '../src/tacit/domain/delegation-actions.ts'
 import { caseName, caseNameHistory } from '../src/tacit/domain/case-naming.ts'
 import { materialSnapshot } from '../src/tacit/domain/materials.ts'
+import { invalidateDependents } from '../src/tacit/domain/impact.ts'
+import { revalidationSection } from '../src/tacit/domain/workbench-revalidation.ts'
+import { JSDOM } from 'jsdom'
 
 let root: string, store: Store, repo: DomainRepository, ledger: BudgetLedger, commands: DomainCommands, runtime: Runtime
 const signal = () => new AbortController().signal
@@ -61,6 +64,48 @@ test('message corrections preserve earlier conversation, invalidate stale events
   expect(repo.revisions(caseId).filter(item => item.kind === 'delegation_message')).toHaveLength(2)
   expect(() => delegationContext(repo, oldEvent.id)).toThrow('委托已更新')
   expect(currentDelegation(repo, caseId)!.value.sourceInputs).toEqual([])
+})
+
+test('one revalidation handoff preserves the goal and sends only current impacted targets to the Router', async () => {
+  const first = delegate({ message: '核对业务规则' }), caseId = first.caseId
+  const currentCase = repo.latest(caseId, caseId)!
+  const grant = repo.authorize({ id: 'review-material-grant', caseId, sourceIds: ['fixture-source'], operations: ['read', 'propose', 'verify'],
+    objective: '保留授权材料', budgetId: ledger.forCase(caseId)[0]!.id, actor: 'operator', active: true })
+  repo.write({ key: 'review-material-scope', caseId, objectId: caseId, kind: 'case', expectedRevision: currentCase.revision,
+    inputSnapshot: 'test', actor: 'operator', origin: 'user', value: { ...(currentCase.value as object), mandateId: grant.id } })
+  const write = (key: string, kind: 'knowledge' | 'candidate' | 'skill_candidate', value: unknown) => repo.write({
+    key, caseId, objectId: key, kind, value, expectedRevision: 0, inputSnapshot: 'test', actor: 'fixture', origin: 'agent' })
+  const rule = write('rule', 'knowledge', { title: '要复核的规则' })
+  const sibling = write('sibling', 'knowledge', { title: '同一成果的另一条规则' })
+  const other = write('other', 'knowledge', { title: '另一成果的规则' })
+  const unaffected = write('unaffected', 'knowledge', { title: '未受影响' })
+  const owner = write('owner', 'candidate', { output: { matters: [], knowledge: [], artifacts: [], questions: [], limitations: [] }, componentRevisionIds: [rule.id, sibling.id] })
+  const skill = write('dependent-skill', 'skill_candidate', { title: '关联 Skill' })
+  const cause = write('cause', 'knowledge', { title: '发生变化的依据' })
+  invalidateDependents(repo, caseId, [rule.id, sibling.id, other.id, owner.id, skill.id], cause.id, '依据变化')
+  const section = () => new JSDOM(revalidationSection(repo, caseId, { token: 'csrf' })).window.document
+  const handoffForm = 'form[action="/tacit/delegation/revalidation"]'
+  const form = section().querySelector<HTMLFormElement>(handoffForm)!
+  expect(form.querySelector('p + button')?.textContent).toBe('交给主 Agent 复核')
+  expect(form.textContent).toContain('安排 3 项定向复核')
+  const input = { caseId, actor: 'operator', digest: form.querySelector<HTMLInputElement>('[name=digest]')!.value }
+  expect(() => handoffDelegatedRevalidation(repo, { ...input, digest: 'a'.repeat(64) })).toThrow('受影响范围已变化')
+  const before = currentDelegation(repo, caseId)!.revision.id
+  const receipt = handoffDelegatedRevalidation(repo, input)
+  expect(handoffDelegatedRevalidation(repo, input).id).toBe(receipt.id)
+  expect(currentDelegation(repo, caseId)!.revision.id).toBe(before)
+  expect(section().querySelector(handoffForm)).toBeNull()
+  expect(section().body.textContent).toContain('3 项已交给主 Agent')
+  const event = eventOf(receipt)
+  const actions = () => delegationActions(repo, event.id, runtime, ledger).nextActions
+  const reviewActions = () => actions().filter(item => item.arguments.action === 'revalidate')
+  expect(reviewActions().map(item => item.arguments.targetRevisionId).sort()).toEqual([rule.id, other.id].sort())
+  const command = reviewActions().find(item => item.arguments.targetRevisionId === rule.id)!.arguments
+  await expect(commands.advanceDelegation({ ...command, targetRevisionId: unaffected.id }, signal())).rejects.toThrow('范围已变化')
+  await commands.advanceDelegation(command, signal())
+  await expect(commands.advanceDelegation({ ...command, targetRevisionId: sibling.id }, signal())).rejects.toThrow('同一成果')
+  expect(actions().some(item => item.tool === 'tacit_route' && typeof item.arguments.triggerId === 'string')).toBe(true)
+  expect(reviewActions().map(item => item.arguments.targetRevisionId)).toEqual([other.id])
 })
 
 test('large material grants are inherited on the server instead of repeated in every coordination page', () => {

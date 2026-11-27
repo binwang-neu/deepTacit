@@ -57,7 +57,7 @@ export function blockedTaskContinuations(runtime: Runtime, repository: DomainRep
         : calls.some(call => call.state === 'unknown' && !call.retryAuthorization) ? '请先在当前工作的“继续工作”中核对未知调用；本入口不会代替费用授权。'
           : scopeChange ? undefined : continuationInputBlocker(runtime, repository, binding)
     return [{ ticketId: ticket.id, title: ticket.title, ...(scopeChange ? { scopeChange } : {}), reason: safeText(report.summary).slice(0, 1200), blocked,
-      expectedDigest: domainDigest([ticket.id, assignment!.id, report]) }]
+      expectedDigest: domainDigest([ticket.id, assignment!.id, report, scopeChange?.basis]) }]
   })
 }
 
@@ -72,9 +72,14 @@ export function continueBlockedTask(runtime: Runtime, repository: DomainReposito
     const ticket = runtime.store.tickets.get(input.ticketId)!, assignment = ticket.assignments.at(-1)!
     if (plan.scopeChange) {
       const binding = repository.binding(ticket.id, assignment.id)!, mandate = repository.mandate(binding.mandateId)!
+      const exact = plan.scopeChange.revalidationRevisionId
       const request = requestWorkTask(repository, { key: 'scope-handoff-' + plan.scopeChange.basis, caseId: input.caseId,
-        expectedRevision: plan.scopeChange.expectedRevision, sourceIds: plan.scopeChange.sourceIds, actor: input.actor, purpose: 'investigation',
-        note: ('续接原调查「' + ticket.title + '」。原任务：' + mandate.objective + '\n来源与材料已更新；使用本次服务端绑定的当前来源。旧Session与已提交候选保留，不继承旧核读回执，不重复导入材料。只核读新增或改变的业务依据，继续完成原目标；需修订旧知识/成果时，由协调者通过tacit_advance action=revalidate绑定确切目标，不能凭摘要重建。').slice(0, 6000) }, { ticketId: ticket.id, matterId: binding.matterId })
+        expectedRevision: plan.scopeChange.expectedRevision, actor: input.actor,
+        ...(exact ? { revalidationRevisionId: exact, purpose: 'build_work_graph',
+          note: '续接同一条结论的原定向复核。使用 tacit_proposal status/read 读取已保存草稿，核对当前范围、原文和提交目标。沿用未变化的草稿内容；完成当前任务所需核读，独立核验沿用原门禁。' }
+          : { sourceIds: plan.scopeChange.sourceIds, purpose: 'investigation',
+            note: ('续接原调查「' + ticket.title + '」。原任务：' + mandate.objective + '\n来源与材料已更新；使用本次服务端绑定的当前来源。旧Session与已提交候选保留，不继承旧核读回执，不重复导入材料。只核读新增或改变的业务依据，继续完成原目标；需修订旧知识/成果时，由协调者通过tacit_advance action=revalidate绑定确切目标，不能凭摘要重建。').slice(0, 6000) }) },
+      { ticketId: ticket.id, matterId: binding.matterId, ...(exact ? { revalidationSourceIds: plan.scopeChange.sourceIds } : {}) })
       return repository.write({ key: 'scope-handoff-receipt:' + plan.scopeChange.basis, caseId: input.caseId,
         objectId: 'blocked-task-recovery-' + domainDigest(input.key), kind: 'delegation_message', expectedRevision: 0,
         inputSnapshot: plan.scopeChange.basis, actor: input.actor, origin, value: { schema: 'deeptacit.delegation-message.v1', role: 'assistant',

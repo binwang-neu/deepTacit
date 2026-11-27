@@ -429,6 +429,69 @@ test('old source snapshots and invalidated proposals cannot report ready, be sil
   } finally { f.close() }
 })
 
+test('a saved investigator submission can report completion after another task advances the same candidate', async () => {
+  const f = await fixture()
+  try {
+    const replacement = f.repository.write({ key: 'parallel-submission', caseId: 'case', objectId: f.candidate.objectId, kind: 'candidate',
+      expectedRevision: f.candidate.revision, inputSnapshot: f.candidate.inputSnapshot, actor: 'another-worker', origin: 'agent',
+      value: { ...f.candidate.value as object, output: { ...f.propose.output, limitations: ['另一项独立工作的结果'] } } })
+    expect(replacement.revision).toBe(f.candidate.revision + 1)
+    await f.investigator.run('tacit_report', { state: 'ready', summary: '原调查候选已提交' })
+    expect(f.store.tickets.get(f.investigator.ticket.id)?.ended?.outcome).toBe('completed')
+    expect(f.repository.latest('case', f.candidate.objectId)?.id).toBe(replacement.id)
+    await expect(f.start(f.candidateEvent, 'verifier')).rejects.toThrow(/superseded/)
+    expect(caseOutcomes(f.repository, 'case').items[0]).toMatchObject({ publication: { publishable: false } })
+  } finally { f.close() }
+})
+
+test('a changed in-scope source hands off only the same revalidation target and exposes the old draft as read-only', async () => {
+  const f = await fixture(true)
+  try {
+    const target = f.candidate
+    invalidateDependents(f.repository, 'case', [target.id], f.source.id, '原文有新变更')
+    const request = f.commands.requestWorkTask({ key: 'exact-review', caseId: 'case',
+      expectedRevision: f.repository.latest('case', 'case')!.revision, actor: 'human',
+      purpose: 'build_work_graph', revalidationRevisionId: target.id, note: '' })
+    const old = await f.start(f.eventFor(request, 'investigation.requested'), 'investigator')
+    f.material('source', '投料需工艺单，并由质量员确认')
+    f.material('unrelated-arrival', '另一条刚到的业务消息')
+    const current = f.repository.latest('case', 'case')!
+    const parent = f.repository.mandate((current.value as { mandateId: string }).mandateId)!
+    const expanded = f.repository.authorize({ ...parent, id: 'case-with-unrelated-arrival', parentId: undefined, sourceIds: [...parent.sourceIds, 'unrelated-arrival'] })
+    f.repository.write({ key: 'save-unrelated-arrival', caseId: 'case', objectId: 'case', kind: 'case',
+      expectedRevision: current.revision, inputSnapshot: current.inputSnapshot, actor: 'human', origin: 'user',
+      value: { ...current.value as object, mandateId: expanded.id } })
+    await expect(old.run('tacit_propose', { ...f.propose, key: 'stale-review', expectedRevision: target.revision })).rejects.toThrow(/Material snapshot changed/)
+    await old.run('tacit_report', { state: 'waiting', summary: '材料快照发生变化' })
+    const plan = blockedTaskContinuations(f.runtime, f.repository, f.ledger, 'case').find(p => p.ticketId === old.ticket.id)!
+    expect(plan.scopeChange).toMatchObject({ revalidationRevisionId: target.id, sourceIds: ['source'] })
+    const input = { key: 'handoff-exact-review', caseId: 'case', ticketId: old.ticket.id, expectedDigest: plan.expectedDigest, actor: 'human' }
+    const receipt = continueBlockedTask(f.runtime, f.repository, f.ledger, input)
+    expect(continueBlockedTask(f.runtime, f.repository, f.ledger, input)).toEqual(receipt)
+    expect(() => continueBlockedTask(f.runtime, f.repository, f.ledger, { ...input, key: 'repeat-handoff' })).toThrow(/已变化/)
+    const replacement = f.repository.revision((receipt.value as { requestRevisionId: string }).requestRevisionId)!
+    const worker = await f.start(f.eventFor(replacement, 'investigation.requested'), 'investigator')
+    expect(worker.scope).toMatchObject({ revalidationRevisionId: target.id, sourceIds: ['source'] })
+    const status = await worker.run('tacit_proposal', {})
+    expect(status).toMatchObject({ historicalDraft: true, canCommit: false })
+    const draft = await worker.run('tacit_proposal', { action: 'read', path: '/output/matters/0/understanding' })
+    expect(draft).toMatchObject({ draft: { text: '"按工艺单投料"' }, historicalDraft: true })
+    await expect(worker.run('tacit_propose', { ...f.propose, key: 'remaining-review', expectedRevision: target.revision })).rejects.toThrow(/Read each/)
+    f.material('other', '无关来源的更新')
+    await worker.read()
+    const revised = await worker.run('tacit_propose', { ...f.propose, key: 'current-review', expectedRevision: target.revision }) as DomainRevision
+    expect(revised).toMatchObject({ revision: target.revision + 1, value: { revalidationRevisionId: target.id } })
+    await worker.run('tacit_report', { state: 'ready', summary: '当前材料复核草稿已提交' })
+    const verifier = await f.start(f.eventFor(revised, 'candidate.submitted'), 'verifier')
+    const verify = { ...f.verifyInput, candidateRevisionId: revised.id }
+    await expect(verifier.run('tacit_verify', verify)).rejects.toThrow(/Read each/)
+    await verifier.read()
+    await verifier.run('tacit_verify', verify)
+    await verifier.run('tacit_report', { state: 'ready', summary: '独立核验已提交' })
+    expect(caseOutcomes(f.repository, 'case').items[0]).toMatchObject({ verification: { verdict: 'supported', independent: true } })
+  } finally { f.close() }
+})
+
 test('a newer verification or candidate prevents replay of old handoffs and obsolete tasks cannot report ready', async () => {
   const f = await fixture()
   try {

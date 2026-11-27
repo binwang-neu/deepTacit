@@ -17,6 +17,7 @@ import { revisionChanges } from './impact.ts'
 import { delegationSkillProgress } from './delegation-skill-progress.ts'
 import { hasSimulatedGaps, type TrialGapHandling } from '../skills/gap-handling.ts'
 import type { CaseScopeRepairReceipt } from './task-actions.ts'
+import { handedOffReviews, readyHandoffReviews, revalidationHandoff, reviewHandoffTargets, unassignedHandoffReviews } from './revalidation-handoff.ts'
 
 const id = z.string().min(1).max(200), text = z.string().trim().min(1).max(8000)
 // Native textarea submissions use CRLF. Normalize transport syntax before
@@ -33,6 +34,7 @@ export const DelegationSchema = z.object({ schema: z.literal('deeptacit.delegati
 export type Delegation = z.infer<typeof DelegationSchema>
 export const DelegationAction = z.object({ eventId: id, action: z.enum(['message', 'investigate', 'author', 'check', 'trial', 'revalidate']),
   message: z.string().trim().min(1).max(4000), source: z.string().max(4000).optional(), targetRevisionId: id.optional(),
+  handoffRevisionId: id.optional(),
   skill: SkillRequestCommand.omit({ key: true, caseId: true, actor: true }).optional(),
   check: SkillCheckCommand.omit({ key: true, caseId: true, actor: true }).optional(),
   trial: SkillTrialCommand.omit({ key: true, caseId: true, actor: true }).optional(),
@@ -40,6 +42,7 @@ export const DelegationAction = z.object({ eventId: id, action: z.enum(['message
   const expected = { message: undefined, investigate: 'source', author: 'skill', check: 'check', trial: 'trial', revalidate: 'targetRevisionId' }[value.action]
   for (const field of ['source', 'skill', 'check', 'trial', 'targetRevisionId'] as const) if ((field === expected) !== (value[field] !== undefined))
     ctx.addIssue({ code: 'custom', path: [field], message: 'Only the selected action payload is allowed' })
+  if (value.handoffRevisionId && value.action !== 'revalidate') ctx.addIssue({ code: 'custom', path: ['handoffRevisionId'], message: 'Requires revalidation' })
 })
 /** Only explicit locators are inferred; ordinary material text never becomes authority. */
 export function delegationSources(message: string, source = ''): string[] {
@@ -150,6 +153,31 @@ export function setDelegationState(repository: DomainRepository, raw: unknown) {
         actor: input.actor, summary: '继续本委托，从已保存结果衔接；不重跑已完成任务，不恢复未知费用调用。' } } : {}) })
   })
 }
+
+export function handoffDelegatedRevalidation(repository: DomainRepository, raw: unknown) {
+  const input = z.object({ caseId: id, digest: z.string().regex(/^[a-f0-9]{64}$/), actor: id }).strict().parse(raw)
+  const { caseId, digest, actor } = input
+  return repository.toolWrite(caseId, 'revalidation-handoff:' + digest, input, () => {
+    assertCaseRunning(repository, caseId)
+    const current = currentDelegation(repository, caseId)
+    const mandateId = (repository.latest(caseId, caseId)?.value as { mandateId?: string } | undefined)?.mandateId
+    const mandate = mandateId && repository.mandate(mandateId)
+    if (current?.value.state !== 'active' || !mandate || !mandate.active || !mandate.sourceIds.length
+      || !repository.mandate(current.value.mandateId)?.active || repository.store.settings().paused)
+      throw new Error('当前事项无法交给主 Agent 复核，请检查委托、授权和运行状态。')
+    const goal = delegationGoal(repository, caseId)!
+    const authorized = handedOffReviews(repository.revisions(caseId), goal.index)
+    const targets = unassignedHandoffReviews(revalidationHandoff(repository, caseId), authorized)
+    if (!targets.length || domainDigest([goal.revision.id, targets]) !== digest)
+      throw new Error('受影响范围已变化，请刷新清单后重新确认。')
+    const message = '请复核当前受影响的业务结果（' + targets.length + ' 项）。先核读变化原文，按确切修订安排复核。只有缺少事实或授权时再问我。'
+    return repository.write({ key: 'revalidation-handoff-message:' + digest, caseId, objectId: 'review-handoff-' + digest,
+      kind: 'delegation_message', expectedRevision: 0, inputSnapshot: current.revision.id, actor, origin: 'user',
+      value: { schema: 'deeptacit.delegation-message.v1', role: 'user', text: message, sources: [], action: 'revalidation_handoff', targets },
+      event: { kind: 'delegation.submitted', mandateId: mandate.id, source: 'user', actor, summary: message } })
+  })
+}
+
 export function delegationForEvent(repository: DomainRepository, eventId: string, continuationHandoff = false) {
   const event = repository.event(eventId), mandate = event && repository.mandate(event.mandateId)
   const current = event && currentDelegation(repository, event.caseId)
@@ -296,6 +324,12 @@ export async function advanceDelegation(commands: DomainCommands, repository: Do
     input.action === 'message' ? input.message : undefined, ...(repairedRequest ? [repairedRequest] : [])])
   const priorMessage = repository.latest(caseId, 'message-' + key)
   if (priorMessage) return { replayed: true, messageRevisionId: priorMessage.id }
+  if (input.handoffRevisionId) {
+    const currentHistory = repository.revisions(caseId).slice(delegationGoal(repository, caseId)!.index)
+    const authorized = reviewHandoffTargets(currentHistory.find(item => item.id === input.handoffRevisionId))
+    if (!authorized || !readyHandoffReviews(revalidationHandoff(repository, caseId), authorized).some(item => item.revisionId === input.targetRevisionId))
+      throw new Error('该复核已派发、范围已变化，或有同一成果的复核正在进行。请读取最新复核进度。')
+  }
   let result: unknown
   if (input.action === 'investigate') {
     if (!input.source || !context.value.sourceInputs.includes(input.source)) throw new Error('来源未在用户委托中授权，请先提出具体授权问题')
@@ -321,6 +355,7 @@ export async function advanceDelegation(commands: DomainCommands, repository: Do
   const message = repository.toolWrite(caseId, 'auto-message:' + key, { key, text: input.message }, () => repository.write({ key: 'auto-message-write:' + key,
     caseId, objectId: 'message-' + key, kind: 'delegation_message', expectedRevision: 0, inputSnapshot: context.revision.id, actor, origin: 'agent',
     value: { schema: 'deeptacit.delegation-message.v1', role: 'assistant', text: safeText(input.message), action: input.action,
+      ...(input.handoffRevisionId ? { internal: true } : {}),
       ...(result && typeof result === 'object' && 'id' in result ? { resultRevisionId: result.id } : {}) } }))
   return { result, messageRevisionId: message.id }
 }

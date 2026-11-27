@@ -1,5 +1,5 @@
 import { delegationRoutingBasis } from './delegation.ts'
-import { ProposalInput, ProposalRepairCommand, assertProposalTarget, proposalTarget, retainRejectedProposal, markProposalSubmitted, restoreRejectedProposal, repairProposal } from './proposal-recovery.ts'
+import { ProposalInput, ProposalRepairCommand, assertProposalTarget, proposalTarget, proposalCheckpoint, retainRejectedProposal, markProposalSubmitted, restoreRejectedProposal, repairProposal } from './proposal-recovery.ts'
 import { caseLocalDirectories, revalidateLocalSource, type LocalSourceGrant } from './local-sources.ts'
 import { skillScopeGuidance } from '../skills/scope.ts'
 import { reportDomainTask } from './report.ts'
@@ -565,6 +565,22 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
     schema: ProposalRepairCommand, execute: async input => {
       const binding = context('propose')
       restoreRejectedProposal(repository, binding, agent.session?.snapshotEvents?.() ?? [])
+      if ((input.action === 'status' || input.action === 'read') && !proposalCheckpoint(repository, binding)) {
+        const event = repository.event(ticket.origin.triggerId)
+        const request = event && repository.objectRevision(binding.caseId, event.objectId, event.revision)
+        const previousId = (request?.value as { workRequest?: { continuation?: { ticketId: string } } } | undefined)?.workRequest?.continuation?.ticketId
+        const previous = previousId ? runtime.store.tickets.get(previousId)?.assignments.at(-1) : undefined
+        const oldBinding = previous && repository.binding(previousId!, previous.id)
+        const sources = oldBinding && (oldBinding.sourceIds ?? repository.mandate(oldBinding.mandateId)?.sourceIds)
+        if (oldBinding?.caseId === binding.caseId && oldBinding.matterId === binding.matterId && sources &&
+          oldBinding.revalidationRevisionId === binding.revalidationRevisionId &&
+          sources.every(sourceId => repository.sourceAllowed(binding.mandateId, sourceId, new Set(), binding.sourceIds)) &&
+          proposalCheckpoint(repository, oldBinding)) {
+          const draft = await repairProposal(repository, { ...oldBinding, idempotencyKey: binding.idempotencyKey }, input, submitProposal)
+          return { draft, historicalDraft: true, canCommit: false,
+            notice: 'Read only. Reuse the unchanged draft as a starting point; recheck changed sources and use the current submission identity and read receipts.' }
+        }
+      }
       return repairProposal(repository, binding, input, submitProposal)
     } }),
   tool({ name: 'tacit_verify', description: 'Read the candidate and original evidence in this independent Session, then submit a candidate verification. Never writes expert confirmation.',
@@ -641,21 +657,38 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
     execute: async (report, _signal, execution) => {
       const binding = context('read')
       if (report.state === 'ready') {
-        if (binding.role !== 'skill_author' && binding.inputSnapshot !== materialSnapshot(repository, binding.caseId, binding.sourceIds)) throw new Error('Material snapshot changed; report waiting and request a current assignment')
-        if (binding.role === 'skill_author') currentSkillRequest(repository, binding.skillRequestRevisionId ?? '', binding.mandateId)
-        if (binding.role === 'verifier') {
-          const event = repository.event(ticket.origin.triggerId), candidate = event && eventCandidate(repository, event)
-          if (!candidate || repository.latest(binding.caseId, candidate.objectId)?.id !== candidate.id && !reviewableRevalidationCandidate(repository, candidate))
-            throw new Error('Assigned candidate has changed; report waiting instead of ready')
+        if (binding.role === 'investigator') {
+          // Completion acknowledges this assignment's durable submission. Current
+          // evidence and publication are still decided by their own exact revision gates.
+          const submitted = repository.revisions(binding.caseId, 'candidate').findLast(revision => {
+            if (revision.actor !== binding.sessionId || revision.inputSnapshot !== binding.inputSnapshot ||
+              (revision.value as { matterId?: string }).matterId !== binding.matterId) return false
+            const event = repository.event('evt-' + domainDigest([revision.id, 'candidate.submitted']))
+            return event?.caseId === binding.caseId && event.mandateId === binding.mandateId && event.causeId === ticket.origin.triggerId
+          })
+          if (!submitted) throw new Error('Submit the assigned candidate before reporting ready; use waiting for missing information or changed inputs')
+          if (repository.latest(binding.caseId, submitted.objectId)?.id === submitted.id) {
+            if (binding.inputSnapshot !== materialSnapshot(repository, binding.caseId, binding.sourceIds))
+              throw new Error('Material snapshot changed; report waiting and request a current assignment')
+            if (revisionChanges(repository, binding.caseId, submitted.id).length)
+              throw new Error('Submit the assigned candidate with current evidence before reporting ready')
+          }
+        } else {
+          if (binding.role !== 'skill_author' && binding.inputSnapshot !== materialSnapshot(repository, binding.caseId, binding.sourceIds)) throw new Error('Material snapshot changed; report waiting and request a current assignment')
+          if (binding.role === 'skill_author') currentSkillRequest(repository, binding.skillRequestRevisionId ?? '', binding.mandateId)
+          if (binding.role === 'verifier') {
+            const event = repository.event(ticket.origin.triggerId), candidate = event && eventCandidate(repository, event)
+            if (!candidate || repository.latest(binding.caseId, candidate.objectId)?.id !== candidate.id && !reviewableRevalidationCandidate(repository, candidate))
+              throw new Error('Assigned candidate has changed; report waiting instead of ready')
+          }
+          const submitted = repository.revisions(binding.caseId).some(revision => revision.actor === agent.id &&
+            revision.inputSnapshot === binding.inputSnapshot && repository.latest(binding.caseId, revision.objectId)?.id === revision.id
+            && (!revisionChanges(repository, binding.caseId, revision.id).length || binding.role === 'verifier' && reviewableRevalidationVerification(repository, revision)) && (binding.role === 'skill_author' ? revision.kind === 'skill_candidate'
+              && (revision.value as { requestRevisionId?: string }).requestRevisionId === binding.skillRequestRevisionId :
+              revision.kind === 'verification' && (revision.value as { candidateRevisionId?: string }).candidateRevisionId ===
+                (() => { const event = repository.event(ticket.origin.triggerId); return event && repository.objectRevision(event.caseId, event.objectId, event.revision)?.id })()))
+          if (!submitted) throw new Error('Submit the assigned candidate or verification before reporting ready; use waiting for missing information')
         }
-        const submitted = repository.revisions(binding.caseId).some(revision => revision.actor === agent.id &&
-          revision.inputSnapshot === binding.inputSnapshot && repository.latest(binding.caseId, revision.objectId)?.id === revision.id
-          && (!revisionChanges(repository, binding.caseId, revision.id).length || binding.role === 'verifier' && reviewableRevalidationVerification(repository, revision)) && (binding.role === 'skill_author' ? revision.kind === 'skill_candidate'
-            && (revision.value as { requestRevisionId?: string }).requestRevisionId === binding.skillRequestRevisionId : binding.role === 'investigator' ? revision.kind === 'candidate'
-            && (revision.value as { matterId?: string }).matterId === binding.matterId :
-            revision.kind === 'verification' && (revision.value as { candidateRevisionId?: string }).candidateRevisionId ===
-              (() => { const event = repository.event(ticket.origin.triggerId); return event && repository.objectRevision(event.caseId, event.objectId, event.revision)?.id })()))
-        if (!submitted) throw new Error('Submit the assigned candidate or verification before reporting ready; use waiting for missing information')
       }
       const result = reportDomainTask(runtime, ticket.id, report)
       if (report.state !== 'progress') execution?.concludeTurn?.()

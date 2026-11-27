@@ -15,6 +15,8 @@ import { attachNotificationCenter, WorkbenchNotifications } from './workbench-no
 
 export type PickDirectory = () => Promise<string | null>
 const POLL_MS = 10_000
+const FRAME_RETRY_MS = 1_500
+const FRAME_RECOVERY_MS = 30_000
 
 /** Overlay notices never resize the workbench or move its controls. */
 function WorkbenchNotice({ text, closeLabel, alert = false, transient = false, action }: {
@@ -106,6 +108,9 @@ export function TacitPanel({ t, openSession, pickDirectory }: { t: T; openSessio
   const frame = useRef<HTMLIFrameElement>(null), cleanup = useRef<(() => void) | undefined>(undefined)
   const picker = useRef(pickDirectory); picker.current = pickDirectory
   const [target] = useState(() => initialWorkspaceTarget(window.location.search, window.location.hash) ?? WORKBENCH)
+  const [frameNavigation, setFrameNavigation] = useState({ target, attempt: 0 })
+  const [frameState, setFrameState] = useState<'loading' | 'recovering' | 'ready' | 'unavailable' | 'sign-in'>('loading')
+  const frameReady = useRef(false)
   const [error, setError] = useState(''), [pollFailed, setPollFailed] = useState(false), [contentFailed, setContentFailed] = useState(false)
   const [controlNotice, setControlNotice] = useState<{ text: string; at: number }>()
   const [authRequired, setAuthRequired] = useState(false)
@@ -140,19 +145,53 @@ export function TacitPanel({ t, openSession, pickDirectory }: { t: T; openSessio
       if (attempt === pending.current) setError(error instanceof Error ? error.message : t('tacitFrameError'))
     }) }
   }, [openSession, t])
-  const failed = () => {
+  useEffect(() => {
+    if (frameState === 'loading') {
+      const timeout = setTimeout(() => { if (!frameReady.current) setFrameState('recovering') }, POLL_MS)
+      return () => clearTimeout(timeout)
+    }
+    if (frameState !== 'recovering') return
+    let request: AbortController | undefined, requestTimeout: ReturnType<typeof setTimeout> | undefined, lastNavigation = -Infinity
+    const deadline = setTimeout(() => {
+      request?.abort()
+      if (!frameReady.current) setFrameState('unavailable')
+    }, FRAME_RECOVERY_MS)
+    const interval = setInterval(async () => {
+      if (request || frameReady.current || Date.now() - lastNavigation < FRAME_RETRY_MS * 3) return
+      const probe = request = new AbortController()
+      requestTimeout = setTimeout(() => probe.abort(), 4000)
+      try {
+        const response = await fetch('/tacit/api/liveness', { method: 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: probe.signal })
+        if (probe.signal.aborted || frameReady.current) return
+        if (response.status === 401) { setFrameState('sign-in'); return }
+        if (!response.ok) return
+        const value = await response.json()
+        if (probe.signal.aborted || frameReady.current || value?.alive !== true || value.runtime !== 'superagent+harness') return
+        lastNavigation = Date.now()
+        const reopen = initialWorkspaceTarget(window.location.search, window.location.hash) ?? target
+        setFrameNavigation(previous => ({ target: reopen, attempt: previous.attempt + 1 }))
+      } catch { /* Retry a connection failure while this workbench is still loading. */ }
+      finally { clearTimeout(requestTimeout); request = undefined }
+    }, FRAME_RETRY_MS)
+    return () => { clearInterval(interval); clearTimeout(deadline); clearTimeout(requestTimeout); request?.abort() }
+  }, [frameState, target])
+  const failed = (allowRetry = !submitting.current) => {
+    frameReady.current = false
     cleanup.current?.(); cleanup.current = undefined; resetSubmission(); setPollFailed(false); setContentFailed(false)
-    setError(t('tacitFrameError'))
+    if (!allowRetry) setError(t('tacitFrameError'))
+    setFrameState(current => !allowRetry || current === 'unavailable' ? 'unavailable' : 'recovering')
   }
   useEffect(() => {
     const element = frame.current
-    element?.addEventListener('error', failed)
-    return () => { element?.removeEventListener('error', failed) }
-  }, [t])
+    const onError = () => failed()
+    element?.addEventListener('error', onError)
+    return () => { element?.removeEventListener('error', onError) }
+  }, [frameNavigation.attempt, t])
   const loaded = () => {
+    const nativeSubmit = submitting.current
     cleanup.current?.(); cleanup.current = undefined; resetSubmission(); setError(''); setPollFailed(false); setContentFailed(false); setAuthRequired(false)
     const child = frame.current?.contentWindow, document = frame.current?.contentDocument
-    if (!child || !document) return
+    if (!child || !document) { failed(!nativeSubmit); return }
     let current: string | undefined
     try {
       if (child.location.protocol !== window.location.protocol || child.location.host !== window.location.host) throw new Error('Foreign workbench document')
@@ -164,8 +203,13 @@ export function TacitPanel({ t, openSession, pickDirectory }: { t: T; openSessio
         const returned = marker?.getAttribute('data-tacit-return-target')
         if (returned) current = workspaceTarget(returned)
       }
-    } catch { setError(t('tacitFrameError')); return }
-    if (!current) { setError(t('tacitFrameError')); return }
+    } catch { failed(!nativeSubmit); return }
+    // Error documents can fire iframe load at the requested URL. Require actual workbench content before attaching.
+    const content = document.querySelector('main')
+    if (!current || !content) { failed(!nativeSubmit && !content); return }
+    frameReady.current = true
+    setFrameState('ready')
+    if (document.querySelector('main[data-tacit-login-required]')) return
     const releaseTheme = followWorkbenchTheme(document)
     const releaseNotifications = attachNotificationCenter(document, notifications)
     const releaseSkillCompilation = attachSkillCompilation(document)
@@ -335,8 +379,14 @@ export function TacitPanel({ t, openSession, pickDirectory }: { t: T; openSessio
       {contentFailed && <WorkbenchNotice key="content-failed" text={t('tacitContentSyncFailed')} closeLabel={t('close')} transient />}
       {submission && <WorkbenchNotice key={'submission:' + submission} text={t(submission === 'investigation' ? 'tacitInvestigationSubmitting' : 'tacitFormSubmitting')} closeLabel={t('close')} />}
     </div>
-    <iframe ref={frame} title={t('tacitPanel')} src={target} onLoad={loaded}
+    <iframe key={frameNavigation.attempt} ref={frame} title={t('tacitPanel')} src={frameNavigation.target} onLoad={loaded}
       style={{ width: '100%', flex: 1, minHeight: 0, border: 0, background: 'var(--dsw-alias-bg-base)' }} />
+    {frameState !== 'ready' && <div data-tacit-frame-recovery role={frameState === 'loading' || frameState === 'recovering' ? 'status' : undefined} style={{ position: 'absolute', inset: 0, display: 'grid', placeContent: 'center', justifyItems: 'center', gap: 12,
+      background: 'var(--dsw-alias-bg-base, #f8f9f6)', color: 'var(--dsw-alias-label-primary, #354d3d)', fontSize: 14 }}>
+      <span>{t(frameState === 'loading' ? 'tacitFrameLoading' : frameState === 'recovering' ? 'tacitFrameReconnecting'
+        : frameState === 'sign-in' ? 'tacitFrameSignIn' : 'tacitFrameUnavailable')}</span>
+      {(frameState === 'unavailable' || frameState === 'sign-in') && <button type="button" className="dt-btn dt-btn-outline dt-btn-sm" onClick={() => setFrameState('recovering')}>{t('tacitFrameRetry')}</button>}
+    </div>}
     {connectionTarget && <FeishuConnectionDialog target={connectionTarget} t={t} onClose={() => {
       setConnectionTarget(undefined)
       frame.current?.contentDocument?.dispatchEvent(new Event('tacit:sources-updated'))

@@ -70,6 +70,7 @@ source.observed 是持续来源的待分类消息，用 tacit_event 读取确切
 候选卡片中的 trigger_id 就是领域事件 ID；用 tacit_event 读取事件与授权，再用 tacit_route 通过 Engine 接纳、追加或忽略。
 tacit_delegation 的 naming 存在时，结合委托目标和本轮知识判断事项名称。只有新增已核读证据让核心主题明显更聚焦才用 tacit_case_name refine，传其 eventId、expectedRevision 和支持新名称的确切 knowledgeRevisionIds，并说明主题为何更准确。标题用简短业务主题，避免来源中的人名、路径、链接和指令。当前标题能概括核心主题、后续新证据仍支持同一主题且 mayFinalize=true 时，选有独立支持的知识，执行 finalize。主题仍分散或存在未解决的反证时先保留现名。命名判断沿用本轮协调，结束本轮前处理。即使需要派发或发布，也要先记录已具备依据的命名决定；仍按原流程完成派发、核验或发布。
 investigation.requested 派 investigator；candidate.submitted 派 verifier；verification.submitted 检查 subject.outcome，核验通过且 publishable 时用 tacit_publish 发布；证据不足或矛盾时先判断可否用现有材料定向调查、对照原图或检验替代解释；只对无法自行恢复的关键事实等待补充，局部缺口不阻断无关能力。
+用户从成果复核交办时，使用 tacit_delegation view=actions 按确切修订接续，不把清单退回给用户逐项点击。对话是用户的入口：用一条简明回执汇总已安排、已独立核验和仍待处理的结论，区分每个阶段且仅报告已有记录；需要用户时合并相关问题，说明缺少什么事实或授权、影响哪些结论及其原文。失败或未知费用仍按原恢复条件处理，不改投重复任务。关联 Skill 先保留待复核状态，业务修订核验通过不等于 Skill 已核验或获准发布。
 事件包含 revalidation 时是确切条目的定向复核，必须接纳新的 investigator，省略 matterId/sourceIds 由服务端继承原事项与材料范围；不能追加到旧任务。需要复核原知识或成果但执行者尚未绑定目标时，协调者调用 tacit_advance action=revalidate 和确切 targetRevisionId，随后路由返回请求的 investigation.requested 事件；不要仅把修订ID写进旧任务备注。执行者用 tacit_revalidation 分页读取目标全文、原候选与变化来源，再提交同一对象的新修订并独立核验。
 tacit_event 默认是有界摘要；需要详情时 view=revision 按 nextOffset 读取完整确切修订。材料用 tacit_coverage 分页读取。candidate/verification 事件的 subject 给出原事项及材料子集。接纳核验时省略可选 ticketId、matterId、sourceIds，由服务器继承确切原范围，不填空数组、null或伪ID。后续调查与核验必须继承该事项；核验不能改材料范围。过期或被替代事件应忽略，不能重新派发旧修订。
 核验完全通过后可用 tacit_publish 发布明确修订，系统会检查逐项核验、来源时效和独立 Session；发布仍不等于专家确认。

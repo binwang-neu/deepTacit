@@ -6,7 +6,7 @@ import type { BudgetLedger } from './budget.ts'
 export interface ProviderReadiness {
   schema: 'deeptacit.provider-readiness.v1'
   state: 'unconfigured' | 'unchecked' | 'waiting'
-  reason?: 'ACCOUNT_QUOTA' | 'AUTH' | 'QUOTA_UNKNOWN' | 'RATE_LIMIT' | 'OTHER'
+  reason?: 'ACCOUNT_QUOTA' | 'AUTH' | 'QUOTA_UNKNOWN' | 'RATE_LIMIT' | 'TRANSPORT_COOLDOWN' | 'OTHER'
   until?: number
   retryAfterCapped?: boolean
   supportsImages: boolean
@@ -26,13 +26,14 @@ export async function providerReadiness(ledger: BudgetLedger, configuration: () 
   const wait = ledger.providerWait(providerGeneration(config))
   const base = { schema: 'deeptacit.provider-readiness.v1' as const, supportsImages: config.supportsImages === true, networkChecked: false as const, automaticModelRestart: false as const }
   if (!wait) return { ...base, state: 'unchecked' }
-  const reason = (['ACCOUNT_QUOTA', 'AUTH', 'QUOTA_UNKNOWN', 'RATE_LIMIT'] as const).find(reason => reason === wait.reason) ?? 'OTHER'
+  const reason = (['ACCOUNT_QUOTA', 'AUTH', 'QUOTA_UNKNOWN', 'RATE_LIMIT', 'TRANSPORT_COOLDOWN'] as const).find(reason => reason === wait.reason) ?? 'OTHER'
   return { ...base, state: 'waiting', reason, ...(wait.retryAfterCapped ? { retryAfterCapped: true } : {}), ...wait.until !== undefined ? { until: wait.until } : {} }
 }
 
 export function providerReadinessText(status: ProviderReadiness): string {
   if (status.state === 'unconfigured') return '模型配置或凭据不可用。材料与历史结果仍可读取。'
   if (status.state === 'unchecked') return '未发现当前配置的供应商等待记录；尚未验证服务现在可用。此查询不发送模型请求。'
+  if (status.reason === 'TRANSPORT_COOLDOWN') return '模型线路连续连接失败，正在等待下一次尝试。收件与进度查询可继续，已有检查点保留。'
   const reason = status.reason === 'ACCOUNT_QUOTA' ? '提供商报告额度不足'
     : status.reason === 'AUTH' ? '提供商认证失败'
       : status.reason === 'RATE_LIMIT' ? '提供商限流'

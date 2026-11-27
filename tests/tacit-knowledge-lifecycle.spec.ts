@@ -20,6 +20,8 @@ test('archive, soft delete and restore retain exact evidence, current object ide
     expect(skillInputs(f.repository,'case',[f.knowledge.id],'parent',['source']).knowledge[0]!.id).toBe(f.knowledge.id)
     const doc = new JSDOM(workbenchKnowledgeDetail(f.repository,'case',f.knowledge.id,undefined,'csrf')).window.document
     expect(doc.querySelector('#knowledge-detail')).not.toBeNull()
+    expect(doc.querySelector('.dt-knowledge-detail-heading h2 + button')?.getAttribute('popovertarget')).toBe('knowledge-management')
+    expect(doc.querySelector('#knowledge-management[popover][role=dialog] [popovertargetaction=hide]')).not.toBeNull()
     expect(doc.querySelector('form [name=action][value=restore]')).not.toBeNull()
     expect(doc.querySelector('a[href^="/tacit/api/material?"]')).not.toBeNull()
     manageKnowledge(f.repository,{...command,key:'delete',expectedRevision:1,action:'delete'})
@@ -46,6 +48,7 @@ test('lifecycle persists across knowledge revisions; cross-case, wrong-kind, sta
     expect(workbenchKnowledge(f.repository,'case').count).toBe(0)
     expect(()=>manageKnowledge(f.repository,{...command,key:'old',expectedRevision:1,action:'restore'})).toThrow(/新版本/)
     expect(new JSDOM(workbenchKnowledgeDetail(f.repository,'case',f.knowledge.id,undefined,'csrf')).window.document.querySelector('[data-tacit-knowledge-manage]')).toBeNull()
+    expect(new JSDOM(workbenchKnowledgeDetail(f.repository,'case',newer.id)).window.document.querySelector('[popovertarget=knowledge-management]')).toBeNull()
     manageKnowledge(f.repository,{...command,key:'restore-new',knowledgeRevisionId:newer.id,expectedRevision:1,action:'restore'})
     expect(workbenchKnowledge(f.repository,'case').count).toBe(1)
     expect(()=>f.repository.write({key:'model-delete',caseId:'case',objectId:'knowledge-lifecycle-forged',kind:'knowledge_lifecycle',expectedRevision:0,inputSnapshot:'test',actor:'model',origin:'agent',value:{state:'deleted'}})).toThrow(/用户操作/)

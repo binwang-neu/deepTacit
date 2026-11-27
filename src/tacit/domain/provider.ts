@@ -34,7 +34,7 @@ export class TacitProviderAdapter extends LlmAdapter {
   override providerRetryPolicy() {
     // Harness's retry plugin owns these retries. Quota and unknown-billing calls never match.
     return resolveRetryPolicy({ mode: 'normal', maxRetries: 2, retryableCodes: ['RATE_LIMIT', 'UPSTREAM'],
-      backoff: { initialDelayMs: 2000, maxDelayMs: 86400_000, jitterRatio: 0 } }, 'deeptacit.provider.retry')
+      backoff: { initialDelayMs: 8000, maxDelayMs: 86400_000, jitterRatio: 0.2 } }, 'deeptacit.provider.retry')
   }
   override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     let config: ModelConfig
@@ -75,8 +75,9 @@ export class TacitProviderAdapter extends LlmAdapter {
     const attribution = this.host.attribution(options.sessionId, options)
     if (attribution.sessionId !== options.sessionId) throw new LlmError('Invalid Session attribution', 'UNATTRIBUTED_CALL')
     const generation = providerGeneration(config), wait = this.host.ledger.providerWait(generation)
-    if (wait) throw new LlmError('Provider is waiting: ' + wait.reason, wait.until ? 'RATE_LIMIT' : wait.reason === 'RATE_LIMIT' ? 'RATE_LIMIT_WAIT' : 'PROVIDER_ACCOUNT_WAIT',
-      wait.until ? { providerRetryAfterMs: Math.max(0, wait.until - Date.now()) } : {})
+    if (wait) throw new LlmError('Provider is waiting: ' + wait.reason, wait.reason === 'TRANSPORT_COOLDOWN' ? 'UPSTREAM'
+      : wait.until ? 'RATE_LIMIT' : wait.reason === 'RATE_LIMIT' ? 'RATE_LIMIT_WAIT' : 'PROVIDER_ACCOUNT_WAIT',
+      wait.until ? { providerRetryAfterMs: Math.max(500, wait.until - Date.now()) } : {})
     const deadlineSignal = modelDeadlineSignal(config.timeoutMs)
     const trace = new ProviderTrace({ deadlineMs: config.timeoutMs, deadlineSignal, parentSignal: options.signal })
     const signal = AbortSignal.any([deadlineSignal, ...options.signal ? [options.signal] : []])
@@ -199,9 +200,23 @@ export class TacitProviderAdapter extends LlmAdapter {
           ...d.retryAfterSeconds !== undefined && !d.retryAfterCapped ? { providerRetryAfterMs: d.retryAfterSeconds * 1000 } : {} }))
       }
       const fallback: SafeFailureCode = trace.snapshot().stage === 'sse_read' ? 'stream_failed' : 'unknown'
-      ledger.unknown(callId, { reason: 'Dispatch result or billing is unknown', transport: trace.snapshot(error, fallback) })
+      const transport = trace.snapshot(error, fallback)
+      // Connection establishment errors occur before the HTTP request can be sent.
+      // A reset or missing response headers alone provides no such guarantee.
+      const notSent = transport.code === 'network_error' && transport.firstAbortSource === 'none'
+        && transport.stage === 'fetch_headers' && !transport.headersObserved
+        && ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT'].includes(transport.networkCode ?? '')
+      const burstFailure = transport.firstAbortSource === 'none' &&
+        (!transport.providerErrorCode || ['server_error', 'overloaded_error', 'upstream_error'].includes(transport.providerErrorCode)) &&
+        (transport.code === 'network_error' || transport.code === 'stream_failed' || (transport.httpStatus ?? 0) >= 500)
+      const diagnostic = { transport, ...(burstFailure ? { transportFailedAt: Date.now() } : {}) }
+      if (notSent) ledger.reject(callId, { ...diagnostic, reason: 'Connection failed before sending model request' })
+      else ledger.unknown(callId, { ...diagnostic, reason: 'Dispatch result or billing is unknown' })
+      const delay = burstFailure ? ledger.deferUnstableProvider(generation) : undefined
+      const retry = delay ? { providerRetryAfterMs: delay } : undefined
+      if (notSent) throw (surfaced = new LlmError('Model connection could not be established', 'UPSTREAM', retry))
       if (!signal.aborted && this.host.authorizeTransientRecovery?.(callId))
-        throw (surfaced = new LlmError('Bounded human recovery grant permits Harness backoff; unknown record retained', 'UPSTREAM'))
+        throw (surfaced = new LlmError('Bounded human recovery grant permits Harness backoff; unknown record retained', 'UPSTREAM', retry))
       throw (surfaced = new LlmError('Provider result is unknown; automatic repeat is disabled', 'CALL_RESULT_UNKNOWN'))
     }
     const choice = envelope.choices[0]

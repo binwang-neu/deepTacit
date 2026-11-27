@@ -9,8 +9,9 @@ import { observationAcquisition } from './observations.ts'
 export function revalidationContext(repository: DomainRepository, event: TacitDomainEvent) {
   if (event.kind !== 'investigation.requested') return undefined
   const request = repository.objectRevision(event.caseId, event.objectId, event.revision)
-  const purpose = (request?.value as { workRequest?: { targetPurpose?: string } } | undefined)?.workRequest?.targetPurpose === 'refinement' ? 'refinement' : 'revalidation'
-  const targetId = (request?.value as { workRequest?: { revalidationRevisionId?: string } } | undefined)?.workRequest?.revalidationRevisionId
+  const workRequest = (request?.value as { workRequest?: { targetPurpose?: string; revalidationRevisionId?: string; continuation?: { revalidationSourceIds?: string[] } } } | undefined)?.workRequest
+  const purpose = workRequest?.targetPurpose === 'refinement' ? 'refinement' : 'revalidation'
+  const targetId = workRequest?.revalidationRevisionId
   if (!targetId) return undefined
   const target = repository.revision(targetId), mandate = repository.mandate(event.mandateId)
   if (!target || target.caseId !== event.caseId || !mandate?.active) throw new Error('Invalid revalidation target authorization')
@@ -38,7 +39,8 @@ export function revalidationContext(repository: DomainRepository, event: TacitDo
   const firstMaterials = new Map<string, number>()
   atRequest.forEach((item, index) => { if (item.kind === 'material' && !firstMaterials.has(item.objectId)) firstMaterials.set(item.objectId, index) })
   const acquired = ownerIndex < 0 ? [] : mandate.sourceIds.filter(id => (firstMaterials.get(id) ?? -1) > ownerIndex)
-  const sourceIds = [...new Set([...originalSources, ...(observationSourceIds.length ? observationSourceIds : acquired)])].sort()
+  const retainedSources = workRequest?.continuation?.revalidationSourceIds
+  const sourceIds = [...new Set([...originalSources, ...(retainedSources ?? (!observationSourceIds.length ? acquired : [])), ...observationSourceIds])].sort()
   if (sourceIds.some(id => !repository.sourceAllowed(mandate.id, id))) throw new Error('Revalidation owner exceeds authorized material scope')
   const referenced = new Set([...observationMaterials, ...dependencies.map(item => item.dependsOn), ...changes.flatMap(item => [item.causeId, ...item.path])])
   const scope = (target.value as { scope?: unknown }).scope

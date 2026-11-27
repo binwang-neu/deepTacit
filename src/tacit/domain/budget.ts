@@ -54,7 +54,10 @@ export class BudgetLedger {
         input_tokens INTEGER NOT NULL,output_tokens INTEGER NOT NULL,value TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS tacit_call_budget ON tacit_model_call(budget_id,state);
       CREATE INDEX IF NOT EXISTS tacit_call_case ON tacit_model_call(json_extract(value,'$.caseId'));
-      CREATE INDEX IF NOT EXISTS tacit_call_session ON tacit_model_call(json_extract(value,'$.sessionId'));`)
+      CREATE INDEX IF NOT EXISTS tacit_call_session ON tacit_model_call(json_extract(value,'$.sessionId'));
+      CREATE INDEX IF NOT EXISTS tacit_recent_transport_failure ON tacit_model_call(
+        json_extract(value,'$.request.generation'),json_extract(value,'$.diagnostic.transportFailedAt'))
+        WHERE json_extract(value,'$.diagnostic.transportFailedAt') IS NOT NULL;`)
     store.db.exec('CREATE TABLE IF NOT EXISTS tacit_provider_wait(generation TEXT PRIMARY KEY,value TEXT NOT NULL)')
     store.db.exec('CREATE TABLE IF NOT EXISTS tacit_budget_adjustment(id TEXT PRIMARY KEY,value TEXT NOT NULL)')
   }
@@ -133,6 +136,19 @@ export class BudgetLedger {
   waitForProvider(generation: string, reason: string, until?: number, retryAfterCapped?: boolean): void {
     this.store.db.prepare('INSERT INTO tacit_provider_wait VALUES(?,?) ON CONFLICT(generation) DO UPDATE SET value=excluded.value')
       .run(generation, canonical({ reason, ...(retryAfterCapped ? { retryAfterCapped: true } : { until }), at: new Date().toISOString() }))
+  }
+  deferUnstableProvider(generation: string): number | undefined {
+    return this.store.atomic(() => {
+      const now = Date.now(), wait = this.providerWait(generation)
+      if (wait) return wait.reason === 'TRANSPORT_COOLDOWN' && wait.until ? Math.max(500, wait.until - now) : undefined
+      const recent = this.store.db.prepare(`SELECT id FROM tacit_model_call WHERE state IN ('unknown','rejected')
+        AND json_extract(value,'$.request.generation')=?
+        AND json_extract(value,'$.diagnostic.transportFailedAt') IS NOT NULL
+        AND json_extract(value,'$.diagnostic.transportFailedAt')>=? LIMIT 2`).all(generation, now - 30_000)
+      if (recent.length < 2) return
+      this.waitForProvider(generation, 'TRANSPORT_COOLDOWN', now + 25_000)
+      return 25_000
+    })
   }
   releaseProviderWait(generation: string, actor: string, reason: string): void {
     if (!actor.trim() || !reason.trim()) throw new Error('An actor and explicit recheck reason are required')

@@ -6,9 +6,31 @@ import type { DomainRepository } from '../domain/repository.ts'
 import { workGraph } from './repository.ts'
 import { workCanvasView } from './canvas-view.ts'
 import { revalidationObjective, revalidationTarget } from '../domain/revalidation.ts'
+import { WORKBENCH } from '../platform-navigation.ts'
 
 const hidden = (name: string, value: unknown) => `<input type="hidden" name="${name}" value="${e(value)}">`
-export function workGraphSection(repository: DomainRepository, caseId: string, token: string, params: URLSearchParams) {
+function revalidationForm(repository: DomainRepository, caseId: string, token: string, revisionId: string, blockedReason?: string) {
+  let target: ReturnType<typeof revalidationTarget>
+  try { target = revalidationTarget(repository, caseId, revisionId) }
+  catch {
+    const results = WORKBENCH + '?' + new URLSearchParams({ case: caseId, view: 'results' }) + '#change-impact'
+    return '<article id="work-revalidation"><h2>复核目标已变化</h2><p>请从受影响结果中重新选择当前修订。</p><a href="' + e(results) + '">查看受影响结果 →</a></article>'
+  }
+  const alreadySubmitted = !target.retry && (target.resultRevisionId || ['queued', 'running', 'verifying'].includes(target.status))
+  const progress = WORKBENCH + '?' + new URLSearchParams({ case: caseId, view: 'progress' })
+  const current = repository.latest(caseId, caseId)!
+  return '<article id="work-revalidation"><h2>' + e(target.title) + '</h2><p class="meta">' + e(target.label) + ' · 当前修订 r' + target.revision + '</p>' +
+    (blockedReason ? '<p class="notice">' + e(blockedReason) + '</p>' :
+      alreadySubmitted ? '<p>' + e(target.statusReason) + '</p><a data-tacit-drawer="当前工作" href="' + e(progress) + '">查看复核进度 →</a>' :
+      '<p>提交后，DT 会使用当前授权材料复核这项结果。如有新修订，将交给独立核验。运行时会调用 AI 并计量用量。</p>' +
+      '<form method="post" action="/tacit/work-graph/tasks">' + hidden('token', token) + hidden('key', randomUUID()) + hidden('caseId', caseId) + hidden('expectedRevision', current.revision) +
+      hidden('purpose', 'build_work_graph') + hidden('revalidationRevisionId', target.revisionId) +
+      (target.retry ? hidden('retryFromResultId', target.retry.previousResultId) : '') +
+      '<details><summary>查看复核原因与范围</summary><label>本次目标和待核查范围<textarea name="note" maxlength="6000" rows="6">' + e(revalidationObjective(target).slice(0, 6000)) + '</textarea></label></details>' +
+      '<button type="submit">提交此项复核（调用 AI）</button></form>') + '</article>'
+}
+export function workGraphSection(repository: DomainRepository, caseId: string, token: string, params: URLSearchParams, revalidationBlockedReason?: string) {
+  if (params.has('recheck')) return revalidationForm(repository, caseId, token, params.get('recheck')!, revalidationBlockedReason)
   const current = repository.latest(caseId, caseId)!, rawPage = Number(params.get('page') ?? 1)
   const page = Number.isSafeInteger(rawPage) && rawPage > 0 ? rawPage : 1
   const graph = workGraph(repository, caseId, { ...(params.get('trace') ? { trace: params.get('trace') } : {}),
@@ -16,11 +38,6 @@ export function workGraphSection(repository: DomainRepository, caseId: string, t
   const revisions = repository.revisions(caseId), latest = new Map(revisions.map(item => [item.objectId, item]))
   const candidates = [...latest.values()].filter(item => item.kind === 'skill_candidate' &&
     (repository.revision((item.value as { requestRevisionId: string }).requestRevisionId)?.value as { pilot?: string })?.pilot)
-  let target: ReturnType<typeof revalidationTarget> | undefined, targetError = ''
-  if (params.has('recheck')) {
-    try { target = revalidationTarget(repository, caseId, params.get('recheck')!) }
-    catch { targetError = '复核目标已变化或不属于本事项。请回到“查看结果”的受影响列表重新选择。' }
-  }
   return '<article id="work-context"><h2>工作上下文</h2><p>分别还原需求演变和真实验收经过。材料明示、推断、AI 核验与人工确认分别保留；未知不自动补齐。</p>' +
     '<p>共 ' + graph.total + ' 条' + (graph.historical ? '历史时点' : '当前') + '图谱记录。画布同时展示本页相关知识与确切证据材料，不代表全库覆盖。</p>' +
     '<details class="wg-query"><summary>按业务轨迹或历史时点筛选</summary>' +
@@ -29,13 +46,10 @@ export function workGraphSection(repository: DomainRepository, caseId: string, t
     workCanvasView(repository, graph, params) +
     '<div class="wb-actions">' + (page > 1 ? '<a href="/tacit/workbench?' + e(new URLSearchParams({ case: caseId, view: 'work', page: String(page - 1), graphView: params.get('graphView') === 'list' ? 'list' : 'canvas', ...(params.get('trace') ? { trace: params.get('trace')! } : {}), asOf: graph.asOf })) + '#work-context">上一页</a>' : '') +
     (graph.nextOffset !== null ? '<a href="/tacit/workbench?' + e(new URLSearchParams({ case: caseId, view: 'work', page: String(page + 1), graphView: params.get('graphView') === 'list' ? 'list' : 'canvas', ...(params.get('trace') ? { trace: params.get('trace')! } : {}), asOf: graph.asOf })) + '#work-context">下一页</a>' : '') + '</div>' +
-    '<details id="work-revalidation"' + (target || targetError ? ' open' : '') + '><summary>' + (target ? '复核选定结果：' + e(target.title) : '发起新的调查或业务检查（调用 AI）') + '</summary>' +
-    (targetError ? '<p class="notice">' + e(targetError) + '</p>' : '') +
-    (target ? '<p>已带入「' + e(target.title) + '」及其变化原因。提交后核对原件、修订候选并独立核验；不会直接确认或发布。</p>' : '') +
+    '<details id="work-revalidation"><summary>发起新的调查或业务检查（调用 AI）</summary>' +
     '<form method="post" action="/tacit/work-graph/tasks">' + hidden('token', token) + hidden('key', randomUUID()) + hidden('caseId', caseId) + hidden('expectedRevision', current.revision) +
-    (target ? hidden('revalidationRevisionId', target.revisionId) : '') +
     '<label>本次工作<select name="purpose"><option value="build_work_graph">构建业务轨迹与决策依据</option><option value="acceptance_precheck">验收前辅助检查</option><option value="implementation_audit">需求与实施核对</option></select></label>' +
-    '<label>本次目标和待核查范围<textarea name="note" maxlength="6000" placeholder="说明本次验收阶段、批次、轮次及需核对的问题；缺少原件请先添加材料。">' + e(target ? revalidationObjective(target) : '') + '</textarea></label><p class="muted">仅打开此表单不会调用 AI。提交会使用本事项已有授权材料并计量模型用量；缺少原件时请先补充材料。</p><button>' + (target ? '提交此项复核（调用 AI）' : '提交工作（调用 AI）') + '</button></form></details></article>' +
+    '<label>本次目标和待核查范围<textarea name="note" maxlength="6000" placeholder="说明本次验收阶段、批次、轮次及需核对的问题；缺少原件请先添加材料。"></textarea></label><p class="muted">仅打开此表单不会调用 AI。提交会使用本事项已有授权材料并计量模型用量；缺少原件时请先补充材料。</p><button>提交工作（调用 AI）</button></form></details></article>' +
     workSkillSection(repository, caseId, token) +
     '<article><h2>集成电路验收试点 · 最终业务审阅</h2><p>以下要求仅用于此前试点候选：正式发布前须分别提供三个真实验收实例和三个真实实施核对事项，以及对应真实模型试用、耗时和人工修订记录。专家仅在此阶段参与。</p>' +
     candidates.map(candidate => {

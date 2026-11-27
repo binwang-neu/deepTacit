@@ -16,7 +16,9 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { Runtime } from '../src/app/runtime.ts'
 import { Store } from '../src/app/store.ts'
 import { DomainRepository, domainDigest } from '../src/tacit/domain/repository.ts'
+import { materialSnapshot } from '../src/tacit/domain/materials.ts'
 import { BudgetLedger } from '../src/tacit/domain/budget.ts'
+import { modelRecoveryPlans } from '../src/tacit/domain/model-recovery.ts'
 import { DomainCommands } from '../src/tacit/domain/commands.ts'
 import { advanceDelegation, delegationRoutingBlockers, withDelegationRoute } from '../src/tacit/domain/delegation.ts'
 import { delegationActions } from '../src/tacit/domain/delegation-actions.ts'
@@ -196,9 +198,18 @@ test.each(['continue', 'continue-group'])('native recovery %s requires consent, 
     ledger.dispatch('unknown-native', 'fixture', 'fixture'); ledger.unknown('unknown-native')
     const html = await f.request('/tacit/workbench?case=' + delegated.caseId + '&view=progress')
     expect(html.status).toBe(200)
-    const form = new JSDOM(html.body).window.document.querySelector<HTMLFormElement>('form[action="' + path + '"]')!
+    const initialPanel = new JSDOM((await f.request('/tacit/workbench?case=' + delegated.caseId + '&view=progress&panel=1')).body).window.document
+    expect(initialPanel.querySelector('main')?.firstElementChild?.id).toBe('model-recovery')
+    expect(initialPanel.querySelectorAll('#model-recovery form')).toHaveLength(1)
+    const form = new JSDOM(html.body).window.document.querySelector<HTMLFormElement>('form[action="/tacit/recovery/continue-group"]')!
     expect(form).not.toBeNull(); expect(form.querySelector<HTMLInputElement>('[name=confirmation]')!.checked).toBe(false)
     const fields = new URLSearchParams(Array.from(form.querySelectorAll<HTMLInputElement>('input[type=hidden]')).map(input => [input.name, input.value]))
+    if (endpoint === 'continue') {
+      const plan = modelRecoveryPlans(f.runtime, f.repository, ledger, delegated.caseId)[0]!
+      fields.delete('groupId')
+      fields.set('sessionId', plan.sessionId)
+      fields.set('expectedDigest', plan.digest)
+    }
     expect((await f.request(path, 'POST', fields)).status).toBe(400)
     fields.set('confirmation', 'retain-unknown-and-continue')
     const missingToken = new URLSearchParams(fields); missingToken.delete('token')
@@ -389,6 +400,55 @@ test.each([401, 403] as const)('desktop writes still require Harness admission (
   } finally { f.close() }
 })
 
+test('partially supported knowledge shows only its own active questions and accepts an inline answer', async () => {
+  const f = fixture()
+  try {
+    const caseId = 'partial-knowledge'
+    const write = (objectId: string, kind: import('../src/tacit/domain/contracts.ts').ObjectKind, value: unknown, actor = 'investigator') =>
+      f.repository.write({ key: objectId, caseId, objectId, kind, expectedRevision: 0, inputSnapshot: materialSnapshot(f.repository, caseId, ['source']),
+        actor, origin: kind === 'case' ? 'user' : 'agent', value })
+    f.repository.authorize({ id: 'mandate', caseId, objective: '合成核验', sourceIds: ['source'], operations: ['read', 'propose', 'verify'], budgetId: 'budget', actor: 'human', active: true })
+    write(caseId, 'case', { title: '合成核验', objective: '核验审批条件', scope: '', mandateId: 'mandate' })
+    const finding: Finding = { key: 'approval-rule', title: '审批条件', statement: '特殊情况需要审批。', kind: 'rule', scope: { process: '测试', product: '', stage: '', node: '', batch: '', sopVersion: '' },
+      citations: [], counterEvidence: [], uncertainty: '例外条件仍需确认。', relation: 'new', relatedKey: '', verification: 'candidate' }
+    const knowledge = write('knowledge', 'knowledge', finding)
+    const pending = write('unverified-knowledge', 'knowledge', { ...finding, key: 'unverified', title: '尚待核验的知识' })
+    const question = { key: 'approval', question: '什么情况下可以例外？', reason: '缺少获批的例外条件', findingKeys: [finding.key], citations: [] }
+    const ownQuestion = write('own-question', 'question', question)
+    const unrelated = write('unrelated-question', 'question', { ...question, key: 'unrelated', question: '其他知识的问题', findingKeys: ['other'] })
+    const reusedKey = write('reused-key', 'question', { ...question, key: 'elsewhere', question: '另一份成果里的同名知识' })
+    write('another-candidate', 'candidate', { matterId: 'elsewhere', inputSourceIds: ['source'], componentRevisionIds: [reusedKey.id] })
+    const candidate = write('candidate', 'candidate', { matterId: 'approval', inputSourceIds: ['source'], componentRevisionIds: [knowledge.id, ownQuestion.id, unrelated.id],
+      output: { knowledge: [finding], questions: [question], matters: [], artifacts: [], limitations: ['测试用'] } })
+    write('verification-' + candidate.id, 'verification', { candidateRevisionId: candidate.id, verdict: 'insufficient',
+      checks: [{ group: 'knowledge', key: finding.key, verdict: 'insufficient', reasoning: '尚未找到正式批准的例外。' }] }, 'verifier')
+    const overview = new JSDOM((await f.request('/tacit/workbench?case=' + caseId)).body).window.document
+    const target = overview.querySelector<HTMLAnchorElement>('[data-knowledge-state=partial][data-knowledge-needs-supplement] .knowledge-card')!.getAttribute('href')!
+    expect(overview.querySelector('[data-knowledge-object="' + pending.objectId + '"]')?.hasAttribute('data-knowledge-needs-supplement')).toBe(false)
+    const pendingDetail = await f.request('/tacit/workbench?case=' + caseId + '&view=work&panel=1&selected=' + pending.id)
+    expect(new JSDOM(pendingDetail.body).window.document.querySelector('#knowledge-supplement')).toBeNull()
+    const detail = new URL(target, 'http://local'); detail.searchParams.set('panel', '1')
+    const get = () => f.request(detail.pathname + detail.search)
+    const before = f.repository.revisions(caseId).length
+    const panel = new JSDOM((await get()).body).window.document
+    const supplement = panel.querySelector('#knowledge-detail #knowledge-supplement')!
+    expect(supplement.textContent).toContain('尚未找到正式批准的例外。')
+    expect(supplement.textContent).toContain(question.question)
+    expect(supplement.textContent).not.toMatch(/其他知识的问题|另一份成果里的同名知识/)
+    expect(f.repository.revisions(caseId)).toHaveLength(before)
+    expect(supplement.querySelectorAll('form')).toHaveLength(1)
+    const form = supplement.querySelector('form')!
+    const fields = new URLSearchParams([...form.querySelectorAll<HTMLInputElement>('input[type=hidden]')].map(input => [input.name, input.value]))
+    expect(fields.get('questionRevisionId')).toBe(ownQuestion.id)
+    fields.set('text', '合成回答：由工艺负责人批准。')
+    const posted = await f.request('/tacit/questions/answer', 'POST', fields)
+    expect(posted.status).toBe(303)
+    expect(posted.headers.location).toBe(target.replace('#knowledge-detail', '#knowledge-supplement'))
+    expect((await get()).body).toContain('已收到补充')
+    expect(f.repository.revisions(caseId, 'answer')).toHaveLength(1)
+  } finally { f.close() }
+})
+
 test('the workbench and protected JSON API accept exact-version human answers, preserve history and escape supplied text', async () => {
   const f = fixture()
   try {
@@ -413,6 +473,8 @@ test('the workbench and protected JSON API accept exact-version human answers, p
     expect(refreshed.body).toContain('&lt;script&gt;不要执行&lt;/script&gt;')
     expect(refreshed.body).not.toContain('<script>')
     expect(refreshed.body).toContain('已收到补充')
+    const back = new JSDOM(refreshed.body).window.document.querySelector('.wb-review-back')
+    expect(back?.getAttribute('href')).toBe('/tacit/workbench?case=production&view=results#change-impact')
     const listed = JSON.parse((await f.request('/tacit/api/questions?case=production')).body)
     expect(listed.questions[0].answer.origin).toBe('user')
     expect(listed.questions[0].answer.actor).toBe('Harness 本地操作员')
@@ -429,14 +491,22 @@ test('the workbench and protected JSON API accept exact-version human answers, p
     expect(resultView.body).toContain('id="outcome-assurance"')
     expect(resultView.body).toContain('需要重新核验')
     const impactPage = new JSDOM(resultView.body).window.document
+    const reviewRefresh = impactPage.querySelector<HTMLFormElement>('#change-impact > .wb-review-actions form[data-tacit-refresh-progress]')!
+    expect(reviewRefresh.method).toBe('get')
+    expect(reviewRefresh.querySelector('button[type=submit]')?.textContent).toBe('刷新复核进度')
     const prepareLink = impactPage.querySelector<HTMLAnchorElement>('#change-impact a.button')!.getAttribute('href')!
     const preparedResponse = await f.request(prepareLink)
     expect(preparedResponse.status).toBe(200)
     const preparedPage = new JSDOM(preparedResponse.body).window.document
-    const preparedForm = preparedPage.querySelector<HTMLFormElement>('#work-revalidation[open] form')!
+    const preparedForm = preparedPage.querySelector<HTMLFormElement>('#work-revalidation form')!
     expect(preparedForm.querySelector<HTMLInputElement>('[name=revalidationRevisionId]')!.value).toBe(f.repository.latest('production', 'candidate')!.id)
+    expect(preparedPage.querySelector('#work-context, .wb-tabs, [data-tacit-live-status]')).toBeNull()
     const untrustedLink = new URL(prepareLink, 'http://local'); untrustedLink.searchParams.set('untrusted', '1')
     expect((await f.request(untrustedLink.pathname + untrustedLink.search)).status).toBe(400)
+    untrustedLink.searchParams.delete('untrusted'); untrustedLink.searchParams.set('panel', '1')
+    const panel = new JSDOM((await f.request(untrustedLink.pathname + untrustedLink.search)).body).window.document
+    expect(panel.querySelector('main[data-tacit-detail-view=work] > #work-revalidation button[type=submit]')?.textContent).toBe('提交此项复核（调用 AI）')
+    expect(panel.querySelector('main')?.children).toHaveLength(1)
     const outcomes = await f.request('/tacit/api/outcomes?case=production')
     expect(outcomes.status).toBe(200)
     expect(JSON.parse(outcomes.body).items[0]).toMatchObject({ needsRevalidation: true, publication: { publishable: false }, expert: { confirmed: false } })
@@ -943,6 +1013,24 @@ test('credential forms enforce admin, origin and CSRF; secret never appears in r
     expect(JSON.stringify(f.store.settings())).not.toContain('synthetic-never-echo')
     expect(result.body).toContain('type="password"')
   } finally { save.mockRestore(); f.close() }
+})
+
+test('investigation progress groups completed and ended tasks under a closed history disclosure', async () => {
+  const f = fixture()
+  try {
+    const { caseId } = f.commands.delegate({ key: 'progress-history', expectedRevision: 0, actor: 'human', message: '合成调查历史' })
+    const statuses = ['running', 'pending', 'waiting', 'blocked', 'failed', 'completed', 'ended'] as const
+    vi.spyOn(f.repository, 'projections').mockReturnValue(statuses.map(status => ({ caseId, ticketId: 'fixture-' + status, status, revisionIds: [] })))
+    const response = await f.request('/tacit/workbench?case=' + caseId + '&view=progress&panel=1')
+    expect(response.status).toBe(200)
+    const page = new JSDOM(response.body).window.document
+    const progress = page.querySelector('#investigation-progress')!
+    const history = progress.querySelector<HTMLDetailsElement>('#investigation-history')!
+    expect(history.open).toBe(false)
+    expect(history.querySelector('summary')?.textContent).toBe('历史详情 · 2 条')
+    expect([...progress.querySelectorAll(':scope > .wb-task .meta')].map(item => item.textContent)).toEqual(statuses.slice(0, 5).map(status => 'fixture-' + status))
+    expect([...history.querySelectorAll('.wb-task .meta')].map(item => item.textContent)).toEqual(['fixture-completed', 'fixture-ended'])
+  } finally { f.close() }
 })
 
 test.each([

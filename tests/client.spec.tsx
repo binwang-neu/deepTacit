@@ -110,8 +110,7 @@ it('opens a business deep link inside the Harness panel and forwards its Session
     const iframe = view.container.querySelector('iframe')!
     expect(iframe.getAttribute('src')).toBe('/tacit/workbench?case=production')
     expect(iframe.title).toBe('工作台')
-    iframe.contentDocument!.write('<html><body><a data-tacit-session="master" href="/?tacitSession=master">打开主会话</a></body></html>')
-    await act(async () => { iframe.dispatchEvent(new Event('load')) })
+    await frameDocument(iframe, '<main><a data-tacit-session="master" href="/?tacitSession=master">打开主会话</a></main>', '/tacit/workbench?case=production')
     await act(async () => { iframe.contentDocument!.querySelector('a')!.click() })
     expect(ctx.uiWorkspace.openSession).toHaveBeenCalledExactlyOnceWith('master')
   } finally { view.dispose() }
@@ -271,8 +270,7 @@ it('resolves historical root links inside the platform and reports missing Sessi
   try {
     const iframe = view.container.querySelector('iframe')!
     expect(iframe.getAttribute('src')).toBe('/tacit/legacy?case=old-case&result=old-result')
-    iframe.contentDocument!.write('<html><body><a data-tacit-session="missing" href="#">打开会话</a></body></html>')
-    await act(async () => { iframe.dispatchEvent(new Event('load')) })
+    await frameDocument(iframe, '<main><a data-tacit-session="missing" href="#">打开会话</a></main>', '/tacit/legacy?case=old-case&result=old-result')
     await act(async () => { iframe.contentDocument!.querySelector('a')!.click() })
     expect(ctx.uiWorkspace.openSession).not.toHaveBeenCalled()
     expect(view.container.textContent).toContain(zh.sessionNotListed)

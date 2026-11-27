@@ -169,10 +169,38 @@ test('next actions respect execution, local revalidation and Skill readiness ins
   expect(nextWorkbenchAction({ ...available, unresolvedUnknown: true })).toMatchObject({ view: 'progress' })
   expect(nextWorkbenchAction({ ...available, readOnly: true })).toMatchObject({ view: 'skills', label: '查看与下载已有成果' })
   expect(nextWorkbenchAction({ ...available, paused: true })).toMatchObject({ view: 'results', label: '阅读当前结果' })
-  expect(statusText(state({ results: 1, recentCompletedCount: 2, needsRevalidation: true })).title).toBe('材料或范围变化，结果需重新核验')
+  expect(statusText(state({ results: 1, recentCompletedCount: 2, needsRevalidation: true })).title).toBe('最近 2 项任务已完成')
   expect(statusText(state({ results: 1, questions: 2, tasks: 1 })).title).toBe('调查已排队，等待处理')
   const page = doc(guidedWorkbench({ cases: [item], current: item, token: 'csrf', view: 'overview', state: { ...available, needsRevalidation: true } }))
   expect(page.querySelector('.loop-history-entry')?.getAttribute('href')).toBe('/tacit/workbench?case=case&view=results')
+})
+
+test('queued, running and waiting work keeps its status while results have a separate review link', () => {
+  const backlog = { results: 1, needsRevalidation: true, revalidationCount: 41, revalidationVerifying: 2 }
+  const queued = { title: '定向调查', step: '等待调度', role: '调查', state: 'pending' as const }
+  const running = { title: '主 Agent 协调调查与核验', step: '正在请求模型，等待响应', role: '任务协调', state: 'running' as const }
+  const waiting = { ...queued, state: 'waiting' as const, step: '等待补充原始材料' }
+  const scenarios: Array<[Partial<WorkbenchState>, string, string]> = [
+    [{ tasks: 1, activities: [queued] }, '调查已排队，等待处理', 'waiting'],
+    [{ tasks: 1, activeCalls: 1, delegation: { state: 'active', hasReply: true }, activities: [queued, running] }, running.title, 'running'],
+    [{ tasks: 1, activities: [waiting] }, '有任务等待处理', 'waiting'],
+    [{ recentCompletedCount: 2 }, '最近 2 项任务已完成', 'ready'],
+    [{ routingBlocker: { code: 'session_interrupted', reason: '模型请求已中断' } }, '任务衔接受阻，尚未完成', 'warning'],
+  ]
+  for (const [patch, title, tone] of scenarios) {
+    const status = state({ ...backlog, ...patch })
+    const view = (name: 'overview' | 'progress') => doc(guidedWorkbench({ cases: [item], current: item, token: 'csrf', view: name, state: status }))
+    const compact = view('overview').querySelector('.dt-work-strip')!
+    expect(compact.querySelector('.dt-work-heading strong')?.textContent).toBe(title)
+    expect(compact.classList.contains(tone)).toBe(true)
+    const link = compact.querySelector(':scope > .dt-work-revalidation-link')
+    expect(link?.textContent).toBe('成果待复核 · 41 项 ↗')
+    expect(link?.getAttribute('href')).toBe('/tacit/workbench?case=case&view=results#change-impact')
+    const details = view('progress')
+    expect(details.querySelector('.wb-status-title')?.textContent).toBe(title)
+    expect(details.querySelector('[aria-label="成果复核"]')?.textContent).toContain('2 项等待独立核验。')
+  }
+  expect(nextWorkbenchAction(state({ ...backlog, tasks: 1, activities: [queued] })).view).toBe('progress')
 })
 
 test('generic results expose exact verification and auditable inference without overwriting history or inventing approval', () => {
@@ -190,6 +218,7 @@ test('generic results expose exact verification and auditable inference without 
     const workspace = new DomainWorkspace(f.runtime, f.repository, f.ledger)
     const before = f.store.db.prepare('SELECT total_changes() n').get()!.n
     let page = doc(readableResults(f.repository, workspace, 'case', candidate.id))
+    expect(page.querySelector('#output > .wb-result-card .eyebrow')?.textContent).toContain('指定结果版本')
     expect(page.querySelector('[aria-label="该结果版本的核验结论"]')!.textContent).toContain('已检查 1/1 项，其中 1 项获得支持')
     expect(page.body.textContent).toContain('仅支持实际选人范围内的辅助核对')
     expect(page.querySelector('.wb-knowledge-reasoning')!.textContent).toContain('跨材料推导')
@@ -202,6 +231,11 @@ test('generic results expose exact verification and auditable inference without 
     f.repository.write({ key: 'candidate-two', caseId: 'case', objectId: candidate.objectId, kind: 'candidate', expectedRevision: 1,
       inputSnapshot: snapshot, actor: 'investigator-two', origin: 'agent', value: { output: { ...output, limitations: ['新提交仍待核验'] }, inputSourceIds: ['source'] } })
     page = doc(readableResults(f.repository, workspace, 'case'))
+    const history = page.querySelector<HTMLDetailsElement>('#output > details')!
+    expect(history.open).toBe(false)
+    expect(history.querySelector(':scope > summary')?.textContent).toMatch(/^历史详情 · \d+ 条$/)
+    expect(page.querySelector('#output > .wb-result-card')).toBeNull()
+    expect(history.querySelector('.wb-result-card')).not.toBeNull()
     expect(page.querySelector('.wb-result-card .wb-verification-summary')!.textContent).not.toContain('仅支持实际选人范围内')
     expect(f.repository.revision(candidate.id)).toEqual(candidate)
     expect(f.repository.revision(check.id)).toEqual(check)

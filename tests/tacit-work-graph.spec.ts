@@ -17,6 +17,9 @@ import { revisionChanges, revisionDependencies, invalidateDependents } from '../
 import { revalidationItems } from '../src/tacit/domain/revalidation.ts'
 import { revalidationVerificationContext, revalidationDependencyIndex, reviewableRevalidationCandidate, reviewableRevalidationVerification } from '../src/tacit/domain/revalidation-context.ts'
 import { revalidationSection } from '../src/tacit/domain/workbench-revalidation.ts'
+import { workbenchState } from '../src/tacit/domain/workbench-state.ts'
+import { workbenchStatus } from '../src/tacit/domain/workbench-view.ts'
+import { isWorkbenchStatus, renderCurrentWorkStatus, renderWorkbenchStatus } from '../src/tacit/workbench-status.ts'
 import { workGraphSection } from '../src/tacit/work-graph/view.ts'
 import { workspaceTarget } from '../src/tacit/platform-navigation.ts'
 import { JSDOM } from 'jsdom'
@@ -675,6 +678,78 @@ test('cross-case, unaffected and superseded revalidation targets cannot create a
   } finally { f.close() }
 })
 
+test('stale verified follow-up prepares the current revision and accepts exactly one safe continuation', () => {
+  const f = fixture()
+  try {
+    const original = f.write('gate-rule', 'knowledge', { title: '原门禁规则', citations: [citation] })
+    const cause = f.write('earlier-correction', 'knowledge', { title: '已有更正' })
+    invalidateDependents(f.repository, 'c', [original.id], cause.id, '规则依据变化')
+    const request = { key: 'first-check', caseId: 'c', expectedRevision: f.initial.revision, actor: 'human',
+      purpose: 'build_work_graph', note: '核对门禁', revalidationRevisionId: original.id }
+    const first = requestWorkTask(f.repository, request)
+    const currentRule = f.write('gate-rule', 'knowledge', { title: '现行门禁规则', citations: [citation] })
+    const snapshot = materialSnapshot(f.repository, 'c', ['s', 'other'])
+    const built = f.repository.write({ key: 'submitted-follow-up', caseId: 'c', objectId: 'follow-up', kind: 'candidate',
+      expectedRevision: 0, inputSnapshot: snapshot, actor: 'investigator', origin: 'agent', value: {
+        revalidationRevisionId: original.id, componentRevisionIds: [currentRule.id], inputSourceIds: ['s', 'other'],
+        output: { matters: [], knowledge: [{ key: 'gate', title: '现行门禁规则' }], artifacts: [], questions: [], limitations: [] },
+      } })
+    f.repository.write({ key: 'verify-follow-up', caseId: 'c', objectId: 'verification-' + built.id, kind: 'verification',
+      expectedRevision: 0, inputSnapshot: snapshot, actor: 'another-session', origin: 'agent', value: { candidateRevisionId: built.id,
+        verdict: 'supported', checks: [{ group: 'knowledge', key: 'gate', verdict: 'supported', reasoning: '独立核对', citations: [citation] }] } })
+    expect(revalidationItems(f.repository, 'c').find(item => item.objectId === original.objectId)?.retry).toBeUndefined()
+
+    const priorMaterial = f.repository.latest('c', 's')!.value as Material
+    f.write('s', 'material', { ...priorMaterial, hash: domainDigest('changed source') })
+    const before = f.effects.length
+    const list = new JSDOM(revalidationSection(f.repository, 'c')).window.document
+    const retry = [...list.querySelectorAll<HTMLAnchorElement>('a.button')].find(link => link.textContent?.includes('按当前修订继续复核'))!
+    expect(workspaceTarget(retry.getAttribute('href')!)).toBe(retry.getAttribute('href'))
+    const query = new URL(retry.href, 'http://local').searchParams
+    expect(query.get('recheck')).toBe(currentRule.id)
+    const state = workbenchState(f.runtime, f.repository, new BudgetLedger(f.store), 'c', true)
+    const status = workbenchStatus(state, 'c')
+    expect(isWorkbenchStatus(status)).toBe(true)
+    const overview = new JSDOM(renderCurrentWorkStatus(status)).window.document
+    expect(overview.querySelector('.dt-revalidation-links')).toBeNull()
+    expect(overview.querySelector('.dt-work-strip a[href*="recheck="]')).toBeNull()
+    expect(overview.querySelector('.dt-work-detail')?.textContent).toBe('详情 ↗')
+    const progress = new JSDOM(renderWorkbenchStatus(status)).window.document
+    expect(progress.querySelector('a[href*="recheck="]')).toBeNull()
+    expect(progress.querySelector('.dt-work-revalidation-link')?.getAttribute('href')).toBe('/tacit/workbench?case=c&view=results#change-impact')
+    expect(retry.closest('details')?.open).toBe(false)
+    const viewer = workbenchState(f.runtime, f.repository, new BudgetLedger(f.store), 'c', true, undefined, false)
+    expect(renderWorkbenchStatus(workbenchStatus(viewer, 'c'))).not.toContain('dt-revalidation-links')
+    const view = new JSDOM(workGraphSection(f.repository, 'c', 'csrf', query)).window.document
+    const form = view.querySelector('#work-revalidation form')!
+    expect(view.querySelector('#work-revalidation h2')?.textContent).toBe('现行门禁规则')
+    expect(view.querySelector('#work-context, .wg-surface')).toBeNull()
+    expect(form.querySelector('button[type=submit]')?.textContent).toBe('提交此项复核（调用 AI）')
+    expect(form.querySelector('details')?.open).toBe(false)
+    expect(form.querySelector('input[name=purpose]')?.getAttribute('value')).toBe('build_work_graph')
+    expect(form.querySelector('input[name=revalidationRevisionId]')?.getAttribute('value')).toBe(currentRule.id)
+    expect(form.querySelector('input[name=retryFromResultId]')?.getAttribute('value')).toBe(built.id)
+    const blocked = new JSDOM(workGraphSection(f.repository, 'c', 'csrf', query, viewer.revalidationBlockedReason)).window.document
+    expect(blocked.body.textContent).toContain('需要操作员权限')
+    expect(blocked.querySelector('form')).toBeNull()
+    expect(f.effects).toHaveLength(before)
+
+    const continuation = { ...request, key: 'latest-retry', expectedRevision: first.revision,
+      revalidationRevisionId: currentRule.id, retryFromResultId: built.id }
+    expect(() => requestWorkTask(f.repository, { ...continuation, retryFromResultId: 'wrong-candidate' })).toThrow(/已提交或依据已变化/)
+    expect(() => requestWorkTask(f.repository, { ...continuation, revalidationRevisionId: original.id })).toThrow(/复核目标/)
+    const saved = requestWorkTask(f.repository, continuation)
+    expect(saved.value).toMatchObject({ workRequest: { revalidationRevisionId: currentRule.id, retryFromResultId: built.id } })
+    const event = f.repository.event('evt-' + domainDigest([saved.id, 'investigation.requested']))!
+    expect(f.repository.mandate(event.mandateId)).toMatchObject({ parentId: 'm', sourceIds: ['s', 'other'] })
+    expect(requestWorkTask(f.repository, continuation).id).toBe(saved.id)
+    expect(() => requestWorkTask(f.repository, { ...continuation, key: 'other-tab', expectedRevision: saved.revision })).toThrow(/已提交或依据已变化/)
+    expect(revalidationItems(f.repository, 'c').find(item => item.objectId === original.objectId)?.retry).toBeUndefined()
+    expect(new JSDOM(workGraphSection(f.repository, 'c', 'csrf', query)).window.document.querySelector('form')).toBeNull()
+    expect(f.effects).toHaveLength(before + 1)
+  } finally { f.close() }
+})
+
 test('impact links prepare an escaped exact-revision form without creating events or model reads', () => {
   const f = fixture()
   try {
@@ -688,7 +763,7 @@ test('impact links prepare an escaped exact-revision form without creating event
     const params = new URL(link, 'http://local').searchParams
     expect(params.get('recheck')).toBe(rule.id)
     const page = new JSDOM(workGraphSection(f.repository, 'c', 'csrf', params)).window.document
-    const form = page.querySelector('#work-revalidation[open] form')!
+    const form = page.querySelector('#work-revalidation form')!
     expect(form.getAttribute('action')).toBe('/tacit/work-graph/tasks')
     expect(form.querySelector('input[name=revalidationRevisionId]')?.getAttribute('value')).toBe(rule.id)
     expect(form.querySelector('textarea')?.textContent).toContain(rule.id)

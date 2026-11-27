@@ -20,11 +20,15 @@ export function renderRecoveryOverview(runtime: Runtime, repository: DomainRepos
   const url = '/tacit/workbench?' + new URLSearchParams({ case: caseId, view: 'skills', ...(latest ? { candidate: latest.id } : {}) })
   const hidden = (name: string, value: string) => '<input type="hidden" name="' + name + '" value="' + e(value) + '">'
   const render = (group: typeof groups[number]) => {
+    const coordinator = group.tasks.some(task => !task.plan.ticketId)
+    const action = coordinator ? '授权并继续当前事项' : group.tasks.length === 1 ? '授权并继续此任务' : '授权并继续这 ' + group.tasks.length + ' 项任务'
+    const causes = [...new Set(group.tasks.flatMap(task => task.plan.calls.map(call => call.reason)))]
     const blocked = group.tasks.find(task => task.plan.blocked)?.plan.blocked
     const allowed = access.roles.some(role => ['approver', 'admin'].includes(role))
     return '<section class="wb-task dt-recovery-group"><h3>' + e(group.title) + (group.version ? ' · 第 ' + group.version + ' 版' : '') + '</h3>'
       + '<p>本次授权继续以下 ' + group.tasks.length + ' 项工作：</p><ul>'
       + group.tasks.map(task => '<li>' + e(task.purpose) + '</li>').join('') + '</ul>'
+      + (causes.length ? '<p>受阻原因：' + e(causes.join('；')) + '。</p>' : '')
       + (blocked ? '<p role="status">暂不能恢复：' + e(blocked) + '</p>' : !allowed ? '<p>需要有恢复授权权限的账号确认。</p>'
         : '<form method="post" action="/tacit/recovery/continue-group">' + hidden('token', token) + hidden('key', randomUUID())
           + hidden('caseId', caseId) + hidden('groupId', group.id) + hidden('expectedDigest', group.digest)
@@ -32,13 +36,16 @@ export function renderRecoveryOverview(runtime: Runtime, repository: DomainRepos
           + (group.tasks.every(task => task.plan.generation) ? '<option value="transient-2">每项原工作最多自动续接 2 次</option>' : '') + '</select></label>'
           + '<label class="wb-check"><input type="checkbox" required name="confirmation" value="retain-unknown-and-continue">'
           + '<span>我同意保留先前结果或费用未知的调用记录，并允许上述 ' + group.tasks.length + ' 项工作继续使用模型，可能产生新的费用。</span></label>'
-          + '<button type="submit" class="button primary">授权并继续</button></form>') + '</section>'
+          + '<button type="submit" class="button primary">' + action + '</button></form>') + '</section>'
   }
+  const coordinators = recent.filter(group => group.tasks.some(task => !task.plan.ticketId))
+  const workers = recent.filter(group => !coordinators.includes(group))
   return '<article id="model-recovery"><h2>继续工作</h2>'
+    + coordinators.map(render).join('')
     + (latest && title ? '<div class="dt-recovery-current"><p class="muted">最新生成的 Skill</p><h3>' + e(title) + ' · 第 ' + latest.revision + ' 版</h3><p>'
       + [checked ? '独立核验已提交' : '尚未提交独立核验', tried ? '隔离试用已提交' : '尚未提交隔离试用'].join(' · ')
       + '</p><p class="muted">提交不代表核验通过、真实业务验证或发布批准。</p></div>' : '')
-    + (recent.length ? recent.map(render).join('')
+    + (recent.length ? (coordinators.length && workers.length ? '<details><summary>其他待恢复任务 · ' + workers.length + ' 组</summary>' + workers.map(render).join('') + '</details>' : workers.map(render).join(''))
       : '<p><strong>最新 Skill 没有需要你确认的恢复操作。</strong></p><p>下方是较早 Skill 的未完成工作，不是刚完成的核验再次中断；不用为了查看最新成果逐项恢复它们。</p>'
         + '<p><a class="button" data-tacit-drawer="技能内容" href="' + e(url) + '">查看最新 Skill</a></p>')
     + (earlier.length ? '<details class="dt-recovery-earlier"><summary>较早的工作 · ' + earlier.reduce((n, group) => n + group.tasks.length, 0) + ' 项</summary>'

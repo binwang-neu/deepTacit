@@ -18,12 +18,15 @@ const RecoveryCommand = z.object({ key: z.string().min(1).max(200), caseId: z.st
   actor: z.string().min(1).max(200), signature: HostSignatureSchema }).strict()
 const isUnknown = (call: CallReservation) => call.state === 'unknown' && !call.retryAuthorization
 function failureLabel(call: CallReservation): string {
-  const detail = call.diagnostic as { transport?: { networkCode?: string; providerErrorCode?: string; stage?: string } } | undefined
+  const detail = call.diagnostic as { transport?: { networkCode?: string; providerErrorCode?: string; stage?: string; httpStatus?: number } } | undefined
   const transport = detail?.transport
   if (transport?.providerErrorCode === 'context_length_exceeded') return '提供商返回上下文超限，用量未完整返回'
   if (transport?.stage === 'wire_validate') return '上游已结束响应，但输出结构未通过校验，结果与费用待核对'
   if (transport?.stage === 'sse_read') return '上游流式响应失败，未确认完整结果与费用'
-  if (transport?.stage === 'fetch_headers') return '收到响应前连接中断'
+  if (transport?.httpStatus && transport.httpStatus >= 500) return '模型服务返回 HTTP ' + transport.httpStatus + '，结果与费用待核对'
+  if (transport?.networkCode === 'UND_ERR_CONNECT_TIMEOUT') return '建立模型连接时超时'
+  if (transport?.networkCode === 'UND_ERR_HEADERS_TIMEOUT') return '等待模型响应头超时'
+  if (transport?.stage === 'fetch_headers') return '收到响应前连接中断' + (transport.networkCode === 'ECONNRESET' ? '（连接被重置）' : '')
   return '未确认调用结果或费用'
 }
 
@@ -252,16 +255,18 @@ export function modelRecoverySection(runtime: Runtime, repository: DomainReposit
   const plans = modelRecoveryPlans(runtime, repository, ledger, caseId)
   const shared = sharedCoordinatorRecoverySection(runtime, repository, ledger, caseId, token, access)
   if (!plans.length && !shared) return ''
+  const groups = modelRecoveryGroups(runtime, repository, ledger, caseId).filter(group => !shared || group.tasks.some(task => task.plan.sessionId !== runtime.masterId))
+  // A group of one and its advanced action would submit the same recovery.
+  const individual = new Set(groups.filter(group => group.tasks.length > 1).flatMap(group => group.tasks.map(task => task.plan.sessionId)))
   const hidden = (name: string, value: string) => '<input type="hidden" name="' + name + '" value="' + e(value) + '">'
   const advanced = plans.map(plan =>
     '<section class="wb-task"><h3>' + e(plan.title) + '</h3>' + (plan.confirmedHistory ? '<p>该会话历史已确认续接 ' + plan.confirmedHistory + ' 笔；下面是之后新增的未确认故障，之前的恢复已生效。</p>' : '') + '<ul>' + plan.calls.filter(call => ledger.call(call.callId)?.caseId === caseId).map(call =>
       '<li>' + e(new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(call.at))) + ' · ' + e(call.reason) + '<br><small>调用记录：' + e(call.callId) + '</small></li>').join('') + '</ul>' +
-    (plan.blocked ? '<p role="status">' + e(plan.blocked) + '</p>' : !access.roles.some(role => ['approver', 'admin'].includes(role)) ? '<p>当前账号只有浏览或操作权限，需要有恢复授权权限的账号确认。</p>' :
+    (!individual.has(plan.sessionId) ? '' : plan.blocked ? '<p role="status">' + e(plan.blocked) + '</p>' : !access.roles.some(role => ['approver', 'admin'].includes(role)) ? '<p>当前账号只有浏览或操作权限，需要有恢复授权权限的账号确认。</p>' :
       '<form method="post" action="/tacit/recovery/continue">' + hidden('token', token) + hidden('key', randomUUID()) + hidden('caseId', caseId) + hidden('sessionId', plan.sessionId) + hidden('expectedDigest', plan.digest) +
       '<label>故障恢复方式<select name="recoveryMode"><option value="once" selected>仅续接这一次</option>' + (plan.generation ? '<option value="transient-2">本任务后续最多两次同类故障自动续接</option>' : '') + '</select></label>' +
       '<p class="muted">自动续接仅覆盖原事项、原会话及当前模型配置下的连接故障和上游服务错误。每笔未知结果与费用仍保留；上下文超限、权限问题、人工暂停及超出次数均停止并说明原因。</p>' +
       '<label class="wb-check"><input type="checkbox" required name="confirmation" value="retain-unknown-and-continue"><span>保留未知结果与费用记录，按上方所选范围允许新的收费调用。默认只续接一次；自动续接需要明确选择，不覆盖其他任务。</span></label><button type="submit">保留记录并继续此任务</button></form>') + '</section>').join('')
-  const groups = modelRecoveryGroups(runtime, repository, ledger, caseId).filter(group => !shared || group.tasks.some(task => task.plan.sessionId !== runtime.masterId))
   return shared ? '<article id="model-recovery"><h2>继续工作</h2>' + shared + '</article>' + (groups.length ? renderRecoveryOverview(runtime, repository, caseId, token, access, groups, advanced).replace('id="model-recovery"', 'id="model-recovery-workers"') : '')
     : renderRecoveryOverview(runtime, repository, caseId, token, access, groups, advanced)
 }

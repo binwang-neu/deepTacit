@@ -312,6 +312,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/tacit/domain/answers.ts` | Atomic human answers, immutable original evidence, scoped follow-up events and related revision invalidation |
 | `src/tacit/domain/impact.ts` | Exact revision dependency graph, bounded change explanations and transitive revalidation guards |
 | `src/tacit/domain/revalidation.ts` | Read-only current revalidation targets, exact revision admission and scoped objectives without clearing history |
+| `src/tacit/domain/revalidation-handoff.ts` | Exact affected revisions for Router handoff and serialization of work on the same result |
 | `src/tacit/domain/workbench-revalidation.ts` | Affected business results, reasons, dependency paths and explicit preparation links in the workbench |
 | `src/tacit/domain/attachments.ts` | Bounded approved-root attachment candidates, immutable acquisition, parent provenance and identity caveats |
 | `src/tacit/domain/feishu-import.ts` | Explicit official-message imports, immutable resource provenance, scoped restoration and normal domain commands |
@@ -362,6 +363,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/tacit/domain/workbench-view.ts` | Outcome-first workspace, full-width current work, matter navigation, native settings, honest next actions and detail separation |
 | `src/tacit/domain/workbench-state.ts` | Stable readonly task, budget, material, question and assurance projection without dispatch or model accounting writes |
 | `src/tacit/domain/workbench-results.ts` | Immutable result reports, exact-revision knowledge cards and read-only details, bounded assurance, citations and fixed exports |
+| `src/tacit/domain/workbench-questions.ts` | Shared question display and version-bound answer forms for the question inbox and knowledge details |
 | `src/tacit/domain/workbench-materials.ts` | Paginated saved materials, scoped neighboring text and fixed raster previews without model-read receipts |
 | `src/tacit/domain/tools.ts` | Scoped material, search, link, vision, proposal, verification and coordination tools |
 | `src/tacit/execution/evidence-workspace.ts` | Local evidence search, source activity propagation and honest collection readiness counts |
@@ -611,6 +613,7 @@ The current DeepTacit package does not export standalone `./github-watch` or `./
 | `src/client/case-control.ts` | Same-origin stop/resume control with immediate feedback and monotonic status updates |
 
 | `src/tacit/domain/browser-entry.ts` | Native-authenticated root entry, private local launcher handoff and safe 401 recovery presentation |
+| `src/tacit/domain/browser-recovery.ts` | Browser navigation recovery across local host restarts for previously opened workbenches |
 
 | `src/tacit/domain/local-sources.ts` | Immutable case-scoped local source consent, user-delegation proof, canonical identity pinning and commit-time revalidation |
 | `src/tacit/domain/proposal-recovery.ts` | Same-Session immutable failed proposal checkpoints, exact-field correction and small commit through existing submission gates |

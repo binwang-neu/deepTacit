@@ -47,7 +47,7 @@ main:has(#work-context),main:has(#skill-graph){max-width:1600px}
 .wg-inspector-label{display:flex;justify-content:space-between;gap:10px;margin:0 0 20px;font-weight:600}
 .wg-inspector-label span{font-weight:400;color:var(--tacit-muted);font-size:10px}
 .wg-inspector-actions{position:sticky;top:-16px;z-index:2;background:var(--tacit-bg);padding:12px 0;margin:0 0 16px;border-bottom:1px solid var(--tacit-border)}
-.wg-inspector-actions .button{display:flex;width:100%;justify-content:center;white-space:normal;text-align:center;line-height:1.5;font-size:12px;padding:9px 12px}
+.wg-inspector-actions .button{display:inline-flex;justify-content:center;white-space:normal;text-align:center;line-height:1.5;padding:9px 12px}
 .wg-inspector h3{font-size:16px;margin:6px 0 12px}
 .wg-inspector h4{font-size:12px;margin:22px 0 8px;font-weight:600}
 .wg-inspector dl{font-size:11px;grid-template-columns:76px minmax(0,1fr)}

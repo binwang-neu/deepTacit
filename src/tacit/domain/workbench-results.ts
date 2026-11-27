@@ -9,12 +9,56 @@ import { resultPack } from '../model.ts'
 import type { DomainRepository } from './repository.ts'
 import type { DomainWorkspace } from './workspace.ts'
 import { caseOutcomes } from './outcomes.ts'
+import type { DomainRevision } from './contracts.ts'
+import { caseQuestions, type QuestionView } from './questions.ts'
+import { workbenchQuestion } from './workbench-questions.ts'
 import type { Output, Material } from '../execution/types.ts'
 import { viewUrl } from './workbench-view.ts'
 import { revisionDependencies } from './impact.ts'
 import { knowledgeKindLabel } from '../knowledge-labels.ts'
+
+const knowledgeStates = { changed: '依据变化 · 需复核', verified: '已核验', contradicted: '存在反证', partial: '局部待补充', pending: '待核验' }
+const hasComponent = (candidate: DomainRevision | undefined, revisionId: string) =>
+  (candidate?.value as { componentRevisionIds?: string[] } | undefined)?.componentRevisionIds?.includes(revisionId)
+
+function knowledgeVerification(repository: DomainRepository, outcomes: ReturnType<typeof caseOutcomes>['items'], revisionId: string, key: string) {
+  const owner = outcomes.findLast(outcome => hasComponent(repository.revision(outcome.candidateRevisionId), revisionId))
+  const check = owner?.verification.independent ? owner.verification.checks.find(check => check.group === 'knowledge' && check.key === key) : undefined
+  const state: keyof typeof knowledgeStates = owner?.needsRevalidation ? 'changed' : check?.verdict === 'supported' ? 'verified' : check?.verdict === 'contradicted' ? 'contradicted' : check?.verdict === 'insufficient' ? 'partial' : 'pending'
+  return { state, check }
+}
+
+function supplementState(revisionId: string, item: Output['knowledge'][number], state: keyof typeof knowledgeStates, caseQuestions: QuestionView[]) {
+  const questions = caseQuestions.filter(question => question.value.findingKeys?.includes(item.key) &&
+    question.candidates.some(candidate => hasComponent(candidate, revisionId)))
+  const openQuestions = item.discovery?.openQuestions ?? []
+  const needsSupplement = questions.some(question => question.status !== 'answer_supplied') ||
+    state === 'partial' || (state === 'pending' || state === 'changed') && openQuestions.length > 0
+  return { needsSupplement, questions, openQuestions }
+}
+
+function knowledgeSupplement(repository: DomainRepository, caseId: string, revision: DomainRevision, item: Output['knowledge'][number], answerToken?: string, canUseConversation = false): string {
+  const { state, check } = knowledgeVerification(repository, caseOutcomes(repository, caseId).items, revision.id, item.key)
+  const { needsSupplement, questions, openQuestions } = supplementState(revision.id, item, state, caseQuestions(repository, caseId))
+  if (!needsSupplement && !(state === 'changed' && questions.length)) return ''
+
+  const reason = state === 'partial' ? check?.reasoning : undefined
+  const gaps = questions.length ? [] : openQuestions.length ? openQuestions : reason ? [] : [item.uncertainty]
+  const expectedRevision = repository.latest(caseId, caseId)?.revision ?? 0
+  const canAnswer = !!answerToken && expectedRevision > 0
+  const questionForms = questions.map(question => workbenchQuestion(question, { caseId, expectedRevision,
+    token: canAnswer ? answerToken : undefined, knowledgeRevisionId: revision.id })).join('')
+  const prompt = '请核对以下补充是否能解决「' + item.title + '」的证据缺口。\n引用知识修订：' + revision.id + '\n' +
+    (reason || gaps.length ? '待核实：' + [reason, ...gaps].filter(Boolean).join('；').slice(0, 2000) + '\n' : '') + '我的补充：'
+  return '<section id="knowledge-supplement" class="dt-knowledge-supplement" aria-labelledby="knowledge-supplement-title"><h3 id="knowledge-supplement-title">需要补充的信息</h3>' +
+    (reason ? '<p>' + e(reason) + '</p>' : '') +
+    (gaps.length ? '<ul>' + gaps.map(gap => '<li>' + e(gap) + '</li>').join('') + '</ul>' : '') +
+    (questionForms ? (canAnswer ? '<p class="muted">补充将作为材料保存，供后续复核。</p>' : '') + questionForms
+      : canUseConversation ? '<button type="button" class="button secondary" data-tacit-use-knowledge="' + e(prompt) + '" data-tacit-supplement-in-chat>在对话中补充</button>' : '') + '</section>'
+}
+
 /** A card opens only its exact knowledge record, without loading investigation or Skill authoring forms. */
-export function workbenchKnowledgeDetail(repository: DomainRepository, caseId: string, selected: string, token?: string, managementToken?: string): string | undefined {
+export function workbenchKnowledgeDetail(repository: DomainRepository, caseId: string, selected: string, token?: string, managementToken?: string, answerToken?: string): string | undefined {
   const revision = repository.revision(selected)
   if (!revision || revision.caseId !== caseId || revision.kind !== 'knowledge') return
   const item = revision.value as Output['knowledge'][number], revisions = repository.revisions(caseId)
@@ -32,10 +76,13 @@ export function workbenchKnowledgeDetail(repository: DomainRepository, caseId: s
   const field = (name: string, value: unknown) => '<input type="hidden" name="' + name + '" value="' + e(value) + '">'
   const verify = token ? '<section id="knowledge-verify" class="reader-section"><h3>快速验证</h3><form method="post" action="/tacit/work-graph/tasks">' + field('token', token) + field('key', randomUUID()) + field('caseId', caseId) + field('expectedRevision', repository.latest(caseId, caseId)?.revision ?? 0) + field('purpose', 'build_work_graph') + '<label>验证问题<textarea name="note" required maxlength="6000">' + e('验证知识「' + item.title + '」（' + revision.id + '）在当前业务条件下的适用性；检索已授权材料，核对支持与反例，仅修订受影响的判断。') + '</textarea></label><button type="submit" class="button primary">开始验证</button></form></section>' : ''
   const lifecycleLabels = { active: '当前知识', archived: '已归档', deleted: '已删除' }
-  const controls = managementToken && current ? '<section class="dt-knowledge-management" id="knowledge-management" aria-label="知识管理"><h3>知识管理</h3><p>归档后从当前列表收起；删除后可在“已删除”中恢复。原文、历史修订和已有成果引用保留。</p>' +
+  const canManage = !!(managementToken && current)
+  const supplement = current && lifecycle.state === 'active' ? knowledgeSupplement(repository, caseId, revision, item, answerToken, canManage) : ''
+  const manageButton = canManage ? '<button type="button" class="dt-knowledge-settings" popovertarget="knowledge-management" aria-haspopup="dialog" aria-label="管理知识" title="管理知识">' + uiIcon('settings') + '</button>' : ''
+  const controls = canManage ? '<section class="dt-knowledge-management" id="knowledge-management" popover role="dialog" aria-labelledby="knowledge-management-title"><header class="dt-knowledge-management-header"><h3 id="knowledge-management-title">知识管理</h3><button type="button" class="dt-knowledge-settings" popovertarget="knowledge-management" popovertargetaction="hide" aria-label="关闭知识管理">' + uiIcon('close') + '</button></header><p class="dt-knowledge-management-subject">' + e(item.title) + '</p><p>归档后从当前列表收起；删除后可在“已删除”中恢复。原文、历史修订和已有成果引用保留。</p><div class="dt-knowledge-management-actions">' +
     (lifecycle.state === 'active' ? [['archive', '归档'], ['delete', '删除']] : lifecycle.state === 'archived' ? [['restore', '恢复到当前'], ['delete', '删除']] : [['restore', '恢复到当前']]).map(([action, label]) =>
-      '<form method="post" action="/tacit/knowledge/manage" data-tacit-knowledge-manage>' + field('token', managementToken) + field('key', randomUUID()) + field('caseId', caseId) + field('knowledgeRevisionId', revision.id) + field('expectedRevision', lifecycle.revision) + field('action', action) + '<button type="submit" class="button secondary">' + label + '</button></form>').join('') + '<p role="status" data-knowledge-action-status></p></section>' : ''
-  return '<article class="dt-knowledge-detail" id="knowledge-detail" data-knowledge-object="' + e(revision.objectId) + '"><p class="eyebrow">' + lifecycleLabels[lifecycle.state] + ' · ' + knowledgeKindLabel(item.kind) + ' · r' + revision.revision + '</p><h2>' + e(item.title) + '</h2>' + controls + '<p>' + e(item.statement) + '</p><h3>适用范围</h3><p>' + e(Object.values(item.scope).filter(Boolean).join(' · ') || '尚未记录') + '</p><h3>限制与未知</h3><p>' + e(item.uncertainty) + '</p>' +
+      '<form method="post" action="/tacit/knowledge/manage" data-tacit-knowledge-manage>' + field('token', managementToken) + field('key', randomUUID()) + field('caseId', caseId) + field('knowledgeRevisionId', revision.id) + field('expectedRevision', lifecycle.revision) + field('action', action) + '<button type="submit" class="button secondary">' + label + '</button></form>').join('') + '</div><p role="status" data-knowledge-action-status></p></section>' : ''
+  return '<article class="dt-knowledge-detail" id="knowledge-detail" data-knowledge-object="' + e(revision.objectId) + '"><p class="eyebrow">' + lifecycleLabels[lifecycle.state] + ' · ' + knowledgeKindLabel(item.kind) + ' · r' + revision.revision + '</p><div class="dt-knowledge-detail-heading"><h2>' + e(item.title) + '</h2>' + manageButton + '</div>' + controls + '<p>' + e(item.statement) + '</p>' + supplement + '<h3>适用范围</h3><p>' + e(Object.values(item.scope).filter(Boolean).join(' · ') || '尚未记录') + '</p><h3>限制与未知</h3><p>' + e(item.uncertainty) + '</p>' +
     (rule ? '<h3>具体操作</h3><p>' + e(rule.guidance) + '</p><dl><dt>适用条件</dt><dd>' + e(rule.conditions.join('；')) + '</dd><dt>必要输入</dt><dd>' + e(rule.requiredInputs.join('；')) + '</dd><dt>例外</dt><dd>' + e(rule.exceptions.join('；') || '未记录') + '</dd></dl>' : '') +
     '<h3>原文依据 · ' + (item.citations.length + item.counterEvidence.length) + '</h3>' + citations +
     (item.discovery ? '<details><summary>推断前提、其他解释与未解决项</summary><p>' + e(item.discovery.rationale) + '</p>' + item.discovery.premises.map(premise => '<p>' + e(premise.statement) + '</p>').join('') + item.discovery.alternatives.map(alternative => '<p>' + e(alternative.explanation + '；' + alternative.distinction) + '</p>').join('') + item.discovery.openQuestions.map(question => '<p>' + e(question) + '</p>').join('') + '</details>' : '') +
@@ -47,20 +94,16 @@ export function workbenchKnowledge(repository: DomainRepository, caseId: string)
   const byObject = new Map(revisions.map(revision => [revision.objectId, revision]))
   const latest = revisions.reverse().filter(revision => byObject.get(revision.objectId) === revision)
   const outcomes = caseOutcomes(repository, caseId).items
+  const questions = caseQuestions(repository, caseId)
   const cards = latest.map(revision => {
       const item = revision.value as Output['knowledge'][number]
       const kindLabel = knowledgeKindLabel(item.kind)
-      const owner = outcomes.findLast(owner => {
-        const value = repository.revision(owner.candidateRevisionId)?.value as { componentRevisionIds?: string[] } | undefined
-        return value?.componentRevisionIds?.includes(revision.id)
-      })
-      const check = owner?.verification.independent ? owner.verification.checks.find(check => check.group === 'knowledge' && check.key === item.key) : undefined
-      const state = !owner ? 'pending' : owner.needsRevalidation ? 'changed' : check?.verdict === 'supported' ? 'verified' : check?.verdict === 'contradicted' ? 'contradicted' : check?.verdict === 'insufficient' ? 'partial' : 'pending'
-      const labels = { changed: '依据变化 · 需复核', verified: '已核验', contradicted: '存在反证', partial: '局部待补充', pending: '待核验' }
+      const { state } = knowledgeVerification(repository, outcomes, revision.id, item.key)
       const read = viewUrl(caseId, 'work', { selected: revision.id }) + '#knowledge-detail'
       const lifecycle = knowledgeLifecycle(repository, caseId, revision.objectId)
-      return '<article class="dt-knowledge-card knowledge-wrap" data-knowledge-object="' + e(revision.objectId) + '" data-knowledge-lifecycle="' + lifecycle.state + '"' + (lifecycle.state !== 'active' ? ' hidden' : '') + ' data-knowledge-state="' + state + '" data-knowledge-search="' + e([item.title, item.statement, kindLabel, ...Object.values(item.scope)].join(' ')) + '">' +
-        '<a class="knowledge-card" data-tacit-drawer="知识与原文依据" href="' + e(read) + '"><div class="card-top"><span class="tag neutral">' + kindLabel + '</span><span class="tag ' + (state === 'verified' ? 'verified' : 'limited') + '">' + labels[state] + '</span></div>' +
+      const needsSupplement = lifecycle.state === 'active' && supplementState(revision.id, item, state, questions).needsSupplement
+      return '<article class="dt-knowledge-card knowledge-wrap" data-knowledge-object="' + e(revision.objectId) + '" data-knowledge-lifecycle="' + lifecycle.state + '"' + (lifecycle.state !== 'active' ? ' hidden' : '') + (needsSupplement ? ' data-knowledge-needs-supplement' : '') + ' data-knowledge-state="' + state + '" data-knowledge-search="' + e([item.title, item.statement, kindLabel, ...Object.values(item.scope)].join(' ')) + '">' +
+        '<a class="knowledge-card" data-tacit-drawer="知识与原文依据" href="' + e(read) + '"><div class="card-top"><span class="tag neutral">' + kindLabel + '</span><span class="tag ' + (state === 'verified' ? 'verified' : 'limited') + '">' + knowledgeStates[state] + '</span></div>' +
         '<h3>' + e(item.title) + '</h3><p class="dt-knowledge-excerpt">' + e(item.statement) + '</p><div class="card-meta"><span class="meta-left"><span>' + uiIcon('link') + new Set(item.citations.map(citation => citation.sourceId + ':' + citation.regionId)).size + ' 处依据</span><span>v' + revision.revision + '</span></span>' + uiIcon('arrow').replace('dt-icon icon', 'dt-icon icon card-arrow') + '</div></a>' +
         (lifecycle.state === 'active' ? '<button type="button" class="quick-use" data-tacit-use-knowledge="' + e('请基于「' + item.title + '」帮助我处理以下工作。先核对该知识的适用范围、证据和当前状态。\n引用知识修订：' + revision.id + '\n我的目标：') + '">使用这条知识 →</button><a class="quick-verify" data-tacit-drawer="快速验证" aria-label="快速验证：' + e(item.title) + '" href="' + e(viewUrl(caseId, 'work', { selected: revision.id, recheck: revision.id }) + '#knowledge-verify') + '">快速验证</a>' : '<span class="dt-knowledge-lifecycle-label">' + (lifecycle.state === 'archived' ? '已归档' : '已删除 · 可恢复') + '</span>') + '<a class="dt-knowledge-manage-link" data-tacit-drawer="知识管理" aria-label="管理知识：' + e(item.title) + '" href="' + e(read.replace('#knowledge-detail', '#knowledge-management')) + '">管理</a></article>'
 
@@ -91,7 +134,7 @@ export function readableResults(repository: DomainRepository, workspace: DomainW
   const materials = new Map(revisions.filter(revision => revision.kind === 'material').map(revision => [revision.objectId, revision.value as Material]))
   if (!results.length && currentDelegation(repository, caseId)) return guitars || '<article id="output" class="wb-empty"><h2 class="wb-status-title"><span class="wb-status-spinner" aria-hidden="true"></span>成果准备中</h2><p>委托已保存。DeepTacit 会在授权范围内收集依据、调查并衔接核验；实际动作和等待原因见“当前工作”。成果保存后会在这里显示，不需要重复提交调查。</p><a href="' + e(viewUrl(caseId, 'progress')) + '">查看当前工作与等待原因 →</a></article>'
   if (!results.length) return guitars || '<article id="output" class="wb-empty"><h2>还没有调查结果</h2><p>这不是页面加载失败。请先添加材料并提交调查；材料解析完成也不等于 AI 已经给出结论。</p><a class="button" href="' + e(viewUrl(caseId, 'materials')) + '">去添加材料</a><p><a href="' + e(viewUrl(caseId, 'progress')) + '">已经提交过？查看进度和暂停原因</a></p></article>'
-  return guitars + '<section id="output"><h2>调查结果与依据</h2><p>先看正文和适用条件，再核对原文。AI 核验、系统发布、人工确认是不同状态。</p>' + results.map((result, index) => {
+  const records = '<h2>调查结果与依据</h2><p>先看正文和适用条件，再核对原文。AI 核验、系统发布、人工确认是不同状态。</p>' + results.map((result, index) => {
     const candidate = revisions.find(revision => revision.id === result.id), output = (candidate?.value as { output?: Output } | undefined)?.output
     const assurance = outcomes.items.find(item => item.candidateRevisionId === result.id)
     const pack = resultPack(result, workspace.events('local', caseId))
@@ -133,5 +176,6 @@ export function readableResults(repository: DomainRepository, workspace: DomainW
       '<div class="wb-actions"><a class="button" download href="/tacit/result.md?' + e(query) + '">下载可读报告（Markdown）</a><a class="button secondary" download href="/tacit/result.json?' + e(query) + '">下载结构化记录（JSON）</a></div>' +
       '<details><summary>原始修订与技术追溯</summary><p class="meta">' + e(result.id) + '<br>' + e(result.at) + '</p><p class="muted">结果中的原始草稿文字保持原样。后续核验与发布状态以上方独立记录为准。</p></details></article>'
     return index === 0 ? card : '<details class="wb-history"><summary>查看较早结果 · ' + e(result.at) + '</summary>' + card + '</details>'
-  }).join('') + '</section>'
+  }).join('')
+  return guitars + '<section id="output">' + (selectedResult ? records : '<details class="wb-history"><summary>历史详情 · ' + results.length + ' 条</summary>' + records + '</details>') + '</section>'
 }

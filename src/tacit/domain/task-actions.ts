@@ -8,6 +8,8 @@ import { eventCandidate } from './outcomes.ts'
 import { materialSnapshot } from './materials.ts'
 import { revisionChanges } from './impact.ts'
 import { currentSkillRequest } from '../skills/service.ts'
+import { revalidationItems } from './revalidation.ts'
+import type { Material } from '../execution/types.ts'
 
 export function continueDomainTask(runtime: Runtime, repository: DomainRepository, caseId: string, ticketId: string, reason: string) {
   return runtime.store.atomic(() => {
@@ -93,17 +95,34 @@ export function caseMaterialScopeRepair(repository: DomainRepository, caseId: st
 }
 
 export function investigationScopeChange(repository: DomainRepository, binding: import('./contracts.ts').TaskBinding) {
-  if (binding.role !== 'investigator' || binding.revalidationRevisionId) return
+  if (binding.role !== 'investigator') return
   const current = repository.latest(binding.caseId, binding.caseId)
   const mandate = repository.mandate((current?.value as { mandateId?: string })?.mandateId ?? '')
   const original = repository.mandate(binding.mandateId)
   if (!mandate?.active || !original?.active || !current || investigationHandoff(repository, binding.caseId, binding.ticketId)) return
   const previous = binding.sourceIds ?? original.sourceIds
   if (previous.some(id => !repository.sourceAllowed(mandate.id, id))) return
+  if (binding.revalidationRevisionId) {
+    const target = repository.revision(binding.revalidationRevisionId)
+    const snapshot = materialSnapshot(repository, binding.caseId, previous)
+    if (snapshot === binding.inputSnapshot || !target || target.caseId !== binding.caseId ||
+      repository.latest(binding.caseId, target.objectId)?.id !== target.id ||
+      !revalidationItems(repository, binding.caseId).some(item => item.revisionId === target.id)) return
+    const ids = new Set(previous)
+    for (const id of ids) {
+      const source = repository.latest(binding.caseId, id)
+      const replacements = source?.kind === 'material' ? (source.value as Material).supersededBy ?? [] : []
+      for (const replacement of replacements) if (repository.sourceAllowed(mandate.id, replacement)) ids.add(replacement)
+    }
+    const sourceIds = [...ids].sort()
+    return { expectedRevision: current.revision, sourceIds, sourceCount: sourceIds.length, addedSourceCount: sourceIds.length - previous.length,
+      revalidationRevisionId: target.id, basis: domainDigest([binding.assignmentId, target.id, materialSnapshot(repository, binding.caseId, sourceIds), sourceIds]),
+      reason: '所依赖的材料版本已变化，将衔接同一条结论的定向复核。原草稿与读取记录保留。' }
+  }
   const sourceIds = mandate.sourceIds.filter(id => repository.latest(binding.caseId, id)?.kind === 'material' && !(repository.latest(binding.caseId, id)?.value as { historical?: boolean }).historical && (previous.includes(id) || !original.sourceIds.includes(id))).sort()
   const added = sourceIds.filter(id => !previous.includes(id))
   if (!added.length && binding.inputSnapshot === materialSnapshot(repository, binding.caseId, previous)) return
-  return { expectedRevision: current.revision, sourceIds, sourceCount: sourceIds.length, addedSourceCount: added.length,
+  return { expectedRevision: current.revision, sourceIds, sourceCount: sourceIds.length, addedSourceCount: added.length, revalidationRevisionId: undefined,
     basis: domainDigest([binding.assignmentId, sourceIds, materialSnapshot(repository, binding.caseId, sourceIds)]),
     reason: added.length ? '已有新授权材料，原调查仍绑定旧来源；需按当前材料衔接调查。' : '原调查固定的材料内容已有变化，需按当前版本衔接调查。' }
 }

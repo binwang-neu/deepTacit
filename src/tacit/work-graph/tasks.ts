@@ -11,9 +11,10 @@ export const WorkTaskCommand = z.object({ key: z.string().min(1).max(160), caseI
   purpose: WorkPurposeSchema, note: z.string().trim().max(6000).default(''),
   sourceIds: z.array(z.string().min(1).max(200)).min(1).max(10000).optional(),
   revalidationRevisionId: z.string().min(1).max(200).optional(),
+  retryFromResultId: z.string().min(1).max(200).optional(),
   refinementRevisionId: z.string().min(1).max(200).optional(),
 }).strict()
-export function requestWorkTask(repository: DomainRepository, raw: unknown, continuation?: { ticketId: string; matterId: string }) {
+export function requestWorkTask(repository: DomainRepository, raw: unknown, continuation?: { ticketId: string; matterId: string; revalidationSourceIds?: string[] }) {
   const input = WorkTaskCommand.parse(raw)
   repository.assertWritable()
   return repository.toolWrite(input.caseId, 'work-task:' + input.key, input, () => {
@@ -23,6 +24,8 @@ export function requestWorkTask(repository: DomainRepository, raw: unknown, cont
     if (current?.kind !== 'case' || !parent?.active) throw new Error('Current case authorization or revision changed')
     if (input.sourceIds && (input.revalidationRevisionId || input.refinementRevisionId)) throw new Error('Exact target scope is inherited by the server')
     if (input.sourceIds?.some(id => !repository.sourceAllowed(parent.id, id))) throw new Error('Task sources exceed current authorization')
+    if (continuation?.revalidationSourceIds && (!input.revalidationRevisionId ||
+      continuation.revalidationSourceIds.some(id => !repository.sourceAllowed(parent.id, id)))) throw new Error('Revalidation continuation exceeds current authorization')
     const sources = input.sourceIds ? [...new Set(input.sourceIds)].sort() : parent.sourceIds
     if (input.revalidationRevisionId && input.refinementRevisionId) throw new Error('Choose revalidation or refinement, not both')
     const refinement = input.refinementRevisionId ? repository.revision(input.refinementRevisionId) : undefined
@@ -33,10 +36,14 @@ export function requestWorkTask(repository: DomainRepository, raw: unknown, cont
     const target = input.revalidationRevisionId ? revalidationTarget(repository, input.caseId, input.revalidationRevisionId)
       : refinement ? { revisionId: refinement.id, objectId: refinement.objectId, kind: refinement.kind, label: '知识论证',
         title: (refinement.value as { title?: string }).title ?? refinement.objectId, reasons: ['定向深化当前知识论证，不追溯修改旧核验结论'], paths: [] } : undefined
+    const retry = target && 'retry' in target ? target.retry : undefined
+    if (input.retryFromResultId && retry?.previousResultId !== input.retryFromResultId)
+      throw new Error('复核已提交或依据已变化，请回到受影响结果刷新。')
     if (input.revalidationRevisionId && input.purpose !== 'build_work_graph') throw new Error('定向复核须选择构建业务轨迹与决策依据')
-    const snapshot = materialSnapshot(repository, input.caseId, sources)
+    const fixedScope = continuation?.revalidationSourceIds
+    const snapshot = materialSnapshot(repository, input.caseId, fixedScope ?? sources)
     const requestIdentity = target ? domainDigest([refinement ? 'refinement-handoff.v1' : 'revalidation-handoff.v1', target.revisionId, snapshot, input.note,
-      target.paths.map(path => path.causeId).sort(), parent.sourceIds.slice().sort()]) : undefined
+      target.paths.map(path => path.causeId).sort(), fixedScope ? ['retained-scope', fixedScope] : parent.sourceIds.slice().sort()]) : undefined
     // Fresh form keys must not create duplicate investigation work for identical input.
     const duplicate = requestIdentity && repository.revisions(input.caseId).findLast(item => item.kind === 'case'
       && (item.value as { workRequest?: { identity?: string } }).workRequest?.identity === requestIdentity
@@ -58,7 +65,8 @@ export function requestWorkTask(repository: DomainRepository, raw: unknown, cont
       expectedRevision: input.expectedRevision, inputSnapshot: snapshot, actor: input.actor, origin: 'user',
       value: { ...(current.value as object), mandateId: parent.id, purpose: input.purpose,
         workRequest: { note: input.note, ...(continuation ? { continuation } : {}), ...(target ? { revalidationRevisionId: target.revisionId, identity: requestIdentity,
-          ...(refinement ? { targetPurpose: 'refinement' } : {}) } : {}) } },
+          ...(refinement ? { targetPurpose: 'refinement' } : {}),
+          ...(retry ? { retryFromResultId: retry.previousResultId } : {}) } : {}) } },
       event: { kind: 'investigation.requested', mandateId, source: 'user', actor: input.actor, summary: objective.slice(0, 2000) } })
   })
 }

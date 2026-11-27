@@ -1,6 +1,7 @@
 /** Browser/server shared links. Business content stays in the Harness main-panel seat. */
 export const TACIT_PANEL = 'deeptacit'
 export const WORKBENCH = '/tacit/workbench'
+export const REVALIDATION_HANDOFF = '/tacit/delegation/revalidation'
 export const workContinuationActions = new Set([
   '/tacit/tasks/continue', '/tacit/delegation/continue', '/tacit/skills/repair-and-continue',
   '/tacit/recovery/continue', '/tacit/recovery/continue-group', '/tacit/recovery/shared-coordinator',

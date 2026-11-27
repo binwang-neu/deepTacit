@@ -1,5 +1,5 @@
 import { wireRequest } from '../src/tacit/llm-protocol.ts'
-import { test, expect } from 'vitest'
+import { test, expect, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -168,6 +168,28 @@ test('only a validated host grant returns a retryable failure to Harness; the ad
     expect(attempts).toBe(2)
     expect(f.ledger.calls('case')[1]!.retryAuthorization).toBeUndefined()
   } finally { f.close() }
+})
+
+test('pre-connect failures retry through Harness and a burst holds the same route without sending another request', async () => {
+  let attempts = 0, now = Date.now()
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+  const f = fixture(async () => {
+    if (++attempts < 3) throw new TypeError('connect failed', { cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } })
+    return response([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '恢复完成' }] }])
+  })
+  try {
+    f.host.authorizeTransientRecovery = vi.fn(() => false)
+    await expect(collect(f.adapter)).rejects.toMatchObject({ failure: { code: 'UPSTREAM' } })
+    now += 8000
+    await expect(collect(f.adapter)).rejects.toMatchObject({ failure: { code: 'UPSTREAM', providerRetryAfterMs: 25_000 } })
+    await expect(collect(f.adapter, { ...options(), sessionId: SessionId('different-worker') })).rejects.toMatchObject({ failure: { code: 'UPSTREAM' } })
+    expect(attempts).toBe(2)
+    expect(f.host.authorizeTransientRecovery).not.toHaveBeenCalled()
+    expect(f.ledger.calls('case').map(call => [call.state, call.inputTokens, call.outputTokens])).toEqual([['rejected', 0, 0], ['rejected', 0, 0]])
+    now += 25_001
+    await expect(collect(f.adapter)).resolves.toContainEqual(expect.objectContaining({ type: 'text-delta', text: '恢复完成' }))
+    expect(f.ledger.calls('case').map(call => call.state)).toEqual(['rejected', 'rejected', 'settled'])
+  } finally { clock.mockRestore(); f.close() }
 })
 
 test('JSON response disconnect retains the network code for the existing bounded recovery policy and records actual request size', async () => {

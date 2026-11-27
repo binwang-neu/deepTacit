@@ -3,7 +3,7 @@ import { attachKnowledgeManagement } from './knowledge-management.ts'
 import { syncWorkbenchContent } from './workbench-refresh.ts'
 import { restoreConversationLogos } from './conversation-branding.ts'
 export { restoreConversationLogos } from './conversation-branding.ts'
-import { WORKBENCH, workContinuationActions, workspaceTarget } from '../tacit/platform-navigation.ts'
+import { REVALIDATION_HANDOFF, WORKBENCH, workContinuationActions, workspaceTarget } from '../tacit/platform-navigation.ts'
 import { attachWorkCanvas } from './work-graph.ts'
 import { attachSkillCompilation } from './skill-compilation.ts'
 import { isWorkbenchStatus, renderWorkbenchStatus } from '../tacit/workbench-status.ts'
@@ -235,7 +235,9 @@ export function attachOutputWorkspace(document: Document) {
     for (const item of results.querySelectorAll<HTMLElement>('[data-output-view]')) { const [kind, mode] = item.dataset.outputView!.split(':'); item.setAttribute('aria-pressed', String(modes[kind!] === mode)) }
     let visible = 0
     for (const card of results.querySelectorAll<HTMLElement>('[data-knowledge-state]')) {
-      card.hidden = (card.dataset.knowledgeLifecycle ?? 'active') !== lifecycle || (filter === 'verified' ? card.dataset.knowledgeState !== 'verified' : filter === 'partial' && card.dataset.knowledgeState === 'verified') || !(card.dataset.knowledgeSearch ?? '').toLocaleLowerCase().includes(search.toLocaleLowerCase())
+      const matchesFilter = filter === 'verified' ? card.dataset.knowledgeState === 'verified'
+        : filter !== 'partial' || card.hasAttribute('data-knowledge-needs-supplement')
+      card.hidden = (card.dataset.knowledgeLifecycle ?? 'active') !== lifecycle || !matchesFilter || !(card.dataset.knowledgeSearch ?? '').toLocaleLowerCase().includes(search.toLocaleLowerCase())
       if (!card.hidden) visible++
     }
     for (const button of results.querySelectorAll<HTMLElement>('[data-knowledge-lifecycle-filter]')) button.setAttribute('aria-pressed', String(button.dataset.knowledgeLifecycleFilter === lifecycle))
@@ -269,7 +271,9 @@ export function attachOutputWorkspace(document: Document) {
       if (field) {
         // Append to an existing unsent message. Selecting knowledge never sends it or overwrites a draft.
         field.value = [field.value, button.dataset.tacitUseKnowledge].filter(Boolean).join('\n\n')
-        field.dispatchEvent(new child.Event('input', { bubbles: true })); toggleChat(true, true)
+        field.dispatchEvent(new child.Event('input', { bubbles: true }))
+        if (button.hasAttribute('data-tacit-supplement-in-chat')) button.closest<HTMLDialogElement>('dialog.dt-drawer')?.close()
+        toggleChat(true, true)
       }
     }
     apply()
@@ -416,6 +420,10 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
     let id: string; try { id = decodeURIComponent(hash.slice(1)) } catch { return }
     const node = Array.from(content.querySelectorAll<HTMLElement>('[id]')).find(item => item.id === id)
     if (!node) return
+    if (id === 'knowledge-management' && node.hasAttribute('popover') && typeof node.showPopover === 'function') {
+      if (!node.matches(':popover-open')) node.showPopover()
+      return
+    }
     for (let parent = node.parentElement; parent && parent !== content; parent = parent.parentElement) if (parent.tagName === 'DETAILS') (parent as HTMLDetailsElement).open = true
     node.scrollIntoView?.({ block: 'start' })
     if (['skill-draft-history', 'business-skills'].includes(id)) {
@@ -490,6 +498,25 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
       return false
     } finally { if (flight === request) flight = undefined }
   }
+  const refreshProgress = () => {
+    if (!target || continuingWork || flight) return
+    if (dirty()) { hint('请先提交或清空侧栏中尚未保存的内容，再刷新进度。'); return }
+    const current = new URL(target)
+    hint('正在刷新进度…')
+    void load(current, title.textContent || '当前工作', true).then(loaded => {
+      if (!alive || target !== current.href || loaded === undefined) return
+      if (loaded) {
+        hint('进度已刷新。', 2500)
+        content.querySelector<HTMLElement>('a[data-tacit-refresh-progress], form[data-tacit-refresh-progress] button[type="submit"]')?.focus({ preventScroll: true })
+      } else hint('暂时无法刷新进度，请稍后重试。')
+    })
+  }
+  const submitRefresh = (event: SubmitEvent) => {
+    const form = event.target
+    if (event.defaultPrevented || !(form instanceof child.HTMLFormElement) || !form.matches('form[data-tacit-refresh-progress]') || form.method !== 'get' || !target) return
+    event.preventDefault()
+    refreshProgress()
+  }
   const clicked = (event: MouseEvent) => {
     if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
     const element = event.target as Element | null
@@ -505,14 +532,7 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
     if (!url) return
     if (content.contains(link) && link.hasAttribute('data-tacit-refresh-progress') && target) {
       event.preventDefault()
-      if (continuingWork || flight) return
-      const current = new URL(target)
-      hint('正在刷新进度…')
-      void load(current, '当前工作', true).then(loaded => {
-        if (!alive || target !== current.href || loaded === undefined) return
-        if (loaded) clearHint()
-        else hint('暂时无法刷新进度，请稍后重试。')
-      })
+      refreshProgress()
       return
     }
     event.preventDefault(); trigger = link
@@ -545,7 +565,7 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
   const closed = () => {
     if (dialog.open) return
     onNavigate?.(child.location.pathname + child.location.search + child.location.hash)
-    if (trigger?.isConnected) trigger.focus({ preventScroll: true })
+    if (trigger?.isConnected && !document.activeElement?.closest('#dt-conversation-panel')) trigger.focus({ preventScroll: true })
   }
   const graphKeys = (event: KeyboardEvent) => { if (event.key === 'Escape' && graphHost && dialog.open) { event.preventDefault(); dialog.close() } }
   const searchMaterials = (event: Event) => {
@@ -589,19 +609,21 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
     if (event.defaultPrevented || !(form instanceof child.HTMLFormElement) || !content.contains(form) || form.method !== 'post' || !target) return
     const action = new URL(form.action, child.location.href)
     const current = new URL(target)
-    if (current.searchParams.get('view') !== 'progress' || action.protocol !== child.location.protocol || action.host !== child.location.host
-      || action.username || action.password || action.search || action.hash || !workContinuationActions.has(action.pathname)) return
+    const revalidation = action.pathname === REVALIDATION_HANDOFF
+    if ((revalidation ? !['results', 'advanced'].includes(current.searchParams.get('view') ?? '')
+      : current.searchParams.get('view') !== 'progress' || !workContinuationActions.has(action.pathname))
+      || action.protocol !== child.location.protocol || action.host !== child.location.host || action.username || action.password || action.search || action.hash) return
     event.preventDefault()
     if (continuingWork || flight || !form.checkValidity()) return
     const body = new URLSearchParams([...new child.FormData(form)].map(([name, value]) => [name, String(value)]))
     const caseId = current.searchParams.get('case')
     if (!caseId || body.get('caseId') !== caseId) { hint('事项已变化，请刷新进度后重新检查。'); return }
     const scopeOnly = action.pathname === '/tacit/delegation/continue' && body.get('scopeOnly') === 'true'
-    const completed = scopeOnly ? '材料范围已恢复' : '续跑请求已提交'
+    const completed = revalidation ? '复核已交给主 Agent' : scopeOnly ? '材料范围已恢复' : '续跑请求已提交'
     continuingWork = true
     const buttons = Array.from(form.querySelectorAll<HTMLButtonElement>('button[type="submit"]:not(:disabled)'))
     buttons.forEach(button => { button.disabled = true })
-    hint(scopeOnly ? '正在恢复材料范围…' : '正在提交续跑请求…')
+    hint(revalidation ? '正在委托复核…' : scopeOnly ? '正在恢复材料范围…' : '正在提交续跑请求…')
     let accepted = false
     let failure = '未能确认提交结果，请先刷新进度核对。'
     try {
@@ -609,17 +631,21 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
         headers: { Accept: 'application/json', 'x-tacit-request': '1' }, body })
       const json = (response.headers.get('content-type') ?? '').includes('application/json') ? await response.json() : undefined
       if (response.status === 401) failure = '登录已失效，请重新登录后核对进度。'
-      else if (response.status === 403) failure = '当前账号无权提交此项续跑。'
+      else if (response.status === 403) failure = revalidation ? '当前账号无权委托复核。' : '当前账号无权提交此项续跑。'
       else if (response.status === 400 && typeof json?.error === 'string' && json.error) failure = json.error
       if (!response.ok || json?.caseId !== caseId) throw new Error(failure)
       accepted = true
       if (!alive || target !== current.href || !content.contains(form)) return
       form.reset()
       hint(completed + '，正在刷新进度…')
-      const refreshed = await load(current, '当前工作', true)
+      const refreshed = await load(current, revalidation ? title.textContent || '成果复核' : '当前工作', true)
+      if (revalidation && alive) {
+        const overview = WORKBENCH + '?' + new URLSearchParams({ case: caseId, view: 'overview' })
+        void syncWorkbenchContent(document, overview, new AbortController().signal, () => alive).catch(() => {})
+      }
       if (alive && target === current.href && refreshed !== undefined) {
         if (refreshed) hint(completed + '。', 5000)
-        else hint(completed + '。进度暂未刷新，请点“刷新进度”。')
+        else hint(completed + (revalidation ? '。重新打开复核清单可查看进度。' : '。进度暂未刷新，请点“刷新进度”。'))
       }
     } catch {
       if (alive && target === current.href && content.contains(form)) hint(failure)
@@ -629,6 +655,7 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
     }
   }
   content.addEventListener('submit', submitContinuation)
+  content.addEventListener('submit', submitRefresh)
   content.addEventListener('submit', saveReception)
   content.addEventListener('submit', searchMaterials)
   const sourcesChanged = () => {
@@ -650,6 +677,6 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
   }
   return {
     isInteracting: () => dialog.open || !!flight || dirty(),
-    cleanup: () => { content.removeEventListener('submit', submitContinuation); content.removeEventListener('submit', saveReception); content.removeEventListener('submit', searchMaterials); alive = false; flight?.abort(); clearTimeout(cue); clearHint(); release(); releaseMatterOrder(); releaseOutputs(); releaseComposer(); releaseKnowledge(); releaseSourceReceipts(); document.removeEventListener('tacit:sources-updated', sourcesChanged); document.removeEventListener('click', clicked); document.removeEventListener('keydown', graphKeys); dialog.removeEventListener('close', closed); if (dialog.open) dialog.close(); restoreDrawer(); home.remove(); drawerStyle.remove() },
+    cleanup: () => { content.removeEventListener('submit', submitContinuation); content.removeEventListener('submit', submitRefresh); content.removeEventListener('submit', saveReception); content.removeEventListener('submit', searchMaterials); alive = false; flight?.abort(); clearTimeout(cue); clearHint(); release(); releaseMatterOrder(); releaseOutputs(); releaseComposer(); releaseKnowledge(); releaseSourceReceipts(); document.removeEventListener('tacit:sources-updated', sourcesChanged); document.removeEventListener('click', clicked); document.removeEventListener('keydown', graphKeys); dialog.removeEventListener('close', closed); if (dialog.open) dialog.close(); restoreDrawer(); home.remove(); drawerStyle.remove() },
   }
 }

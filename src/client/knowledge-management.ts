@@ -3,7 +3,23 @@ export function attachKnowledgeManagement(document: Document) {
   const child = document.defaultView
   if (!child) return () => {}
   const busy = new WeakSet<HTMLFormElement>()
+  const readingPositions = new WeakMap<HTMLElement, { drawer: HTMLElement; top: number }>()
   let alive = true
+  const rememberReadingPosition = (event: Event) => {
+    const popup = event.target
+    if (!(popup instanceof child.HTMLElement) || popup.id !== 'knowledge-management' || (event as ToggleEvent).newState !== 'open') return
+    const drawer = popup.closest<HTMLElement>('.dt-drawer-content')
+    if (drawer) readingPositions.set(popup, { drawer, top: drawer.scrollTop })
+  }
+  const focusPopup = (event: Event) => {
+    const popup = event.target
+    if (!(popup instanceof child.HTMLElement) || popup.id !== 'knowledge-management') return
+    const open = (event as ToggleEvent).newState === 'open'
+    if (open) popup.querySelector<HTMLButtonElement>('[popovertargetaction=hide]')?.focus({ preventScroll: true })
+    const position = readingPositions.get(popup)
+    if (position) position.drawer.scrollTop = position.top
+    if (!open) readingPositions.delete(popup)
+  }
   const submitted = (event: SubmitEvent) => {
     const form = event.target as HTMLFormElement
     if (!form.matches('form[data-tacit-knowledge-manage]')) return
@@ -15,7 +31,8 @@ export function attachKnowledgeManagement(document: Document) {
     if (!caseId || caseId !== here.searchParams.get('case')) return
     busy.add(form)
     const section = form.closest('.dt-knowledge-management')!, message = section.querySelector<HTMLElement>('[data-knowledge-action-status]')
-    const buttons = Array.from(section.querySelectorAll<HTMLButtonElement>('button'))
+    const focusInside = section.contains(document.activeElement)
+    const buttons = Array.from(section.querySelectorAll<HTMLButtonElement>('button[type=submit]'))
     buttons.forEach(button => button.disabled = true)
     if (message) message.textContent = '正在保存…'
     void (async () => {
@@ -31,9 +48,23 @@ export function attachKnowledgeManagement(document: Document) {
         if (parsed.querySelector('script,iframe,object,embed,base,meta,link,style') || Array.from(parsed.querySelectorAll('*')).some(node => Array.from(node.attributes).some(a=>/^on/i.test(a.name) || a.name === 'srcdoc' || ['href','src','action','formaction'].includes(a.name) && /^\s*(javascript|data|vbscript):/i.test(a.value)))) throw new Error('返回内容无效')
         const next = parsed.querySelector<HTMLElement>('#knowledge-detail')!, current = form.closest('#knowledge-detail')
         if (!next || next.dataset.knowledgeObject !== result.knowledgeObjectId || !current) throw new Error('知识对象已变化，请重新打开')
-        const status = next.querySelector('[data-knowledge-action-status]')
-        if (status) status.textContent = result.state === 'active' ? '已恢复到当前知识' : result.state === 'archived' ? '已归档，可在“已归档”中恢复' : '已删除，可在“已删除”中恢复'
-        current.replaceWith(document.importNode(next, true))
+        const saved = result.state === 'active' ? '已恢复到当前知识' : result.state === 'archived' ? '已归档，可在“已归档”中恢复' : '已删除，可在“已删除”中恢复'
+        const actions = section.querySelector('.dt-knowledge-management-actions')
+        const nextActions = next.querySelector('.dt-knowledge-management-actions')
+        if (actions && nextActions) {
+          actions.replaceChildren(...Array.from(nextActions.childNodes).map(node => document.importNode(node, true)))
+          const currentLabel = current.querySelector('.eyebrow'), nextLabel = next.querySelector('.eyebrow')
+          if (currentLabel && nextLabel) currentLabel.textContent = nextLabel.textContent
+          const verify = current.querySelector<HTMLElement>('#knowledge-verify')
+          if (verify) verify.hidden = result.state !== 'active'
+          if (message) message.textContent = saved
+          if (focusInside && section.matches(':popover-open') && document.activeElement === document.body)
+            section.querySelector<HTMLButtonElement>('[popovertargetaction=hide]')?.focus({ preventScroll: true })
+        } else {
+          const status = next.querySelector('[data-knowledge-action-status]')
+          if (status) status.textContent = saved
+          current.replaceWith(document.importNode(next, true))
+        }
         const list = document.querySelector('[data-output-list="knowledge"]'), incoming = parsed.querySelector('[data-knowledge-list-response]')!
         if (list) list.replaceChildren(...Array.from(incoming.childNodes).map(node=>document.importNode(node,true)))
         const graph = document.querySelector('[data-output-graph="knowledge"]'), nextGraph = parsed.querySelector('[data-knowledge-graph-response]')
@@ -45,5 +76,12 @@ export function attachKnowledgeManagement(document: Document) {
     })()
   }
   document.addEventListener('submit', submitted)
-  return () => { alive = false; document.removeEventListener('submit', submitted) }
+  document.addEventListener('beforetoggle', rememberReadingPosition, true)
+  document.addEventListener('toggle', focusPopup, true)
+  return () => {
+    alive = false
+    document.removeEventListener('submit', submitted)
+    document.removeEventListener('beforetoggle', rememberReadingPosition, true)
+    document.removeEventListener('toggle', focusPopup, true)
+  }
 }

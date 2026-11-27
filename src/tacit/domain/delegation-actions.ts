@@ -11,6 +11,7 @@ import { currentDelegation, delegationForEvent, delegationGoal, delegationRoutin
 import { localSourceStatus } from './local-sources.ts'
 import { caseNamingOpportunity } from './case-naming.ts'
 import { observationAcquisition, type Observation } from './observations.ts'
+import { handedOffReviews, readyHandoffReviews, revalidationHandoff, reviewHandoffTargets } from './revalidation-handoff.ts'
 
 export function delegationActions(repository: DomainRepository, eventId: string, runtime?: Runtime, ledger?: BudgetLedger) {
   const context = delegationForEvent(repository, eventId, true), caseId = context.event.caseId
@@ -18,6 +19,7 @@ export function delegationActions(repository: DomainRepository, eventId: string,
   const latest = [...new Map(history.map(item => [item.objectId, item])).values()]
   const current = latest.filter(item => history.indexOf(item) >= goal.index)
   const actionEventId = repository.store.db.prepare("SELECT id FROM tacit_domain_event WHERE case_id=? AND json_extract(value,'$.kind')='delegation.submitted' ORDER BY rowid DESC LIMIT 1").get(caseId)?.id as string | undefined
+  const handoffEvent = reviewHandoffTargets(repository.objectRevision(caseId, context.event.objectId, context.event.revision))
   const requests = current.filter(item => ['skill_request', 'skill_check_request', 'skill_trial_request', 'skill_judgment_request'].includes(item.kind))
   const routeFailures = new Map(delegationRoutingBlockers(repository, caseId).map(item => [item.triggerId, item]))
   const retryableRoute = (failure: { code: string; basis?: string }, triggerId: string) => failure.code === 'engine_policy_changed' || !!runtime && !runtime.store.settings().paused && !!runtime.store.triggers.get(triggerId) && ['paused', 'routing_failed', 'engine_not_accepted'].includes(failure.code) && failure.basis !== delegationRoutingBasis(runtime, triggerId)
@@ -154,9 +156,12 @@ export function delegationActions(repository: DomainRepository, eventId: string,
   const mentioned = new Set(stalled.flatMap(task => repository.store.tickets.get(task.ticketId)!.assignments.at(-1)!.report!.summary.match(/rev-[a-f0-9]{64}/g) ?? []))
   const repair = (repository.latest(caseId, caseId)?.value as { caseScopeRepair?: CaseScopeRepairReceipt } | undefined)?.caseScopeRepair
   const scopeRepair = history.slice(goal.index).some(item => item.id === repair?.blockedRequestRevisionId) ? repair : undefined
-  const targets = revalidationItems(repository, caseId).filter(item => (mentioned.has(item.revisionId) || observedTargets.has(item.revisionId)
-    || item.revisionId === scopeRepair?.targetRevisionId)
-    && (['knowledge', 'artifact'].includes(item.kind) || item.revisionId === scopeRepair?.targetRevisionId)
+  const revalidation = revalidationItems(repository, caseId)
+  const authorized = handedOffReviews(history, goal.index)
+  const handoffIds = new Set(authorized.map(target => target.revisionId))
+  const targets = revalidation.filter(item => (mentioned.has(item.revisionId) || observedTargets.has(item.revisionId)
+    || item.revisionId === scopeRepair?.targetRevisionId || handoffIds.has(item.revisionId))
+    && (['knowledge', 'artifact'].includes(item.kind) || item.revisionId === scopeRepair?.targetRevisionId || handoffIds.has(item.revisionId))
     && repository.latest(caseId, item.objectId)?.id === item.revisionId)
   for (const target of targets) {
     const request = history.findLast(item => revalidationRequest(repository, item)?.id === target.revisionId)
@@ -164,6 +169,7 @@ export function delegationActions(repository: DomainRepository, eventId: string,
     const existing = triggerId && repository.store.tickets.list().find(ticket => ticket.origin.triggerId === triggerId)
     if (existing) continue
     const rebuild = !!request && request.id === scopeRepair?.blockedRequestRevisionId && target.revisionId === scopeRepair.targetRevisionId
+    if (!request && handoffIds.has(target.revisionId) && !rebuild) continue
     const failure = triggerId ? routeFailures.get(triggerId) : undefined
     if (failure && !rebuild && !retryableRoute(failure, triggerId!)) continue
     const actions = observedTargets.has(target.revisionId) || rebuild ? nextActions.unshift.bind(nextActions) : nextActions.push.bind(nextActions)
@@ -172,6 +178,18 @@ export function delegationActions(repository: DomainRepository, eventId: string,
     else if (actionEventId || observedTargets.has(target.revisionId)) actions({ tool: 'tacit_advance', arguments: {
       eventId: observedTargets.has(target.revisionId) ? context.event.id : actionEventId, action: 'revalidate', targetRevisionId: target.revisionId,
       message: '已定位原对象，正在衔接确切目标和变化材料的定向复核。' }, reason: rebuild ? '材料授权范围已恢复；使用当前授权重建未派发的原定向复核。' : '确切目标尚未绑定复核请求；创建正式交接，由独立会话核读原文。' })
+  }
+  if (actionEventId && authorized.length) {
+    const plan = revalidationHandoff(repository, caseId, revalidation)
+    const receipts = new Map(history.slice(goal.index).flatMap(item =>
+      (reviewHandoffTargets(item) ?? []).map(target => [domainDigest(target), item.id] as const)))
+    const reviews = readyHandoffReviews(plan, handoffEvent ?? authorized)
+      .filter(target => !nextActions.some(item => item.tool === 'tacit_advance' && item.arguments.targetRevisionId === target.revisionId))
+      .map(target => ({ tool: 'tacit_advance', arguments: { eventId: actionEventId, action: 'revalidate', targetRevisionId: target.revisionId,
+        handoffRevisionId: receipts.get(domainDigest(target)), message: '正在按当前修订安排定向复核。' },
+      reason: '用户已委托此确切修订。先核读变化原文，沿原对象提交并独立核验。' }))
+    if (handoffEvent) nextActions.unshift(...reviews)
+    else nextActions.push(...reviews)
   }
   if (actionEventId && runtime && ledger) for (const plan of blockedTaskContinuations(runtime, repository, ledger, caseId)) {
     if (!plan.scopeChange || plan.blocked) continue

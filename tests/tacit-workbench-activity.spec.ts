@@ -150,9 +150,9 @@ test('live review counts use exact pinned targets, survive interruption and dist
   expect(activities()[0]?.verificationProgress).toMatchObject({ procedure: { saved: 144, total: 160 }, rules: { saved: 1, total: 1 }, submitted: false })
   expect(isWorkbenchStatus(status())).toBe(true)
   let doc = new JSDOM(renderCurrentWorkStatus(status())).window.document
-  expect(doc.querySelector('.dt-work-card > [data-tacit-verification-progress] progress')?.getAttribute('value')).toBe('144')
+  expect(doc.querySelector('.dt-work-card [data-tacit-verification-progress] progress')?.getAttribute('value')).toBe('144')
   expect(doc.querySelector('progress')?.getAttribute('max')).toBe('160')
-  expect(doc.querySelector('.dt-work-card > [data-tacit-verification-progress]')?.textContent).toContain('尚未最终提交')
+  expect(doc.querySelector('.dt-work-card [data-tacit-verification-progress]')?.textContent).toContain('尚未最终提交')
   expect(doc.querySelector('.dt-work-card details')).toBeNull()
   expect(doc.querySelector('.dt-work-detail')?.getAttribute('data-tacit-drawer')).toBe('当前工作')
   value.procedureChecks = nodes.map(item => ({ targetId: 'flow:node:' + item.id }))
