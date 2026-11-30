@@ -1,3 +1,4 @@
+import { enterpriseSourceReadable } from './enterprise-grants.ts'
 import { assertCaseRunning } from './case-control-state.ts'
 import { controlCase, caseControlStatus } from './case-control.ts'
 import { currentDelegation } from './delegation.ts'
@@ -43,7 +44,7 @@ const materialMediaTypes: Record<string, string> = {
   mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4',
 }
 function materialDisposition(source: Material, inline: boolean): string {
-  const kind = source.kind.toLowerCase(), extension = /^[a-z0-9]{1,10}$/.test(kind) ? kind : 'bin'
+  const kind = source.enterprise ? 'json' : source.kind.toLowerCase(), extension = /^[a-z0-9]{1,10}$/.test(kind) ? kind : 'bin'
   const basename = source.title.replaceAll('\\', '/').split('/').at(-1)!.normalize('NFC')
     .replace(/[\x00-\x1f\x7f<>:"|?*]/g, '-').replace(/[ .]+$/g, '').replace(/^\.+/, '')
   const stem = basename.replace(/\.[a-z0-9]{1,10}$/i, '').slice(0, 180).trim() || source.hash
@@ -186,12 +187,13 @@ export function domainHttp(ctx: Context, runtime: Runtime, repository: DomainRep
       } else if (request.method === 'GET' && url.pathname === '/tacit/api/material') {
         const revision = repository.revision(url.searchParams.get('revision') ?? '')
         if (!revision || revision.kind !== 'material' || revision.caseId !== url.searchParams.get('case')) throw new Error('Unknown case material revision')
+        if (!enterpriseSourceReadable(repository, revision.caseId, revision.objectId)) { response.writeHead(403); response.end('企业来源授权已撤销'); return }
         const source = revision.value as Material, bytes = readFileSync(source.blob)
         if (bytesHash(bytes) !== source.hash) throw new Error('Original snapshot digest mismatch')
         const raster: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' }
         const inline = url.searchParams.get('display') === 'image'
         if (inline && (!raster[source.kind.toLowerCase()] || bytes.byteLength > 20 * 1024 * 1024)) throw new Error('This original is not an inline raster image; download the fixed snapshot instead')
-        response.setHeader('Content-Type', inline ? raster[source.kind.toLowerCase()]! : materialMediaTypes[source.kind.toLowerCase()] ?? 'application/octet-stream')
+        response.setHeader('Content-Type', inline ? raster[source.kind.toLowerCase()]! : materialMediaTypes[source.enterprise ? 'json' : source.kind.toLowerCase()] ?? 'application/octet-stream')
         response.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'self'")
         response.setHeader('Content-Disposition', materialDisposition(source, inline))
         response.setHeader('X-Content-Type-Options', 'nosniff')

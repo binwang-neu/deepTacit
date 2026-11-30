@@ -100,6 +100,24 @@ test('result updates preserve expanded historical Skills and unsaved matter edit
   expect(document.querySelector('form')).toBe(form); expect(document.activeElement).toBe(input); expect(input.value).toBe('未提交标题')
 })
 
+test('one live snapshot updates both material counts without replacing either link', async () => {
+  const page = (count: number) => '<header class="dt-topbar"><a class="dt-sources-link" href="?view=materials" aria-label="信息源，' + count +
+    ' 份材料"><span data-tacit-material-count>' + count + '</span></a></header>' + results('<footer class="dt-output-foot">' +
+      '<a href="?view=materials"><span>已关联 <span data-tacit-material-count>' + count + '</span> 份材料</span></a></footer>')
+  document.body.innerHTML = page(179)
+  const header = document.querySelector('.dt-sources-link')
+  const footer = document.querySelector<HTMLAnchorElement>('.dt-output-foot a')!
+  footer.focus()
+  vi.mocked(fetch).mockResolvedValue(reply(snapshot(page(181))))
+  expect(await sync()).toBe('after')
+  expect(document.querySelector('.dt-sources-link')).toBe(header)
+  expect(header?.textContent).toBe('181')
+  expect(header?.getAttribute('aria-label')).toBe('信息源，181 份材料')
+  expect(document.querySelector('.dt-output-foot a')).toBe(footer)
+  expect(footer.textContent).toBe('已关联 181 份材料')
+  expect(document.activeElement).toBe(footer)
+})
+
 test('a focused card waits until focus leaves, while unrelated results update immediately', async () => {
   document.body.innerHTML = results('<article id="reading"><a href="#same">旧状态</a></article><article id="other">旧成果</article>')
   const link = document.querySelector('a')!; link.focus()

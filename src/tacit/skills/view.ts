@@ -47,11 +47,11 @@ export function skillSection(repository: DomainRepository, caseId: string, token
         (item.qualification && spec ? qualificationSummary(item.qualification, spec) : '<p>草案状态：请核对下方独立核验、行为评测与人工批准记录。</p>') + value.blockers.map(blocker => '<p class="meta">' + e(blocker) + '</p>').join('') +
         '<p class="meta">编制 Session：' + e(item.actor) + '<br>包摘要：' + e(value.bundleDigest) + '</p>' +
         (item.procedure ? '<p>结构化规程：' + item.procedure.flows.map(flow => e(flow.id) + ' · ' + flow.nodes + ' 个节点 · ' + flow.branches + ' 条关系 · ' + flow.waits + ' 处等待 · ' + flow.escalations + ' 处升级 · ' + flow.paths + ' 条评测路径').join('<br>') + '</p>'
-          + '<a href="/tacit/api/skills/procedure?case=' + encodeURIComponent(caseId) + '&amp;candidate=' + encodeURIComponent(item.id) + '">查看规程、证据版本与路径要求（JSON）</a>'
+          + '<a class="button secondary" href="/tacit/api/skills/procedure?case=' + encodeURIComponent(caseId) + '&amp;candidate=' + encodeURIComponent(item.id) + '">查看规程、证据版本与路径要求（JSON）</a>'
           : '<p class="muted">历史草案：没有结构化规程，继续保留可读；新发布前需重新编制。</p>') +
         (value.schema === 'deeptacit.skill-candidate.v2' && value.outputDigest
-          ? '<p class="meta">输出方式：' + value.outputMode + ' · 交付计划摘要：' + e(value.deliveryPlanDigest ?? '') + '</p><a download href="/tacit/api/skills/output.tar.gz?case=' + encodeURIComponent(caseId) + '&amp;candidate=' + encodeURIComponent(item.id) + '">下载 ' + value.outputMode + ' 草案输出（仅供隔离试用）</a>'
-          : '<a download href="/tacit/api/skills/draft.tar.gz?case=' + encodeURIComponent(caseId) + '&amp;candidate=' + encodeURIComponent(item.id) + '">下载历史草案包（仅供隔离试用）</a>') + publishForm +
+          ? '<p class="meta">输出方式：' + value.outputMode + ' · 交付计划摘要：' + e(value.deliveryPlanDigest ?? '') + '</p><a class="button secondary" download href="/tacit/api/skills/output.tar.gz?case=' + encodeURIComponent(caseId) + '&amp;candidate=' + encodeURIComponent(item.id) + '">下载 ' + value.outputMode + ' 草案输出（仅供隔离试用）</a>'
+          : '<a class="button secondary" download href="/tacit/api/skills/draft.tar.gz?case=' + encodeURIComponent(caseId) + '&amp;candidate=' + encodeURIComponent(item.id) + '">下载历史草案包（仅供隔离试用）</a>') + publishForm +
         (!repository.readOnly() && item.current && !item.needsRevalidation ? '<form method="post" action="/tacit/skills/check">' + hidden('token', token) + hidden('key', randomUUID()) +
           hidden('caseId', caseId) + hidden('candidateRevisionId', item.id) + hidden('expectedDigest', item.digest) +
           '<label>核验申请人<input name="actor" required maxlength="200"></label><button>独立核验全部规则' + (item.procedure ? '与规程' : '') + '（调用 AI）</button></form>' +
@@ -66,7 +66,7 @@ export function skillSection(repository: DomainRepository, caseId: string, token
     (skills.trialRequests.length ? '<h3>独立试用</h3><p>已提交 ' + skills.trialRequests.length + ' 次试用，已记录 ' + skills.trials.length + ' 份输出。试用输出不等于评测通过；独立评分见冻结评测区。</p>' +
       skills.trials.map(item => { const value = item.value as { mode: string; output: string; limitations: string[]; gapHandling?: TrialGapHandling }; return '<details><summary>' + (value.mode === 'loaded' ? '已装载技能' : '未装载对照') + (hasSimulatedGaps(value.gapHandling) ? ' · 模拟补位验证，待真实依据' : value.gapHandling ? ' · 业务信息缺口已标记' : '') + (evaluations.suites.some(suite => suite.pairs.some(pair => (pair.loadedTrialRevisionId === item.id || pair.baselineTrialRevisionId === item.id) && pair.judgmentRevisionId)) ? ' · 已独立评分（见评测报告）' : ' · 未评分') + (item.needsRevalidation ? ' · 依据变化，需重测' : '') + '</summary>' + (value.gapHandling ? '<pre>' + e(renderTrialGaps(value.gapHandling)) + '</pre>' : '') + '<pre>' + e(value.output) + '</pre>' +
         '<p>' + e(value.limitations.join('；')) + '</p><p class="meta">消费者 Session：' + e(item.actor) + '</p></details>' }).join('') +
-      '<a href="/tacit/api/skills/trials?case=' + encodeURIComponent(caseId) + '" download="deeptacit-skill-trials.json">下载试用轨迹与实际调用状态</a>' : '') +
+      '<a class="button secondary" href="/tacit/api/skills/trials?case=' + encodeURIComponent(caseId) + '" download="deeptacit-skill-trials.json">下载试用轨迹与实际调用状态</a>' : '') +
     (skills.checkRequests.length ? '<h3>独立规则核验</h3><p>已申请 ' + skills.checkRequests.length + ' 次，已记录 ' + skills.checks.length + ' 份核验。</p>' + skills.checks.map(item => {
       const value = item.value as { status: string; checks: { ruleId: string; verdict: string; rationale: string; gaps: string[] }[]; procedureChecks?: { targetId: string; verdict: string; rationale: string; gaps: string[] }[];
         gapChecks?: { questionId: string; verdict: string; rationale: string }[] }
@@ -82,6 +82,6 @@ export function skillSection(repository: DomainRepository, caseId: string, token
         '<form method="post" action="/tacit/skills/judgment">' + hidden('token', token) + hidden('key', randomUUID()) + hidden('caseId', caseId) + hidden('suiteRevisionId', suite.suiteRevisionId) +
         hidden('loadedTrialRevisionId', pair.loadedTrialRevisionId!) + hidden('baselineTrialRevisionId', pair.baselineTrialRevisionId!) +
         '<p>' + e(pair.scenarioId) + ' · 第 ' + pair.repetition + ' 次</p><label>申请人<input name="actor" required maxlength="200"></label><button>独立评判这组输出（调用 AI）</button></form>').join('') + '</details>').join('') +
-      '<a href="/tacit/api/skills/evaluations?case=' + encodeURIComponent(caseId) + '" download="deeptacit-skill-evaluations.json">下载评测报告与缺失项</a>' : '') +
-    '<a href="/tacit/api/skills?case=' + encodeURIComponent(caseId) + '" download="deeptacit-skills.json">下载技能状态与修订记录（JSON）</a></article>'
+      '<a class="button secondary" href="/tacit/api/skills/evaluations?case=' + encodeURIComponent(caseId) + '" download="deeptacit-skill-evaluations.json">下载评测报告与缺失项</a>' : '') +
+    '<a class="button secondary" href="/tacit/api/skills?case=' + encodeURIComponent(caseId) + '" download="deeptacit-skills.json">下载技能状态与修订记录（JSON）</a></article>'
 }

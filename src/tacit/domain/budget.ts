@@ -113,9 +113,11 @@ export class BudgetLedger {
       .all(caseId).map(row => JSON.parse(String(row.value)) as CallReservation)
   }
   /** Preserve cross-case unknown-call protection without loading unrelated Session histories. */
-  sessionCalls(sessionId: string): CallReservation[] {
-    return this.store.db.prepare("SELECT value FROM tacit_model_call WHERE json_extract(value,'$.sessionId')=? ORDER BY rowid")
-      .all(sessionId).map(row => JSON.parse(String(row.value)) as CallReservation)
+  sessionCalls(sessionId: string, states?: readonly CallReservation['state'][]): CallReservation[] {
+    if (states?.length === 0) return []
+    const filter = states ? ' AND state IN (' + states.map(() => '?').join(',') + ')' : ''
+    return this.store.db.prepare("SELECT value FROM tacit_model_call WHERE json_extract(value,'$.sessionId')=?" + filter + ' ORDER BY rowid')
+      .all(sessionId, ...(states ?? [])).map(row => JSON.parse(String(row.value)) as CallReservation)
   }
   providerWait(generation: string): { reason: string; until?: number; retryAfterCapped?: boolean } | undefined {
     const row = this.store.db.prepare('SELECT value FROM tacit_provider_wait WHERE generation=?').get(generation)
@@ -155,6 +157,30 @@ export class BudgetLedger {
     this.store.db.prepare('UPDATE tacit_provider_wait SET value=? WHERE generation=?')
       .run(canonical({ reason: 'Explicit provider recheck', until: Date.now(), actor, operatorReason: reason }), generation)
   }
+  /** Check the same case limits without reserving or modifying the ledger. */
+  checkBudgetCapacity(budgetId: string, caseId: string, inputTokens: number, outputTokens: number, elapsedMs: number) {
+    const budget = this.get(budgetId)
+    if (!budget || budget.caseId !== caseId) throw new Error('No case budget')
+    const estimatedCost = budget.pricing && (inputTokens * budget.pricing.inputPerMillion + outputTokens * budget.pricing.outputPerMillion) / 1000000
+    // Meter-only skips economic admission, not metering, attribution or unknown-result safety above.
+    if (budget.mode !== 'meter-only') {
+      const elapsed = this.calls(caseId).filter(call => call.budgetId === budget.id).reduce((sum, call) => sum + (call.elapsedMs ?? 0), 0)
+      if (budget.maxElapsedMs !== undefined && elapsed + elapsedMs > budget.maxElapsedMs) throw new Error('Case elapsed-time budget exhausted; explicit adjustment is required')
+      if (budget.pricing) {
+        const charged = this.calls(caseId).filter(call => call.budgetId === budget.id)
+        if (charged.some(call => call.state !== 'rejected' && (!call.pricing || call.pricing.currency !== budget.pricing!.currency)))
+          throw new Error('Earlier calls have no compatible price estimate; reconcile before enabling a cost cap')
+        if (charged.reduce((sum, call) => sum + (call.estimatedCost ?? 0), 0) + estimatedCost! > budget.pricing.maxEstimatedCost)
+          throw new Error('Case estimated-cost budget exhausted; explicit adjustment is required')
+      }
+      const used = this.store.db.prepare('SELECT COUNT(*) calls,COALESCE(SUM(input_tokens),0) i,COALESCE(SUM(output_tokens),0) o FROM tacit_model_call WHERE budget_id=?').get(budget.id)!
+      if (Number(used.calls) + 1 > budget.maxCalls || Number(used.i) + inputTokens > budget.maxInputTokens
+        || Number(used.o) + outputTokens > budget.maxOutputTokens
+        || budget.maxTotalTokens !== undefined && Number(used.i) + Number(used.o) + inputTokens + outputTokens > budget.maxTotalTokens)
+        throw new Error('Case budget exhausted; explicit budget adjustment is required')
+    }
+    return { budget, estimatedCost }
+  }
   reserve(attribution: CallAttribution, inputTokens: number, outputTokens: number, elapsedMs = 0): CallReservation {
     if (!number(inputTokens) || !number(outputTokens) || !number(elapsedMs) || !attribution
       || ![attribution.callId, attribution.budgetId, attribution.caseId, attribution.sessionId].every(value => typeof value === 'string' && value.length)
@@ -167,26 +193,7 @@ export class BudgetLedger {
       const uncertain = this.store.db.prepare("SELECT value FROM tacit_model_call WHERE state='unknown'").all()
         .map(row => JSON.parse(String(row.value)) as CallReservation).find(call => call.sessionId === attribution.sessionId && !call.retryAuthorization)
       if (uncertain) throw new UnresolvedProviderCall(uncertain.callId)
-      const budget = this.get(attribution.budgetId)
-      if (!budget || budget.caseId !== attribution.caseId) throw new Error('No case budget')
-      const estimatedCost = budget.pricing && (inputTokens * budget.pricing.inputPerMillion + outputTokens * budget.pricing.outputPerMillion) / 1000000
-      // Meter-only skips economic admission, not metering, attribution or unknown-result safety above.
-      if (budget.mode !== 'meter-only') {
-        const elapsed = this.calls(attribution.caseId).filter(call => call.budgetId === budget.id).reduce((sum, call) => sum + (call.elapsedMs ?? 0), 0)
-        if (budget.maxElapsedMs !== undefined && elapsed + elapsedMs > budget.maxElapsedMs) throw new Error('Case elapsed-time budget exhausted; explicit adjustment is required')
-        if (budget.pricing) {
-          const charged = this.calls(attribution.caseId).filter(call => call.budgetId === budget.id)
-          if (charged.some(call => call.state !== 'rejected' && (!call.pricing || call.pricing.currency !== budget.pricing!.currency)))
-            throw new Error('Earlier calls have no compatible price estimate; reconcile before enabling a cost cap')
-          if (charged.reduce((sum, call) => sum + (call.estimatedCost ?? 0), 0) + estimatedCost! > budget.pricing.maxEstimatedCost)
-            throw new Error('Case estimated-cost budget exhausted; explicit adjustment is required')
-        }
-        const used = this.store.db.prepare('SELECT COUNT(*) calls,COALESCE(SUM(input_tokens),0) i,COALESCE(SUM(output_tokens),0) o FROM tacit_model_call WHERE budget_id=?').get(budget.id)!
-        if (Number(used.calls) + 1 > budget.maxCalls || Number(used.i) + inputTokens > budget.maxInputTokens
-          || Number(used.o) + outputTokens > budget.maxOutputTokens
-          || budget.maxTotalTokens !== undefined && Number(used.i) + Number(used.o) + inputTokens + outputTokens > budget.maxTotalTokens)
-          throw new Error('Case budget exhausted; explicit budget adjustment is required')
-      }
+      const { budget, estimatedCost } = this.checkBudgetCapacity(attribution.budgetId, attribution.caseId, inputTokens, outputTokens, elapsedMs)
       const value: CallReservation = { ...attribution, inputTokens, outputTokens, elapsedMs, estimatedCost, pricing: budget.pricing, state: 'reserved', at: new Date().toISOString() }
       this.store.db.prepare('INSERT INTO tacit_model_call VALUES(?,?,?,?,?,?)')
         .run(value.callId, value.budgetId, value.state, inputTokens, outputTokens, canonical(value))

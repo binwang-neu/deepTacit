@@ -4,6 +4,7 @@ import { skillAuthorHistory, skillAuthorFeedback } from '../src/tacit/skills/his
 import { domainDigest } from '../src/tacit/domain/repository.ts'
 import { continueDomainTask } from '../src/tacit/domain/task-actions.ts'
 import { currentSkillRequest } from '../src/tacit/skills/service.ts'
+import { withReadProjection } from '../src/tacit/domain/read-projection.ts'
 
 test('explicit draft seed reuses only authorized baseline text and never evidence receipts or verification', async () => {
   const f = skillFixture({ modern: true })
@@ -224,6 +225,19 @@ test('task progress groups revision identities without parsing every historical 
     projection.revisionIds.pop()
     expect(f.repository.projections('case').find(item => item.sessionId === first.binding.sessionId)!.revisionIds).toEqual(expected)
     expect(f.repository.projections('foreign')).toEqual([])
+    const load = vi.spyOn(f.store.tickets, 'get')
+    withReadProjection(f.repository, () => {
+      const original = f.repository.projections('case')[0]!
+      const originalStatus = original.status
+      original.revisionIds.pop()
+      original.status = 'failed'
+      expect(f.repository.projections('case')[0]).toMatchObject({ status: originalStatus, revisionIds: expected })
+      expect(load).toHaveBeenCalledTimes(1)
+      const ticket = load.mock.results[0]!.value
+      f.store.tickets.save({ ...ticket, ended: { at: new Date().toISOString(), by: 'human', outcome: 'stopped' } })
+      expect(f.repository.projections('case')[0]?.status).toBe('ended')
+      expect(load).toHaveBeenCalledTimes(2)
+    })
   } finally { f.close() }
 })
 

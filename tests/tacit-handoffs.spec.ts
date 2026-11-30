@@ -26,6 +26,7 @@ import type { DomainRevision, TacitDomainEvent } from '../src/tacit/domain/contr
 import type { Material, Output } from '../src/tacit/execution/types.ts'
 import { proposalCheckpoint, restoreRejectedProposal } from '../src/tacit/domain/proposal-recovery.ts'
 import { workbenchActivities } from '../src/tacit/domain/workbench-activity.ts'
+import { revalidationItems } from '../src/tacit/domain/revalidation.ts'
 
 async function fixture(delegated = false) {
   const root = mkdtempSync(join(tmpdir(), 'tacit-handoffs-')), store = new Store(join(root, 'orchestrator.sqlite'))
@@ -82,6 +83,16 @@ async function fixture(delegated = false) {
   return { root, store, repository, ledger, engine, runtime, commands, source, material, eventFor, main, start, investigator, candidate, candidateEvent, propose, verifyInput,
     close: () => { store.close(); rmSync(root, { recursive: true, force: true }) } }
 }
+
+test('an exact material read uses the current authorized revision without scanning case history', async () => {
+  const f = await fixture()
+  try {
+    const revisions = vi.spyOn(f.repository, 'revisions')
+    await expect(f.investigator.read()).resolves.toMatchObject({ sourceId: 'source', text: '投料需工艺单' })
+    await expect(f.investigator.run('tacit_read', { sourceId: 'other', regionId: 'r' })).rejects.toThrow(/Unknown authorized source/)
+    expect(revisions).not.toHaveBeenCalled()
+  } finally { f.close() }
+})
 
 test('proposal failures retain content, identify exact quote paths and commit only local patches through the original evidence gates', async () => {
   const f = await fixture()
@@ -588,6 +599,9 @@ test('large handoffs stay bounded and paged candidate data reconstructs its exac
     const verifier = await f.start(event, 'verifier')
     const candidate = await verifier.run('tacit_candidate', {}) as any
     expect(candidate).toMatchObject({ id: large.id, valueOmitted: true, checkTargetCount: 1 })
+    const claims = await verifier.run('tacit_candidate', { view: 'claims' }) as { text: string; nextOffset: number | null }
+    expect(claims.nextOffset).toBeNull()
+    expect(JSON.parse(claims.text)).toEqual(f.propose.output)
     let offset: number | null = 0, serialized = ''
     while (offset !== null) {
       const page = await verifier.run('tacit_candidate', { view: 'revision', offset, limit: 8000 }) as any
@@ -843,6 +857,29 @@ test('the coordinator can create an exact revalidation binding through DT tools 
     expect(summary.targetRevisionId ?? summary.target?.id).toBe(target.id)
     expect(f.repository.revision(f.candidate.id)).toEqual(f.candidate)
     await expect(f.main('tacit_advance', { ...input, targetRevisionId: 'rev-foreign' })).rejects.toThrow(/目标/)
+
+    const citations = [{ sourceId: 'source', regionId: 'r', quote: '投料需新版工艺单' }]
+    const receiptInput = { key: 'unchanged', targetRevisionId: target.id, reason: '更正后原结论的适用条件仍成立', citations }
+    await expect(worker.run('tacit_revalidation_unchanged', receiptInput)).rejects.toThrow(/Read each cited region/)
+    await worker.read()
+    const receipt = await worker.run('tacit_revalidation_unchanged', receiptInput) as DomainRevision
+    expect(await worker.run('tacit_revalidation_unchanged', receiptInput)).toEqual(receipt)
+    expect(f.repository.latest('case', target.objectId)?.id).toBe(target.id)
+    expect(f.repository.latest('case', f.candidate.objectId)?.revision).toBe(2)
+    await worker.run('tacit_report', { state: 'ready', summary: '已提交无变化复核回执' })
+    expect(revalidationItems(f.repository, 'case').find(item => item.revisionId === target.id)?.status).toBe('verifying')
+    const verifier = await f.start(f.eventFor(receipt, 'candidate.submitted'), 'verifier')
+    expect(await verifier.run('tacit_revalidation', {})).toMatchObject({ unchanged: { targetRevisionId: target.id } })
+    const verify = { ...f.verifyInput, key: 'verify-unchanged', candidateRevisionId: receipt.id, citations,
+      checks: [{ ...f.verifyInput.checks[0], key: 'unchanged-revalidation', citations }] }
+    await expect(verifier.run('tacit_verify', verify)).rejects.toThrow(/Read each cited region/)
+    await verifier.read()
+    await verifier.run('tacit_verify', verify)
+    expect(revalidationItems(f.repository, 'case').some(item => item.revisionId === target.id)).toBe(false)
+    expect(caseOutcomes(f.repository, 'case').items.some(item => item.candidateRevisionId === receipt.id)).toBe(false)
+    await expect(f.main('tacit_publish', { key: 'publish-receipt', caseId: 'case', expectedRevision: 0, candidateRevisionId: receipt.id })).rejects.toThrow(/no-change review receipt/)
+    f.material('source', '再次更正投料规则')
+    expect(revalidationItems(f.repository, 'case').some(item => item.revisionId === target.id)).toBe(true)
   } finally { f.close() }
 })
 

@@ -11,12 +11,12 @@ import { workerSessionId } from '../../executor/dsh.ts'
 import { coordinatorSessions } from './coordinator.ts'
 
 export interface CaseControlStatus { phase: 'active' | 'stopping' | 'stopped'; revision: number; digest: string; pendingUnknown: number; canControl: boolean; canStop?: boolean }
-export function caseControlStatus(runtime: Runtime, repository: DomainRepository, ledger: BudgetLedger, caseId: string): CaseControlStatus {
+export function caseControlStatus(runtime: Runtime, repository: DomainRepository, ledger: BudgetLedger, caseId: string, caseCalls = ledger.calls(caseId)): CaseControlStatus {
   const record = caseControlRecord(repository, caseId), value = record?.value
   const coordinators = coordinatorSessions(runtime, caseId)
   const sessions = new Set(value?.tickets.map(item => item.sessionId) ?? [])
   for (const id of coordinators) sessions.add(id)
-  const calls = ledger.calls(caseId).filter(call => sessions.has(call.sessionId))
+  const calls = caseCalls.filter(call => sessions.has(call.sessionId))
   const unknown = calls.filter(call => call.state === 'unknown' && !call.retryAuthorization).map(call => call.callId).sort()
   const interrupted = value?.coordinatorInterruptions ?? (value?.masterInterrupted ? [{ sessionId: runtime.masterId, turn: value.masterTurn }] : [])
   const busy = value?.action === 'stop' && (calls.some(call => ['reserved', 'dispatched'].includes(call.state))
@@ -29,13 +29,13 @@ export function caseControlStatus(runtime: Runtime, repository: DomainRepository
     || !!ticket.origin && repository.taskDescriptor(ticket.id)?.caseId === caseId)
   const pending = runtime.store.threads.active().some(thread => [...thread.pending, ...(thread.evaluating?.triggerIds ?? [])].some(id => repository.event(id)?.caseId === caseId))
     || coordinators.some(sessionId => (runtime.sessions?.pendingRelayTriggers?.(sessionId) ?? []).some(id => repository.event(id)?.caseId === caseId))
-  const canStop = ledger.calls(caseId).some(call => ['reserved', 'dispatched'].includes(call.state)) || ownTickets.some(ticket =>
+  const canStop = caseCalls.some(call => ['reserved', 'dispatched'].includes(call.state)) || ownTickets.some(ticket =>
     runtime.sessions?.activity?.(workerSessionId(ticket.id))?.running || ['pending', 'running'].includes(ticket.assignments.at(-1)?.state ?? ''))
     || coordinators.some(sessionId => {
       const coordinator = runtime.sessions?.activity?.(sessionId)
       return coordinator?.running && coordinator.inputEventIds?.some(id => repository.event(id)?.caseId === caseId)
     })
-    || pending && !(coordinators.length === 1 ? ledger.sessionCalls(coordinators[0]!) : calls)
+    || pending && !(coordinators.length === 1 ? ledger.sessionCalls(coordinators[0]!, ['unknown']) : calls)
       .some(call => call.state === 'unknown' && !call.retryAuthorization)
   return { phase: value?.action !== 'stop' ? 'active' : busy ? 'stopping' : 'stopped', revision: record?.revision.revision ?? 0,
     digest: domainDigest([caseId, record?.revision.id ?? null, unknown]), pendingUnknown: unknown.length,

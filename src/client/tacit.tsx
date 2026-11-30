@@ -31,7 +31,7 @@ function WorkbenchNotice({ text, closeLabel, alert = false, transient = false, a
   if (dismissed) return null
   return <div data-tacit-notice role={alert ? 'alert' : 'status'} aria-live={alert ? 'assertive' : 'polite'} style={{ pointerEvents: 'auto', padding: '13px 15px', border: '1px solid #dce5d5', borderRadius: 12,
     background: '#fffffb', color: '#354d3d', boxShadow: '0 8px 28px #203c2426', fontSize: 12, lineHeight: 1.8 }}>
-    <div style={{ display: 'flex', alignItems: 'start', gap: 12 }}><span style={{ flex: 1 }}>{text}{action && <a href={action.href} target="_blank" rel="noreferrer" style={{ display: 'block', color: '#2e5946', textDecoration: 'underline' }}>{action.label}</a>}</span>
+    <div style={{ display: 'flex', alignItems: 'start', gap: 12 }}><span style={{ flex: 1 }}>{text}{action && <span style={{ display: 'block', marginTop: 6 }}><a href={action.href} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', maxInlineSize: '100%', minHeight: 28, padding: '0 10px', border: '1px solid #dce5d5', borderRadius: 6, color: '#2e5946', fontSize: 12, textDecoration: 'none' }}>{action.label}</a></span>}</span>
       <button type="button" aria-label={closeLabel} onClick={() => dismiss(true)} style={{ flex: 'none', border: 0, padding: '4px', background: 'transparent', color: '#718066', cursor: 'pointer' }}>
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m3 3 10 10M13 3 3 13" /></svg>
       </button>
@@ -76,11 +76,18 @@ function replaceLiveStatus(current: Element, status: Parameters<typeof renderWor
   const focusDisclosure = focused?.tagName === 'SUMMARY' && focused.parentElement?.tagName === 'DETAILS' ? disclosureKey(focused.parentElement) : undefined
   const focusLink = focused?.tagName === 'A' ? focused.getAttribute('href') : undefined
   const scroll = current.querySelector('.wb-activities')?.scrollTop
+  const compact = current.hasAttribute('data-tacit-compact-status')
   const fragment = document.createElement('template')
-  fragment.innerHTML = current.hasAttribute('data-tacit-compact-status') ? renderCurrentWorkStatus(status) : renderWorkbenchStatus(status)
-  const next = fragment.content.firstElementChild!
+  fragment.innerHTML = compact ? renderCurrentWorkStatus(status) : renderWorkbenchStatus(status)
+  let next = fragment.content.firstElementChild!
   for (const detail of next.querySelectorAll('details')) if (opened.has(disclosureKey(detail))) detail.open = opened.get(disclosureKey(detail))!
-  current.replaceWith(next)
+  if (compact) {
+    // The card owns the running animation, so keep it mounted between status checks.
+    if (current.className !== next.className) current.className = next.className
+    current.removeAttribute('data-tacit-status-stale')
+    current.replaceChildren(...next.childNodes)
+    next = current
+  } else current.replaceWith(next)
   if (scroll !== undefined) { const list = next.querySelector('.wb-activities'); if (list) list.scrollTop = scroll }
   if (focused) {
     const restored = focusDisclosure !== undefined ? Array.from(next.querySelectorAll('details')).find(detail => disclosureKey(detail) === focusDisclosure)?.querySelector('summary')
@@ -353,7 +360,7 @@ export function TacitPanel({ t, openSession, pickDirectory }: { t: T; openSessio
         }
       }
       checkStatus = poll
-      interval = setInterval(() => { void poll() }, POLL_MS)
+      interval = setInterval(() => { if (!document.hidden) void poll() }, POLL_MS)
     }
     const releaseCaseControl = attachCaseControl(document, () => { flight?.abort(); if (polling) refreshRequested = true; else void checkStatus?.() }, text => setControlNotice({ text, at: Date.now() }))
     const resumed = () => { if (!document.hidden) void checkStatus?.() }

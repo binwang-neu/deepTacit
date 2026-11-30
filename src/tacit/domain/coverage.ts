@@ -1,3 +1,4 @@
+import { enterpriseSourceReadable } from './enterprise-grants.ts'
 /** Operational read/gap projection over Harness receipts. No fetching, task state or implicit retry. */
 import type { DomainRepository } from './repository.ts'
 import { domainDigest } from './repository.ts'
@@ -14,9 +15,9 @@ export interface CoverageScope { sourceIds?: readonly string[]; sessionId?: stri
 export interface ReadGap { id: string; sourceId: string; title: string; kind: 'material' | 'link'; state: string; reason: string; nextAction: string }
 
 export function investigationCoverage(repository: DomainRepository, caseId: string, scope: CoverageScope = {}) {
-  const all = caseMaterials(repository, caseId), byId = new Map(all.map(source => [source.id, source]))
+  const all = caseMaterials(repository, caseId).filter(source => enterpriseSourceReadable(repository, caseId, source.id)), byId = new Map(all.map(source => [source.id, source]))
   const parents = (id: string) => byId.get(id)?.parents.map(parent => parent.sourceId) ?? []
-  const sources = all.filter(source => !source.supersededBy?.length && (!scope.sourceIds || withinSourceRoots(source.id, scope.sourceIds, parents)))
+  const sources = all.filter(source => source.kind !== 'enterprise_scope' && !source.supersededBy?.length && (!scope.sourceIds || withinSourceRoots(source.id, scope.sourceIds, parents)))
   const rows = (table: 'tacit_model_call' | 'tacit_link_access') => {
     if (!repository.store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) return []
     return repository.store.db.prepare(table === 'tacit_model_call' ? "SELECT value FROM tacit_model_call WHERE json_extract(value,'$.caseId')=? ORDER BY id"

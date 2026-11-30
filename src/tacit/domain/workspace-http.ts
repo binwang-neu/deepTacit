@@ -1,3 +1,8 @@
+import { ConnectorId, connectorIds } from '../../enterprise/contracts.ts'
+import { activeConnector, callEnterprise } from '../../enterprise/client.ts'
+import { changeEnterpriseGrant, enterpriseGrants } from './enterprise-grants.ts'
+import { setEnterpriseMeta } from './enterprise-evidence.ts'
+import { ENTERPRISE_SOURCE_ACTION, enterpriseInvestigationHistory, enterpriseProbeKey, enterpriseSources } from './enterprise-view.ts'
 import { acquireRecordedLink } from './link-acquisition.ts'
 import { assertCaseRunning, caseIsStopped } from './case-control-state.ts'
 import { manageKnowledge } from './knowledge-lifecycle.ts'
@@ -34,8 +39,9 @@ import type { Runtime } from '../../app/runtime.ts'
 import { page, escape as e } from '../page.ts'
 import { markdown, resultPack } from '../model.ts'
 import { inputPanel } from '../panels.ts'
-import { guidedWorkbench, workbenchStatus, viewUrl, WORKBENCH_VIEWS, type WorkbenchView } from './workbench-view.ts'
-import { renderWorkbenchStatus } from '../workbench-status.ts'
+import { guidedWorkbench, workbenchStatus, viewUrl, workbenchDrawerParent, WORKBENCH_VIEWS, type WorkbenchView } from './workbench-view.ts'
+import { renderWorkbenchStatus, workbenchSessionLink } from '../workbench-status.ts'
+import { workbenchSessionDetail } from './workbench-session.ts'
 import { workbenchState } from './workbench-state.ts'
 import { caseNameHistory } from './case-naming.ts'
 import { observationCapability } from './observations.ts'
@@ -49,10 +55,11 @@ import { domainDigest, type DomainRepository } from './repository.ts'
 import type { BudgetLedger } from './budget.ts'
 import type { DomainCommands } from './commands.ts'
 import { executionPack, executionMarkdown } from '../execution/export.ts'
-import { validSourceCategory, platformLink, workspaceTarget, workspaceDocumentEntry, REVALIDATION_HANDOFF, WORKBENCH, workContinuationActions } from '../platform-navigation.ts'
+import { validSourceCategory, validWorkbenchReviewOrigin, validWorkbenchSession, platformLink, workspaceTarget, workspaceDocumentEntry, REVALIDATION_HANDOFF, WORKBENCH, workContinuationActions } from '../platform-navigation.ts'
 import { styleWorkbench, workbenchDocument } from '../workbench-style.ts'
 import { caseQuestions } from './questions.ts'
 import { workbenchQuestion } from './workbench-questions.ts'
+import { readKnowledgeDecisionTables } from './knowledge-decision-tables.ts'
 import { revalidationSection } from './workbench-revalidation.ts'
 import { investigationCoverage } from './coverage.ts'
 import { caseOutcomes } from './outcomes.ts'
@@ -65,7 +72,8 @@ async function form(request: IncomingMessage) {
   let text = '', size = 0
   for await (const chunk of request) { size += Buffer.byteLength(chunk); if (size > 320000) throw new Error('表单过大'); text += chunk }
   const fields = new URLSearchParams(text)
-  const repeated = ['sourceIds', 'knowledgeRevisionIds', ...(request.url === '/tacit/skills/trial' ? ['capabilityKeys'] : [])]
+  const repeated = ['sourceIds', 'knowledgeRevisionIds', ...(request.url === '/tacit/skills/trial' ? ['capabilityKeys'] : []),
+    ...(request.url === ENTERPRISE_SOURCE_ACTION ? ['kinds'] : [])]
   for (const key of fields.keys()) if (!repeated.includes(key) && fields.getAll(key).length !== 1) throw new Error('表单字段重复')
   return fields
 }
@@ -155,6 +163,28 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
         fields.delete('token')
         // Names submitted by forms are display input only; authenticated commands use the server-owned operator label.
         fields.set('actor', admission.signature.principalLabel)
+        if (url.pathname === ENTERPRISE_SOURCE_ACTION) {
+          const caseId = fields.get('caseId') ?? '', connector = ConnectorId.parse(fields.get('connector')), action = fields.get('action')
+          if (!workspace.workCase('local', caseId)) throw new Error('未找到当前事项')
+          const common = { key: fields.get('key'), caseId, actor: admission.signature.principalLabel, action }
+          if (action === 'test') {
+            const generation = activeConnector(runtime, connector)?.generation
+            const result = await callEnterprise(runtime, connector, 'probe', {}, runtime.lifetime) as { state: string }
+            setEnterpriseMeta(repository, enterpriseProbeKey(connector), { state: result.state, generation, at: new Date().toISOString() })
+            const kind = runtime.sources.kind(connector)
+            if (kind?.enterprise) runtime.context(kind).report(connector, result.state === 'ok'
+              ? { state: 'ready', detail: 'MCP 连接测试通过' } : { state: 'error', detail: 'MCP 连接测试失败' })
+          } else if (action === 'grant') {
+            changeEnterpriseGrant(runtime, repository, { ...common, connector, observe: fields.get('observe') === 'yes', scope: {
+              project: fields.get('project'), versions: (fields.get('versions') ?? '').split(/[,，]/).map(value => value.trim()),
+              kinds: fields.getAll('kinds'), from: (fields.get('from') ?? '') + 'T00:00:00.000Z', to: (fields.get('to') ?? '') + 'T23:59:59.999Z',
+            } })
+          } else {
+            changeEnterpriseGrant(runtime, repository, { ...common, rootId: fields.get('rootId'), expectedRevision: Number(fields.get('expectedRevision')) })
+          }
+          response.writeHead(303, { Location: viewUrl(caseId, 'materials', { sourceCategory: 'enterprise', sourceConnection: connector }) })
+          response.end(); return
+        }
         if (url.pathname === FEISHU_CONNECTION + '/reception') {
           if (!hasRole(access, 'admin')) { response.writeHead(403); response.end('需要管理员权限'); return }
           const caseId = fields.get('case') ?? '', listen = fields.get('listen') ?? ''
@@ -185,10 +215,11 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
           const result = manageKnowledge(repository, signedCommand({ ...Object.fromEntries(fields), expectedRevision: Number(fields.get('expectedRevision')) }, admission.signature))
           const knowledgeRevisionId = fields.get('knowledgeRevisionId')!
           if (request.headers.accept === 'application/json' && request.headers['x-tacit-request'] === '1') {
+            const tables = readKnowledgeDecisionTables(runtime.machine.stateDir, result.caseId)
             response.setHeader('Content-Type', 'application/json; charset=utf-8')
             response.end(JSON.stringify({ caseId: result.caseId, state: (result.value as { state: string }).state,
               knowledgeObjectId: (result.value as { knowledgeObjectId: string }).knowledgeObjectId,
-              detail: workbenchKnowledgeDetail(repository, result.caseId, knowledgeRevisionId, undefined, token, hasRole(access, 'approver') ? token : undefined), knowledge: workbenchKnowledge(repository, result.caseId), knowledgeGraph: workCanvasView(repository, workGraph(repository, result.caseId, { offset: 0, limit: 100 }), new URLSearchParams(), true).replace(/data-work-select=/g, 'data-tacit-drawer="依据与版本" data-graph-record=').replace(/&amp;graphView=(?:canvas|list)/g, '') })); return
+              detail: workbenchKnowledgeDetail(repository, result.caseId, knowledgeRevisionId, undefined, token, hasRole(access, 'approver') ? token : undefined, tables.get(knowledgeRevisionId)), knowledge: workbenchKnowledge(repository, result.caseId, tables), knowledgeGraph: workCanvasView(repository, workGraph(repository, result.caseId, { offset: 0, limit: 100 }), new URLSearchParams(), true).replace(/data-work-select=/g, 'data-tacit-drawer="依据与版本" data-graph-record=').replace(/&amp;graphView=(?:canvas|list)/g, '') })); return
           }
           response.writeHead(303, { Location: viewUrl(result.caseId, 'work', { selected: knowledgeRevisionId }) + '#knowledge-detail' }); response.end(); return
         }
@@ -417,7 +448,7 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
           }
           const query = new URLSearchParams({ database, project, run: run.id, pack: pack.id })
           response.setHeader('Content-Type', 'text/html; charset=utf-8')
-          response.end(workbenchDocument('DeepTacit 只读调查历史', '<a href="' + WORKBENCH + '">返回工作台</a><p>旧执行记录，只读访问；不启动旧控制器。</p><a href="/tacit/history/investigation.md?' + e(query) + '">下载 Markdown</a> · <a href="/tacit/history/investigation.json?' + e(query) + '">下载 JSON</a><pre>' + e(executionMarkdown(pack)) + '</pre>')); return
+          response.end(workbenchDocument('DeepTacit 只读调查历史', '<a class="button secondary" href="' + WORKBENCH + '">返回工作台</a><p>旧执行记录，只读访问；不启动旧控制器。</p><a class="button secondary" href="/tacit/history/investigation.md?' + e(query) + '">下载 Markdown</a> · <a class="button secondary" href="/tacit/history/investigation.json?' + e(query) + '">下载 JSON</a><pre>' + e(executionMarkdown(pack)) + '</pre>')); return
         }
         if (url.pathname !== '/tacit/history') {
           const result = history.result(project, url.searchParams.get('result') ?? '')
@@ -459,7 +490,7 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
       }
       if (!['/tacit/workbench', '/tacit/workbench/', '/tacit/workbench/investigation', '/tacit/workbench/status'].includes(url.pathname)) { response.writeHead(404); response.end(); return }
       for (const key of url.searchParams.keys()) {
-        if (!['case', 'result', 'view', 'q', 'source', 'region', 'page', 'trace', 'asOf', 'graphView', 'selected', 'scale', 'recheck', 'candidate', 'package', 'file', 'skillScope', 'panel', 'sourceCategory', 'sourceChat'].includes(key) || url.searchParams.getAll(key).length !== 1) throw new Error('工作台链接参数无效')
+        if (!['case', 'result', 'view', 'q', 'source', 'region', 'page', 'trace', 'asOf', 'graphView', 'selected', 'scale', 'recheck', 'candidate', 'package', 'file', 'skillScope', 'panel', 'sourceCategory', 'sourceChat', 'sourceConnection', 'session', 'fromReview'].includes(key) || url.searchParams.getAll(key).length !== 1) throw new Error('工作台链接参数无效')
       }
       if (url.searchParams.has('view') && !WORKBENCH_VIEWS.includes(url.searchParams.get('view') as WorkbenchView)) throw new Error('未知的工作台页面')
       if (url.searchParams.has('page') && !/^\d{1,6}$/.test(url.searchParams.get('page')!)) throw new Error('材料页码无效')
@@ -468,6 +499,8 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
         if (url.searchParams.has(key) && (url.searchParams.get('view') !== 'skills' || !url.searchParams.get(key) || url.searchParams.get(key)!.length > 200)) throw new Error('技能阅读参数无效')
       }
       if (!validSourceCategory(url.searchParams)) throw new Error('未知的信息源类别')
+      if (url.searchParams.has('session') && (url.pathname !== WORKBENCH || !validWorkbenchSession(url.searchParams))) throw new Error('会话链接无效')
+      if (url.searchParams.has('fromReview') && (url.pathname !== WORKBENCH || !validWorkbenchReviewOrigin(url.searchParams))) throw new Error('复核来源链接无效')
       if (url.searchParams.has('skillScope') && (url.searchParams.get('view') !== 'skills' || !['all', 'single'].includes(url.searchParams.get('skillScope')!))) throw new Error('技能图谱范围无效')
       if ((url.searchParams.get('q')?.length ?? 0) > 500) throw new Error('搜索内容过长')
       const params = url.searchParams
@@ -485,12 +518,13 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
           if (!current || [...params.keys()].some(key => key !== 'case')) throw new Error('请选择一个当前事项查看状态')
           response.setHeader('Content-Type', 'application/json; charset=utf-8')
           const state = workbenchState(runtime, repository, ledger, current.id, configured, provider, canOperate)
-          response.end(JSON.stringify({ revision: state.revision, status: workbenchStatus(state, current.id) })); return
+          response.end(JSON.stringify({ revision: state.contentRevision, status: workbenchStatus(state, current.id) })); return
         }
         const requestedView = (params.get('view') ?? (params.has('result') ? 'results' : url.pathname.endsWith('/investigation') ? 'materials' : 'overview')) as WorkbenchView
         const initialDetail = current && requestedView !== 'overview' && !params.has('panel') && request.headers['sec-fetch-dest'] === 'iframe'
           ? viewUrl(current.id, requestedView, Object.fromEntries(params)) : undefined
         const view = initialDetail ? 'overview' : requestedView
+        const decisionTables = current && (view === 'overview' || view === 'work') ? readKnowledgeDecisionTables(runtime.machine.stateDir, current.id) : undefined
         const state = current ? workbenchState(runtime, repository, ledger, current.id, configured, provider, canOperate) : undefined
         let slots: Partial<Record<WorkbenchView, string>> = {}
         let html = ''
@@ -498,6 +532,7 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
         if (current) {
           const hidden = (name: string, value: unknown) => `<input type="hidden" name="${name}" value="${e(value)}">`
           const caseCalls = ledger.calls(current.id)
+          const sessionLink = (sessionId: string, label: string) => '<a class="button secondary" data-tacit-session="' + e(sessionId) + '" target="_top" href="' + e(platformLink(WORKBENCH + '?case=' + encodeURIComponent(current.id)) + '&tacitSession=' + encodeURIComponent(sessionId)) + '">' + e(label) + '</a>'
           const budgetContent = () => '<section id="case-budget-mode" aria-label="本案预算模式">' + ledger.forCase(current.id).map(budget => {
             const calls = caseCalls.filter(call => call.budgetId === budget.id)
             const tokens = (state: string) => calls.filter(call => call.state === state).reduce((sum, call) => sum + call.inputTokens + call.outputTokens, 0)
@@ -513,7 +548,6 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
               '，输入 token ' + e(budget.maxInputTokens) + '，输出 token ' + e(budget.maxOutputTokens) +
               (budget.maxTotalTokens !== undefined ? '，总 token ' + e(budget.maxTotalTokens) : '') + '。费用及未知预留持续计量。</p>'
         }).join('') + '</section>'
-        const sessionLink = (sessionId: string, label: string) => '<a data-tacit-session="' + e(sessionId) + '" target="_top" href="' + e(platformLink(WORKBENCH + '?case=' + encodeURIComponent(current.id)) + '&tacitSession=' + encodeURIComponent(sessionId)) + '">' + e(label) + '</a>'
         const statusLabels: Record<string, string> = { pending: '等待派发', running: '任务进行中', waiting: '等待补充信息', blocked: '需要处理阻碍', completed: '任务已提交成果', ended: '该阶段已结束', failed: '任务未完成' }
         const coordinatorLink = () => {
           const isolated = runtime.coordinatorId?.(current.id)
@@ -521,10 +555,12 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
             repository.store.db.prepare('SELECT 1 FROM tacit_domain_meta WHERE key=?').get('case-coordinator:' + isolated)
           const id = state?.callHistory?.coordinatorSessionId ?? (registered ? isolated : runtime.masterId)
           return id && (id !== runtime.masterId || caseCalls.some(call => call.sessionId === id) || !isolated || isolated === id)
-            ? sessionLink(id, '打开协调会话') : ''
+            ? sessionLink(id, '在 DSH 中打开协调会话 ↗') : ''
         }
         const recovery = () => modelRecoverySection(runtime, repository, ledger, current.id, token, access) + delegationContinuationSection(state!, current, token)
         const progress = () => {
+          const session = params.get('session')
+          if (view === 'progress' && session) return workbenchSessionDetail(runtime, repository, current.id, session, caseCalls, state!)
           const tasks = [...new Map(repository.projections(current.id).map(task => [task.ticketId, task])).values()]
           const active: string[] = [], history: string[] = []
           for (const task of tasks) {
@@ -532,15 +568,15 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
             const name = role === 'verifier' ? '独立核验' : role?.startsWith('skill_') ? '业务技能处理' : '材料调查'
             const record = '<section class="wb-task"><h3>' + e(name) + ' · ' + e(statusLabels[task.status] ?? '状态待核对') + '</h3>' +
               (task.reason ? '<p>' + e(task.reason) + '</p>' : '') + '<details><summary>此任务的会话与技术标识</summary><p class="meta">' + e(task.ticketId) + '</p>' +
-              (task.sessionId ? sessionLink(task.sessionId, '查看' + name + '会话') : '会话尚未创建') + '</details></section>'
+              (task.sessionId ? workbenchSessionLink(current.id, task.sessionId) : '会话尚未创建') + '</details></section>'
             if (task.status === 'ended' || task.status === 'completed') history.push(record)
             else active.push(record)
           }
           const currentTasks = active.join('') || (history.length ? '<p>当前没有待处理的调查任务。</p>' : state!.materials ? '<p>材料已保存。' +
             (state!.paused ? '当前处理暂停，因此尚未派发 AI 任务。不要重复提交目录。' : '尚未派发 AI 任务，请检查模型和处理状态。') + '</p>' : '<p>尚未添加材料。请先完成添加材料这一步。</p>')
           const historyDetails = history.length ? '<details id="investigation-history" class="wb-history"><summary>历史详情 · ' + history.length + ' 条</summary>' + history.join('') + '</details>' : ''
-          return recovery() + (view === 'progress' && params.get('panel') === '1' ? renderWorkbenchStatus(workbenchStatus(state!, current.id)) : '') + `<article id="investigation-progress"><h2>调查进度</h2><p class="muted">本页每10秒只检查状态，有更新时自动显示或提示你刷新；不会因此开始 AI，也不会覆盖正在填写的内容。</p><div class="wb-actions"><a class="button secondary" data-tacit-refresh-progress href="${e(viewUrl(current.id, 'progress'))}">刷新进度</a><a href="${e(viewUrl(current.id, 'results'))}">查看已有结果</a></div>${currentTasks}${historyDetails}
-          <p><a href="${e(viewUrl(current.id, 'materials'))}">添加或替换材料 →</a></p>
+          return recovery() + (view === 'progress' && params.get('panel') === '1' ? renderWorkbenchStatus(workbenchStatus(state!, current.id)) : '') + `<article id="investigation-progress"><h2>调查进度</h2><p class="muted">本页每10秒只检查状态，有更新时自动显示或提示你刷新；不会因此开始 AI，也不会覆盖正在填写的内容。</p><div class="wb-actions"><a class="button secondary" data-tacit-refresh-progress href="${e(viewUrl(current.id, 'progress'))}">刷新进度</a><a class="button secondary" href="${e(viewUrl(current.id, 'results'))}">查看已有结果</a></div>${currentTasks}${historyDetails}${enterpriseInvestigationHistory(repository, current.id)}
+          <p><a class="button secondary" href="${e(viewUrl(current.id, 'materials'))}">添加或替换材料 →</a></p>
           <details><summary>用量、历史调用与高级诊断</summary><section id="model-call-history">${budgetContent()}${caseCalls.filter(call => call.state === 'unknown' || call.state === 'rejected' || call.completionStatus).map(call => '<p class="notice">历史模型调用 ' + e(call.completionStatus ?? call.state) + '：' + e(JSON.stringify(call.diagnostic ?? {})) + '<br>调用记录：' + e(call.callId) + (call.retryAuthorization ? '<br>该历史未知调用已有明确重试授权，保守费用仍保留。' : '') + '</p>').join('')}<p>${coordinatorLink()}</p></section></details></article>`
         }
         const revisions = repository.revisions(current.id), latest = new Map(revisions.map(revision => [revision.objectId, revision]))
@@ -564,7 +600,7 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
               (item.investigatorSessionId ? '<p>' + sessionLink(item.investigatorSessionId, '查看调查会话') + '</p>' : '') +
               (item.verification.sessionId ? '<p>' + sessionLink(item.verification.sessionId, '查看核验会话') + '</p>' : '') + '</details>'
           }).join('') + '</div>' : '<p class="muted">尚未产生调查候选。提交业务调查后，在这里核对各份成果的核验与发布状态。</p>') +
-          '<a download="deeptacit-outcomes.json" href="/tacit/api/outcomes?case=' + e(encodeURIComponent(current.id)) + '">下载完整成果状态（JSON）</a></article>'
+          '<a class="button secondary" download="deeptacit-outcomes.json" href="/tacit/api/outcomes?case=' + e(encodeURIComponent(current.id)) + '">下载完整成果状态（JSON）</a></article>'
         const coverageContent = () => {
         const coverage = investigationCoverage(repository, current.id)
         const mandateId = (repository.latest(current.id, current.id)?.value as { mandateId?: string })?.mandateId
@@ -578,7 +614,7 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
         const pendingTicket = pendingId && repository.store.tickets.list().find(ticket => ticket.origin.triggerId === pendingId)
         const pending = pendingId && (pendingTicket ? !pendingTicket.ended : !repository.store.triggers.disposition(pendingId)?.decisionId)
         const waitingForRecovery = state?.callHistory?.coordinatorSessionId
-        const readForm = waitingForRecovery ? '<p class="notice">AI 补读等待主 Agent 恢复。请先核对结果或费用未知的调用。</p><a href="' +
+        const readForm = waitingForRecovery ? '<p class="notice">AI 补读等待主 Agent 恢复。请先核对结果或费用未知的调用。</p><a class="button secondary" href="' +
           e(viewUrl(current.id, 'progress')) + '#model-recovery">查看待恢复工作</a>' : pending ? '<p role="status">补读任务已提交，可在当前工作中查看进度。</p>' : canRead && summary.gaps ? '<form method="post" action="/tacit/work-graph/tasks">' + hidden('token', token) +
           hidden('key', 'coverage-' + coverage.digest + '-' + current.revision) + hidden('caseId', current.id) + hidden('expectedRevision', current.revision) +
           hidden('purpose', 'investigation') + hidden('note', COVERAGE_NOTE) +
@@ -602,21 +638,21 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
                 '<p class="muted">保留原访问记录，授权 AI 再次尝试；可能消耗模型及链接预算。身份由 Harness 登录会话签署。</p>' +
                 '<label>重新读取的原因<textarea name="reason" required maxlength="3000"></textarea></label><button>授权重新读取该链接（调用 AI）</button></form>' : '') + '</details>'
           }).join('') || '<p class="muted">当前范围没有已记录的读取缺口；语义正确性仍需独立核验。</p>') + '</div>' +
-          '<a download="deeptacit-coverage.json" href="/tacit/api/coverage?case=' + e(encodeURIComponent(current.id)) + '">下载完整读取与缺口记录（JSON）</a></article>'
+          '<a class="button secondary" download="deeptacit-coverage.json" href="/tacit/api/coverage?case=' + e(encodeURIComponent(current.id)) + '">下载完整读取与缺口记录（JSON）</a></article>'
         }
         const impactContent = () => revalidationSection(repository, current.id, { token,
           blocked: state!.revalidationBlockedReason ?? (state!.delegation?.state !== 'active' ? '此事项需有正在执行的委托，主 Agent 才能接手复核。'
             : state!.paused ? 'AI 处理已暂停，可在运行管理中恢复后交给主 Agent。' : undefined) })
         const questionContent = () => {
         const questions = caseQuestions(repository, current.id)
-        const back = state!.needsRevalidation ? '<a class="wb-review-back" data-tacit-drawer="成果待复核" href="' + e(viewUrl(current.id, 'results')) + '#change-impact">← 返回成果复核</a>' : ''
+        const back = state!.needsRevalidation ? workbenchDrawerParent(viewUrl(current.id, 'results') + '#change-impact', '成果复核') : ''
         return '<article id="necessary-questions">' + back + '<h2>需要你补充的信息</h2><p class="muted">回答会保存为待核验材料，并交由 AI 复核相关事项；不会直接确认知识。</p>' +
           (questions.map(item => workbenchQuestion(item, { caseId: current.id, expectedRevision: current.revision, token: answerToken })).join('') ||
             '<p class="muted">当前还没有待补充的问题；调查产生必要追问后会显示在这里。</p>') + '</article>'
         }
         const evidence = () => '<article id="materials-and-review"><h2 id="materials-review-title">固定材料与审阅</h2><div class="materials-review-scroll" role="region" aria-labelledby="materials-review-title" tabindex="0">' + [...latest.values()].filter(revision => revision.kind === 'material').map(revision => {
           const source = revision.value as { title: string; hash: string; coverage: string }
-          return '<details><summary>' + e(source.title) + ' · ' + e(source.coverage) + '</summary><p>SHA256：' + e(source.hash) + '</p><a href="/tacit/api/material?' + e(new URLSearchParams({ case: current.id, revision: revision.id })) + '">下载固定原件</a></details>'
+          return '<details><summary>' + e(source.title) + ' · ' + e(source.coverage) + '</summary><p>SHA256：' + e(source.hash) + '</p><a class="button secondary" href="/tacit/api/material?' + e(new URLSearchParams({ case: current.id, revision: revision.id })) + '">下载固定原件</a></details>'
         }).join('') + [...latest.values()].filter(revision => revision.kind === 'candidate' && revision.origin === 'agent').map(revision =>
           '<details><summary>审阅候选 ' + e(revision.objectId) + ' · 修订 ' + revision.revision + '</summary>' +
           revisions.filter(review => review.kind === 'review' && (review.value as { candidateRevisionId?: string }).candidateRevisionId === revision.id)
@@ -631,8 +667,8 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
         const renderers: Partial<Record<WorkbenchView, () => string>> = {
           skills: () => skillPreview(repository, runtime.machine.stateDir, current.id, params, token),
           work: () => {
-            const knowledge = !params.has('graphView') && params.get('selected')
-              ? workbenchKnowledgeDetail(repository, current.id, params.get('selected')!, params.has('recheck') && !repository.readOnly() ? token : undefined, !repository.readOnly() && canOperate ? token : undefined, answerToken)
+            const knowledge = params.get('selected')
+              ? workbenchKnowledgeDetail(repository, current.id, params.get('selected')!, params.has('recheck') && !repository.readOnly() ? token : undefined, !repository.readOnly() && canOperate ? token : undefined, answerToken, decisionTables?.get(params.get('selected')!))
               : undefined
             if (knowledge !== undefined) return knowledge
             focusedRevalidation = params.has('recheck')
@@ -640,6 +676,8 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
           },
           materials: () => savedMaterials(repository, current.id, params, {
             local: () => sourceForm,
+            ...(connectorIds.some(id => runtime.sources?.kind?.(id)?.enterprise) || enterpriseGrants(repository, current.id).length
+              ? { enterprise: (connector: string | null) => enterpriseSources(runtime, repository, current.id, connector, canOperate && !repository.readOnly() ? token : undefined) } : {}),
             reception: params.get('sourceCategory') === 'feishu' ? groupReception(runtime, hasRole(access, 'admin') && !repository.readOnly() ? token : '', current.id) : undefined,
             feishu: selectedChat => delegationEnvironment(repository, current.id, token, repository.readOnly(), chatId => observationCapability(runtime, chatId), sourceSubscriptionStatus(runtime, repository, current.id), selectedChat),
             settings: () => delegationSettings(repository, current.id, token, repository.readOnly()) + '<details><summary>AI 读取范围与未读缺口</summary>' + coverageContent() + '</details>',
@@ -656,19 +694,24 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
           advanced: () => '<h2>高级功能与技术详情</h2><p class="muted">首次使用只需上方五个页面；这里保留可选业务技能、旧文字流程和技术诊断，不会因展开而调用模型。</p>' +
             '<details><summary>业务技能编制、评估与试用</summary>' + skillSection(repository, current.id, token) + '</details><details><summary>其他材料方式：粘贴少量文字</summary>' + pasted() + '</details>' + manual + progress() + outcomeContent() + coverageContent() + impactContent() + evidence()
         }
-        slots[view] = renderers[view]?.() ?? ''
+        const fromReview = params.has('fromReview') && view === requestedView
+        const resultsParent = fromReview || view === 'results' && params.has('result')
+          ? fromReview && state!.needsRevalidation ? workbenchDrawerParent(viewUrl(current.id, 'results') + '#change-impact', '成果复核')
+            : workbenchDrawerParent(viewUrl(current.id, 'results'), '成果与依据')
+          : ''
+        slots[view] = resultsParent + (renderers[view]?.() ?? '')
       }
       if (params.has('panel') && (params.get('panel') !== '1' || !current || !WORKBENCH_VIEWS.includes(view) || view === 'overview')) throw new Error('请选择当前事项的合法详情页')
       html = params.get('panel') === '1' && current ? workbenchDocument('DeepTacit · 详情',
         slots[view] ?? '')
         .replace('<html lang="zh-CN">', '<html lang="zh-CN" data-tacit-surface>')
-        .replace('<main>', '<main data-tacit-detail-view="' + e(view) + '" data-tacit-detail-case="' + e(current.id) + '">') : guidedWorkbench({ cases: workspace.cases('local'), current, token, view, state, slots, initialDetail, focusedRevalidation,
+        .replace('<main>', '<main data-tacit-detail-view="' + e(view) + '" data-tacit-detail-case="' + e(current.id) + '"' + (params.has('session') ? ' data-tacit-detail-session="' + e(params.get('session')) + '"' : '') + '>') : guidedWorkbench({ cases: workspace.cases('local'), current, token, view, state, slots, initialDetail, focusedRevalidation,
         downloads: current ? view === 'overview' ? skillResultCards(repository, current.id) : skillDownloads(repository, current.id) : '',
         conversation: current ? delegationConversation(repository, current.id, token, current, repository.readOnly(), chatId => observationCapability(runtime, chatId)) : undefined,
         knowledgeGraph: current && view === 'overview' ? workCanvasView(repository, workGraph(repository, current.id, { offset: 0, limit: 100 }), new URLSearchParams(), true).replace(/data-work-select=/g, 'data-tacit-drawer="依据与版本" data-graph-record=').replace(/&amp;graphView=(?:canvas|list)/g, '') : undefined,
         skillGraph: current && view === 'overview' ? allSkillGraphView(repository, runtime.machine.stateDir, current.id, new URLSearchParams(), true).replace(/data-work-select=/g, 'data-tacit-drawer="技能与依据" data-graph-record=') : undefined,
         nameHistory: current?.titleRevision ? caseNameHistory(repository, current.id) : undefined,
-        knowledge: current && view === 'overview' ? workbenchKnowledge(repository, current.id) : undefined,
+        knowledge: current && view === 'overview' ? workbenchKnowledge(repository, current.id, decisionTables) : undefined,
         resultSummary: current && view === 'overview' ? delegationResultSummary(repository, workspace, current.id) : undefined,
         context: repository.readOnly() ? '只读恢复模式：已有材料和结果可查看，不能新建或提交任务。' : '' })
       // Form identities are server-owned; never ask users to type authentication labels.
@@ -694,7 +737,7 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
       if (continuationCaseId && workspace.workCase('local', continuationCaseId)) {
         const target = viewUrl(continuationCaseId, 'overview'), review = viewUrl(continuationCaseId, 'progress') + '#delegation-continuation'
         response.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' })
-        response.end(workbenchDocument('DeepTacit · 续跑状态已变化', '<a href="' + e(target) + '">← 返回对话</a><h1>请重新检查当前工作</h1><p role="alert">' + e(safeText(message)) + '</p><p>已有成果和任务保留；本次没有重复派发。</p><a class="button" href="' + e(review) + '">重新检查原因与续跑 →</a>')
+        response.end(workbenchDocument('DeepTacit · 续跑状态已变化', '<a class="button secondary" href="' + e(target) + '">← 返回对话</a><h1>请重新检查当前工作</h1><p role="alert">' + e(safeText(message)) + '</p><p>已有成果和任务保留；本次没有重复派发。</p><a class="button" href="' + e(review) + '">重新检查原因与续跑 →</a>')
           .replace('<main>', '<main data-tacit-submit-error data-tacit-return-target="' + e(target) + '">')); return
       }
       if (connectionDraft) {
@@ -715,7 +758,7 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
         const removedSource = sourceLines.some(line => line.includes(MASK) || safeText(line) !== line)
         let connection: string | undefined
         try { const id = delegationDraft.get('connection'); if (id) { connectionSource(runtime, id, access.principalId); connection = id } } catch { /* Invalid or revoked connections are not restored as grants. */ }
-        const html = workbenchDocument('DeepTacit · 委托需要调整', '<a href="' + e(target) + '">← 返回对话</a><h1>委托尚未提交</h1><p role="alert" class="notice">' + e(notice) + '</p><p>' +
+        const html = workbenchDocument('DeepTacit · 委托需要调整', '<a class="button secondary" href="' + e(target) + '">← 返回对话</a><h1>委托尚未提交</h1><p role="alert" class="notice">' + e(notice) + '</p><p>' +
           (removedSource ? '目标与其他可保留的来源已回填。含疑似凭据或已遮蔽的来源行未回填，请核对后重新填写来源，也可以先只提交目标。' : '输入已回填，请调整提示的内容后继续。换行填写多个来源即可。') + '</p>' +
           delegationForm(token, current, { message: delegationDraft.get('message') ?? '', source, observe: delegationDraft.get('observe') === 'true', sourceIssue, connection }))
           .replace('<html lang="zh-CN">', '<html lang="zh-CN" data-tacit-surface>')
@@ -729,7 +772,7 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
         if (current) {
           const target = viewUrl(current.id, 'materials')
           const html = workbenchDocument('DeepTacit · 调查提交未完成',
-            '<nav><a href="' + e(target) + '">返回材料与调查进度</a></nav><h1>调查提交未完成</h1>'
+            '<nav><a class="button secondary" href="' + e(target) + '">返回材料与调查进度</a></nav><h1>调查提交未完成</h1>'
             + '<p role="alert" class="notice">' + e(message) + '</p><p>目录输入已保留。请核对提示后重试；若已有提交正在解析，请等待它完成。</p>'
             + '<article><h2>' + e(current.title) + '</h2>' + investigationForm(current, token, investigationDraft.get('directory') ?? '', runtime.machine.inputRoot, runtime.store.settings().paused, investigationDraft.get('budgetMode') ?? 'meter-only') + '</article>')
             .replace('<main>', '<main data-tacit-submit-error data-tacit-return-target="' + e(target) + '">')

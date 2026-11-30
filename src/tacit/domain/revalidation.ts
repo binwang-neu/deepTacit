@@ -2,10 +2,10 @@
 import { domainDigest, type DomainRepository } from './repository.ts'
 import { caseImpact } from './impact.ts'
 import { caseOutcomes } from './outcomes.ts'
-import { revalidationRequest } from './revalidation-context.ts'
+import { revalidationRequest, reviewableRevalidationCandidate, unchangedRevalidationCurrent } from './revalidation-context.ts'
 import { materialSnapshot } from './materials.ts'
 import { validateChecks, type ClaimCheck } from './publication.ts'
-import type { DomainRevision } from './contracts.ts'
+import { unchangedRevalidation, type DomainRevision } from './contracts.ts'
 import type { Output } from '../execution/types.ts'
 
 const statusLabels = { pending: '待复核', queued: '已提交，等待接纳', running: '复核中', verifying: '等待独立核验',
@@ -39,6 +39,7 @@ export function revalidationItems(repository: DomainRepository, caseId: string) 
     let supported = false
     try {
       if (!exact || check.verdict !== 'supported' || verification.actor === result.actor || verification.inputSnapshot !== result.inputSnapshot
+        || !unchangedRevalidationCurrent(repository, result)
         || result.inputSnapshot !== materialSnapshot(repository, caseId, value.inputSourceIds)
         || impact.affected.some(change => [result.id, verification.id].includes(change.revisionId) && !structuralSupersession(change)))
         throw new Error('Exact independent verification is missing or its evidence changed')
@@ -57,6 +58,8 @@ export function revalidationItems(repository: DomainRepository, caseId: string) 
   const resolved = (targetId: string) => {
     const result = resultFor(targetId), target = byId.get(targetId)
     if (!result || !target || !assurance(result).supported) return false
+    const unchanged = unchangedRevalidation(result)
+    if (unchanged) return unchanged.targetRevisionId === targetId
     const components = [result.id, ...(result.value as { componentRevisionIds?: string[] }).componentRevisionIds ?? [],
       ...(result.value as { graphRevisionIds?: string[] }).graphRevisionIds ?? []]
     return components.some(id => { const item = byId.get(id); return item?.objectId === target.objectId && item.id !== targetId
@@ -64,9 +67,14 @@ export function revalidationItems(repository: DomainRepository, caseId: string) 
   }
   // A proposal alone cannot make an old warning disappear before independent verification.
   const followUpTargets = new Map<string, string>()
+  const confirmedUnchanged = new Set<string>()
   const pendingTargets = requests.flatMap(request => {
     const target = revalidationRequest(repository, request)!
-    if (resolved(target.id)) return []
+    if (resolved(target.id)) {
+      const result = resultFor(target.id)
+      if (result && unchangedRevalidation(result)) confirmedUnchanged.add(target.id)
+      return []
+    }
     followUpTargets.set(target.id, target.id)
     const owner = candidates.findLast(item => (item.value as { componentRevisionIds?: string[] }).componentRevisionIds?.includes(target.id)
       || (item.value as { graphRevisionIds?: string[] }).graphRevisionIds?.includes(target.id))
@@ -75,7 +83,7 @@ export function revalidationItems(repository: DomainRepository, caseId: string) 
   })
   const visible = new Map([...latest.values(), ...pendingTargets].map(item => [item.objectId, item]))
   return [...visible.values()].flatMap(revision => {
-    if (!labels[revision.kind]) return []
+    if (!labels[revision.kind] || confirmedUnchanged.has(revision.id) || unchangedRevalidation(revision)) return []
     const outcome = outcomes.items.find(item => item.candidateRevisionId === revision.id)
     const changes = impact.affected.filter(item => item.revisionId === revision.id)
     if (!changes.length && !outcome?.needsRevalidation) return []
@@ -103,7 +111,15 @@ export function revalidationItems(repository: DomainRepository, caseId: string) 
           ? '另一个 Session 正在独立核读原件与新候选。' : '正在核读选定结果、变化来源与相关原件。' : statusLabels[status])
       }
       if (result && !resultAssurance?.verdict && task?.status !== 'running') {
-        status = 'verifying'; statusReason = '新候选已提交，仍需另一个 Session 完成独立核验。'
+        const newer = latest.get(result.objectId)?.id !== result.id
+        const sources = (result.value as { inputSourceIds?: string[] }).inputSourceIds
+        const currentEvidence = unchangedRevalidationCurrent(repository, result) && result.inputSnapshot === materialSnapshot(repository, caseId, sources)
+          && !impact.affected.some(change => change.revisionId === result.id)
+        const reviewable = !newer && currentEvidence || reviewableRevalidationCandidate(repository, result)
+        status = reviewable ? 'verifying' : 'waiting'
+        statusReason = reviewable ? unchangedRevalidation(result) ? '已提交原结论无需修改的复核回执，等待独立核验。' : '新候选已提交，仍需另一个 Session 完成独立核验。'
+          : newer ? '原候选已由较新修订取代，且旧版已无法核验。请在当前修订检查是否仍需复核。'
+            : '候选的证据已变化，需先核对变化原文，再提交当前复核。'
       }
       if (resultAssurance?.verdict && resultAssurance.verdict !== 'supported'
         && !['running', 'pending'].includes(task?.status ?? '')) {

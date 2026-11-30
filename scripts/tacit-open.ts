@@ -2,6 +2,7 @@
 import { parseArgs } from 'node:util'
 import { spawn } from 'node:child_process'
 import { lstatSync, readFileSync, mkdirSync, writeFileSync, chmodSync } from 'node:fs'
+import { createConnection } from 'node:net'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { lockSync } from 'proper-lockfile'
@@ -40,8 +41,14 @@ export function browserHandoff(entry: BrowserEntry, target: string): string {
   const escaped = url.href.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
   return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url=' + escaped + '"><title>正在打开 DeepTacit</title><p>正在连接本机工作台…</p><p><a rel="noreferrer" href="' + escaped + '">打开 DeepTacit</a></p></html>'
 }
-async function listening(origin: string) {
-  try { const response = await fetch(origin + '/', { redirect: 'manual', signal: AbortSignal.timeout(1500) }); await response.body?.cancel(); return true } catch { return false }
+function listenerState(port: number): Promise<'listening' | 'closed' | 'unknown'> {
+  return new Promise(resolve => {
+    const socket = createConnection({ host: '127.0.0.1', port, timeout: 1500 })
+    const done = (state: 'listening' | 'closed' | 'unknown') => { socket.destroy(); resolve(state) }
+    socket.once('connect', () => done('listening'))
+    socket.once('timeout', () => done('unknown'))
+    socket.once('error', error => done((error as NodeJS.ErrnoException).code === 'ECONNREFUSED' ? 'closed' : 'unknown'))
+  })
 }
 export async function openMain(args: string[]) {
   const { values } = parseArgs({ args, options: { state: { type: 'string', default: '.artifacts/work-context-pilot-20261111/state' },
@@ -56,7 +63,9 @@ export async function openMain(args: string[]) {
   try {
     let entry = readBrowserEntry(state, port)
     if (!entry || !await verifyBrowserEntry(entry)) {
-      if (await listening('http://127.0.0.1:' + port)) throw new Error('服务正在运行，但安全入口尚未就绪或已过期。请等待服务完成启动后重试；不会重启或打断任务。')
+      const listener = await listenerState(port)
+      if (listener === 'listening') throw new Error('DT 端口仍在监听，但已认证的工作台请求未能完成。请稍后重试；不会重启或打断任务。')
+      if (listener === 'unknown') throw new Error('暂时无法确认 DT 是否已停止。请稍后重试；不会重复启动。')
       if (values['no-start'] || values.check) throw new Error('DeepTacit 服务尚未启动。')
       const log = join(directory, 'launcher.log'), { openSync, closeSync } = await import('node:fs')
       const descriptor = openSync(log, 'a', 0o600); chmodSync(log, 0o600)

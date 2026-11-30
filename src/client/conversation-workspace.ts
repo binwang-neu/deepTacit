@@ -3,7 +3,7 @@ import { attachKnowledgeManagement } from './knowledge-management.ts'
 import { syncWorkbenchContent } from './workbench-refresh.ts'
 import { restoreConversationLogos } from './conversation-branding.ts'
 export { restoreConversationLogos } from './conversation-branding.ts'
-import { REVALIDATION_HANDOFF, WORKBENCH, workContinuationActions, workspaceTarget } from '../tacit/platform-navigation.ts'
+import { REVALIDATION_HANDOFF, WORKBENCH, sourceCategories, workContinuationActions, workspaceTarget } from '../tacit/platform-navigation.ts'
 import { attachWorkCanvas } from './work-graph.ts'
 import { attachSkillCompilation } from './skill-compilation.ts'
 import { isWorkbenchStatus, renderWorkbenchStatus } from '../tacit/workbench-status.ts'
@@ -114,7 +114,23 @@ export function attachMatterOrder(document: Document) {
 }
 
 const drawerTitles: Record<string, string> = { materials: '信息源', progress: '当前工作', results: '成果与依据', questions: '待确认判断',
-  work: '工作上下文', skills: '技能与依据', advanced: '核验与历史' }
+  work: '记录与依据', skills: '技能与依据', advanced: '核验与历史' }
+
+function drawerLabel(url: URL, label?: string | null): string {
+  const params = url.searchParams, view = params.get('view')!
+  if (params.has('session')) return '会话详情'
+  if (params.has('fromReview')) return '原结果与依据'
+  if (view === 'progress' && !url.hash) return '当前工作'
+  if (view === 'results' && url.hash === '#change-impact') return '成果复核'
+  if (view === 'questions') return '待补充问题'
+  if (view === 'materials') {
+    if (params.has('source')) return '材料预览'
+    if (params.has('sourceChat')) return '群材料'
+    const category = params.get('sourceCategory') as keyof typeof sourceCategories | null
+    if (category) return category === 'feishu' ? '飞书会话' : sourceCategories[category]
+  }
+  return label ?? drawerTitles[view] ?? '详情'
+}
 
 export function detailTarget(raw: string, location: Location): URL | undefined {
   try {
@@ -213,7 +229,8 @@ export function attachOutputWorkspace(document: Document) {
   const chatKey = caseId ? 'deeptacit.chat-open.v1:' + caseId : undefined
   let savedChat: string | null = null
   try { if (chatKey) savedChat = child.sessionStorage.getItem(chatKey) } catch { /* Presentation storage must never block messages. */ }
-  let chat = savedChat === '1' ? true : savedChat === '0' ? false : child.location.hash === '#delegation-conversation' || !media?.matches, chatRevealed = chat, tab = 'knowledge', filter = 'all', lifecycle = 'active', search = '', lastSettingsTrigger: HTMLElement | undefined
+  let chat = savedChat === '1' ? true : savedChat === '0' ? false : child.location.hash === '#delegation-conversation' || !media?.matches
+  let chatRevealed = chat, tab = 'knowledge', filter = 'all', lifecycle = 'active', search = '', lastSettingsTrigger: HTMLElement | undefined
   let searchOpen = false
   const modes: Record<string, string> = { knowledge: 'list', skills: 'list' }
   const chatPanel = document.querySelector<HTMLElement>('#dt-conversation-panel')
@@ -372,13 +389,17 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
   const title = dialog.querySelector<HTMLElement>('#dt-drawer-title')!
   // Remove the former escape link on already-rendered documents as well.
   dialog.querySelector('[data-tacit-drawer-full]')?.remove()
+  const closeButton = dialog.querySelector<HTMLButtonElement>('[data-tacit-drawer-close]')!
+  const backButton = dialog.querySelector<HTMLButtonElement>('[data-tacit-drawer-back]')!
+  const backLabel = backButton.querySelector('span')!
   const message = dialog.querySelector<HTMLElement>('.dt-drawer-message')!
   const home = document.createComment('graph drawer return position'); dialog.before(home)
   const drawerStyle = document.createElement('style'); drawerStyle.textContent = graphDrawerStyles; document.head.append(drawerStyle)
   let graphHost: HTMLElement | undefined
+  let movingDrawer = false
   const restoreDrawer = () => {
     if (!graphHost) return
-    if (dialog.open) dialog.close()
+    if (dialog.open) { movingDrawer = true; dialog.close(); movingDrawer = false }
     home.after(dialog); graphHost.classList.remove('dt-graph-drawer-host'); graphHost = undefined
     dialog.classList.remove('dt-graph-drawer')
   }
@@ -386,7 +407,7 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
     const host = graph.querySelector<HTMLElement>('.wg-body') ?? graph as HTMLElement
     if (graphHost !== host) {
       restoreDrawer()
-      if (dialog.open) dialog.close()
+      if (dialog.open) { movingDrawer = true; dialog.close(); movingDrawer = false }
       graphHost = host; host.classList.add('dt-graph-drawer-host'); host.append(dialog)
       dialog.classList.add('dt-graph-drawer')
     }
@@ -395,6 +416,21 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
   }
   let alive = true, flight: AbortController | undefined, target = '', trigger: HTMLElement | undefined, release = () => {}, cue: ReturnType<typeof setTimeout> | undefined
   let continuingWork = false
+  type DrawerPage = {
+    id: number; url: URL; label: string; previous?: DrawerPage; graphLink?: HTMLAnchorElement
+    scroll?: number; disclosures?: boolean[]; savedContent?: ChildNode[]
+    scrollRegions?: number[]; returnActivity?: HTMLAnchorElement; returnLink?: { href: string; index: number }
+    parent?: { url: URL; label: string }
+  }
+  const pages = new Map<number, DrawerPage>(), scope = String(Date.now()) + ':' + Math.random()
+  let currentPage: DrawerPage | undefined, displayedPage: DrawerPage | undefined, nextPage = 0
+  // Entries in the workbench iframe share the browser's normal Back/Forward history.
+  // Keep its URL on the overview so restoring a drawer never reloads it.
+  const recordHistory = (page: DrawerPage | undefined, push = false) => {
+    const state = { ...child.history.state, tacitDrawer: { scope, id: page?.id ?? 0 } }
+    if (push) child.history.pushState(state, '')
+    else child.history.replaceState(state, '')
+  }
   const dirty = () => Array.from(content.querySelectorAll('input,textarea,select')).some(element => {
     const field = element as HTMLInputElement
     if (field.type === 'hidden' || field.hasAttribute('data-work-ui') || field.closest('form[data-source-search]')) return false
@@ -415,6 +451,23 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
     message.textContent = text
     if (duration !== undefined) hintTimer = setTimeout(clearHint, duration)
   }
+  const savePosition = () => {
+    if (!displayedPage) return
+    displayedPage.scroll = content.scrollTop
+    displayedPage.scrollRegions = Array.from(content.querySelectorAll('.wb-activities,.coverage-gap-scroll,.materials-review-scroll'), node => node.scrollTop)
+    displayedPage.disclosures = Array.from(content.querySelectorAll('details')).map(detail => detail.open)
+    // Browser Back cannot be canceled. Keep edited fields attached to their
+    // original DOM, and keep the exact work list open behind a session detail.
+    displayedPage.savedContent = dirty() || displayedPage.returnActivity ? Array.from(content.childNodes) : undefined
+  }
+  const updateBack = () => {
+    const previous = currentPage?.previous, parent = currentPage?.parent
+    const label = (previous?.label === '信息源' ? '全部信息源' : previous?.label) ?? parent?.label ?? ''
+    backButton.hidden = !label
+    backLabel.textContent = label
+    backButton.setAttribute('aria-label', label ? '返回「' + label + '」' : '')
+  }
+  const linksTo = (href: string) => Array.from(content.querySelectorAll<HTMLAnchorElement>('a[href]')).filter(link => link.getAttribute('href') === href)
   const reveal = (hash: string) => {
     if (!hash) return
     let id: string; try { id = decodeURIComponent(hash.slice(1)) } catch { return }
@@ -432,18 +485,40 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
     }
   }
   const remember = (url: URL) => { if (dialog.open) onNavigate?.(url.pathname + url.search + url.hash) }
+  const mountContent = (caseId: string) => {
+    logos()
+    const graph = attachWorkCanvas(document, next => {
+      const safe = detailTarget(next, child.location)
+      if (safe) {
+        target = safe.href
+        if (displayedPage) displayedPage.url = safe
+        remember(safe)
+      }
+    }, () => target, content)
+    const compilation = attachSkillCompilation(document)
+    const receipts = attachSourceReceipts(document, caseId)
+    release = () => { graph(); compilation(); receipts() }
+  }
+  const restorePosition = (page: DrawerPage) => {
+    content.querySelectorAll('details').forEach((detail, index) => {
+      if (page.disclosures?.[index] !== undefined) detail.open = page.disclosures[index]!
+    })
+    content.scrollTop = page.scroll ?? 0
+    content.querySelectorAll('.wb-activities,.coverage-gap-scroll,.materials-review-scroll').forEach((node, index) => {
+      if (page.scrollRegions?.[index] !== undefined) node.scrollTop = page.scrollRegions[index]!
+    })
+  }
   const load = async (url: URL, label: string, refresh = false) => {
     const next = url.href
     if (!refresh) {
-      if (dirty() && next !== target) { hint('侧栏有尚未提交的内容，请先提交或清空修改后再切换。关闭侧栏会保留输入。'); return }
       restoreDrawer()
-      if (next === target && flight) { if (!dialog.open) dialog.showModal(); return }
-      if (next === target && content.childElementCount && !flight) { if (!dialog.open) dialog.showModal(); reveal(url.hash); remember(url); return }
       release(); release = () => {}; clearTimeout(cue)
+      displayedPage = undefined
       title.textContent = label; clearHint()
       content.innerHTML = '<p class="dt-drawer-loading" role="status">正在读取已保存的内容…</p>'
       if (!dialog.open) dialog.showModal()
     }
+    const page = currentPage
     flight?.abort()
     const request = new AbortController(); flight = request; target = next
     url = new URL(next); url.hash = ''; url.searchParams.set('panel', '1')
@@ -453,10 +528,11 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
       const parsed = new child.DOMParser().parseFromString(await response.text(), 'text/html')
       const main = parsed.querySelector('main[data-tacit-detail-view][data-tacit-detail-case]')
       if (!main || main.getAttribute('data-tacit-detail-case') !== url.searchParams.get('case') || main.getAttribute('data-tacit-detail-view') !== url.searchParams.get('view')
+        || main.getAttribute('data-tacit-detail-session') !== url.searchParams.get('session')
         || main.querySelector('script,iframe,object,embed,base,meta,link,style') || Array.from(main.querySelectorAll('*')).some(node => Array.from(node.attributes).some(attr => /^on/i.test(attr.name)))) throw new Error('invalid detail document')
       // Older hosts omit status from progress panels. Use the same validated,
       // read-only status contract so a client-only upgrade keeps details live.
-      if (url.searchParams.get('view') === 'progress' && !main.querySelector('[data-tacit-live-status]')) {
+      if (url.searchParams.get('view') === 'progress' && !url.searchParams.has('session') && !main.querySelector('[data-tacit-live-status]')) {
         try {
           const statusUrl = new URL(WORKBENCH + '/status', url)
           statusUrl.searchParams.set('case', url.searchParams.get('case')!)
@@ -473,21 +549,27 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
         }
       }
       if (!alive || request.signal.aborted) return
+      const parentLink = main.querySelector<HTMLAnchorElement>('a[data-tacit-drawer-parent]')
+      const parentHref = parentLink?.getAttribute('href'), parentLabel = parentLink?.getAttribute('data-tacit-drawer-parent')
+      const parentUrl = parentHref ? detailTarget(parentHref, child.location) : undefined
+      if (page) page.parent = parentUrl && parentLabel ? { url: parentUrl, label: parentLabel } : undefined
+      parentLink?.remove()
       const scroll = content.scrollTop
       if (refresh) { release(); clearTimeout(cue) }
       content.replaceChildren(...Array.from(main.childNodes).map(node => document.importNode(node, true)))
-      logos()
       if (!hasDirectoryPicker) for (const button of content.querySelectorAll<HTMLButtonElement>('[data-tacit-directory-picker]')) { button.hidden = true; button.disabled = true; const hint = document.createElement('p'); hint.className = 'muted'; hint.textContent = '可在上方粘贴授权目录的完整路径。'; button.after(hint) }
-      const graph = attachWorkCanvas(document, next => { const safe = detailTarget(next, child.location); if (safe) { target = safe.href; remember(safe) } }, () => target, content)
-      const compilation = attachSkillCompilation(document)
-      const receipts = attachSourceReceipts(document, url.searchParams.get('case')!)
-      release = () => { graph(); compilation(); receipts() }
-      if (url.searchParams.get('view') === 'materials') content.scrollTop = 0
+      displayedPage = page
+      updateBack()
+      mountContent(url.searchParams.get('case')!)
       const visible = new URL(next)
-      if (refresh) content.scrollTop = scroll
-      else reveal(visible.hash)
+      if (refresh && !url.searchParams.has('session')) content.scrollTop = scroll
+      else if (page?.scroll !== undefined) restorePosition(page)
+      else { content.scrollTop = 0; reveal(visible.hash) }
       remember(visible)
-      if (dialog.open && !dialog.contains(document.activeElement)) dialog.querySelector<HTMLButtonElement>('[data-tacit-drawer-close]')?.focus({ preventScroll: refresh })
+      const returned = !refresh && page?.returnLink && linksTo(page.returnLink.href)[page.returnLink.index]
+      if (returned) returned.focus({ preventScroll: true })
+      else if (!refresh && url.searchParams.has('session')) (content.querySelector<HTMLElement>('#work-session-heading') ?? closeButton).focus({ preventScroll: true })
+      else if (dialog.open && !dialog.contains(document.activeElement)) closeButton.focus({ preventScroll: refresh })
       return true
     } catch {
       if (!alive || request.signal.aborted) return
@@ -502,13 +584,15 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
     if (!target || continuingWork || flight) return
     if (dirty()) { hint('请先提交或清空侧栏中尚未保存的内容，再刷新进度。'); return }
     const current = new URL(target)
-    hint('正在刷新进度…')
+    const subject = current.searchParams.has('session') ? '详情' : '进度'
+    if (subject === '详情') savePosition()
+    hint('正在刷新' + subject + '…')
     void load(current, title.textContent || '当前工作', true).then(loaded => {
       if (!alive || target !== current.href || loaded === undefined) return
       if (loaded) {
-        hint('进度已刷新。', 2500)
+        hint(subject + '已刷新。', 2500)
         content.querySelector<HTMLElement>('a[data-tacit-refresh-progress], form[data-tacit-refresh-progress] button[type="submit"]')?.focus({ preventScroll: true })
-      } else hint('暂时无法刷新进度，请稍后重试。')
+      } else hint('暂时无法刷新' + subject + '，请稍后重试。')
     })
   }
   const submitRefresh = (event: SubmitEvent) => {
@@ -517,10 +601,77 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
     event.preventDefault()
     refreshProgress()
   }
+  const showPage = (page: DrawerPage) => {
+    const graph = page.graphLink?.isConnected ? page.graphLink.closest('[data-work-explorer]') : undefined
+    if (displayedPage === page && target === page.url.href && !flight) {
+      if (graph) openGraphDrawer(graph)
+      else if (!dialog.open) { restoreDrawer(); dialog.showModal() }
+      restorePosition(page)
+      remember(page.url)
+      return
+    }
+    if (page.savedContent) {
+      flight?.abort(); flight = undefined; release(); clearTimeout(cue)
+      restoreDrawer()
+      target = page.url.href; title.textContent = page.label; displayedPage = page
+      clearHint()
+      content.replaceChildren(...page.savedContent); page.savedContent = undefined
+      mountContent(page.url.searchParams.get('case')!)
+      if (!dialog.open) dialog.showModal()
+      restorePosition(page); remember(page.url)
+      const returned = page.returnActivity
+      page.returnActivity = undefined
+      ;(returned?.isConnected ? returned : closeButton).focus({ preventScroll: true })
+      return
+    }
+    if (!graph || !page.graphLink) {
+      if (flight && target === page.url.href) return
+      void load(page.url, page.label)
+      return
+    }
+    // Overview graph records already contain their exact revision's panel.
+    const id = page.graphLink.getAttribute('data-graph-record')!
+    const panel = Array.from(graph.querySelectorAll<HTMLElement>('[data-work-panel]')).find(panel => panel.dataset.workPanel === id)
+    flight?.abort(); flight = undefined; release(); release = () => {}; clearTimeout(cue)
+    target = page.url.href; displayedPage = page; title.textContent = page.label
+    clearHint(); content.replaceChildren()
+    if (panel) {
+      const detail = panel.cloneNode(true) as HTMLElement
+      detail.hidden = false; detail.removeAttribute('data-work-panel'); detail.classList.add('wg-inspector')
+      detail.style.height = 'auto'; detail.style.border = '0'; detail.style.padding = '0'
+      completeGraphDetail(detail, graph, id, page.graphLink.classList.contains('trace'))
+      content.append(detail)
+      for (const node of graph.querySelectorAll<HTMLElement>('[data-graph-record]')) node.classList.toggle('is-selected', node.getAttribute('data-graph-record') === id)
+      graph.setAttribute('data-selected', id)
+    } else hint('该节点的依据与版本暂时不可读取，请稍后重试。')
+    openGraphDrawer(graph); restorePosition(page); remember(page.url)
+    closeButton.focus({ preventScroll: true })
+  }
+  const visit = (url: URL, label: string, graphLink?: HTMLAnchorElement, initial = false) => {
+    if (dirty() && url.href !== target) { hint('侧栏有尚未提交的内容，请先提交或清空修改后再切换。关闭侧栏会保留输入。'); return }
+    if (currentPage?.url.href === url.href) {
+      if (displayedPage === currentPage && dialog.open) reveal(url.hash)
+      else showPage(currentPage)
+      return
+    }
+    if (currentPage?.previous?.url.href === url.href) { child.history.back(); return }
+    savePosition()
+    const saved = displayedPage?.url.href === url.href ? displayedPage : undefined
+    const page: DrawerPage = { ...saved, id: ++nextPage, url, label, graphLink, previous: initial ? undefined : currentPage }
+    pages.set(page.id, page)
+    currentPage = page; updateBack(); recordHistory(page, !initial)
+    showPage(page)
+  }
   const clicked = (event: MouseEvent) => {
     if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
     const element = event.target as Element | null
     if (element?.closest('[data-tacit-drawer-close]')) { event.preventDefault(); dialog.close(); return }
+    if (element?.closest('[data-tacit-drawer-back]')) {
+      event.preventDefault()
+      if (currentPage?.previous) child.history.back()
+      else if (currentPage?.parent) visit(currentPage.parent.url, currentPage.parent.label, undefined, true)
+      return
+    }
     const link = element?.closest<HTMLAnchorElement>('a')
     // SVG <a>.target is an SVGAnimatedString in browsers, unlike HTML <a>.
     // Read the attribute so an absent SVG target does not bypass the drawer.
@@ -535,37 +686,42 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
       refreshProgress()
       return
     }
-    event.preventDefault(); trigger = link
-    // The overview already contains the exact revision's evidence panel. Open
-    // that record directly instead of fetching the legacy work-context page.
-    if (link.hasAttribute('data-graph-record')) {
-      if (dirty()) { hint('侧栏有尚未提交的内容，请先提交或清空修改后再切换。关闭侧栏会保留输入。'); return }
-      const graph = link.closest('[data-work-explorer]'), id = link.getAttribute('data-graph-record')
-      const panel = Array.from(graph?.querySelectorAll<HTMLElement>('[data-work-panel]') ?? []).find(panel => panel.dataset.workPanel === id)
-      flight?.abort(); flight = undefined; release(); release = () => {}; clearTimeout(cue); target = ''
-      title.textContent = link.getAttribute('data-tacit-drawer') ?? '依据与版本'
-      clearHint()
-      content.replaceChildren()
-      if (panel) {
-        const detail = panel.cloneNode(true) as HTMLElement
-        detail.hidden = false; detail.removeAttribute('data-work-panel'); detail.classList.add('wg-inspector')
-        detail.style.height = 'auto'; detail.style.border = '0'; detail.style.padding = '0'
-        completeGraphDetail(detail, graph!, id!, link.classList.contains('trace'))
-        content.append(detail)
-        for (const node of graph!.querySelectorAll<HTMLElement>('[data-graph-record]')) node.classList.toggle('is-selected', node.getAttribute('data-graph-record') === id)
-        graph!.setAttribute('data-selected', id!)
-      } else hint('该节点的依据与版本暂时不可读取，请稍后重试。')
-      if (graph) openGraphDrawer(graph)
-      content.scrollTop = 0
-      dialog.querySelector<HTMLButtonElement>('[data-tacit-drawer-close]')?.focus({ preventScroll: true })
-      return
+    event.preventDefault()
+    if (!content.contains(link)) trigger = link
+    else if (displayedPage && url.href !== target) {
+      displayedPage.returnLink = { href: raw, index: linksTo(raw).indexOf(link) }
+      if (displayedPage.url.searchParams.get('view') === 'progress' && !displayedPage.url.searchParams.has('session') && url.searchParams.has('session'))
+        displayedPage.returnActivity = link
     }
-    void load(url, link.getAttribute('data-tacit-drawer') ?? drawerTitles[url.searchParams.get('view')!] ?? '详情')
+    visit(url, drawerLabel(url, link.getAttribute('data-tacit-drawer')),
+      link.hasAttribute('data-graph-record') ? link : undefined)
   }
-  const closed = () => {
-    if (dialog.open) return
+  const returnToWorkbench = () => {
     onNavigate?.(child.location.pathname + child.location.search + child.location.hash)
     if (trigger?.isConnected && !document.activeElement?.closest('#dt-conversation-panel')) trigger.focus({ preventScroll: true })
+  }
+  const clearPage = () => {
+    savePosition()
+    currentPage = undefined; updateBack()
+    if (flight) { flight.abort(); flight = undefined; if (!displayedPage) { target = ''; content.replaceChildren() } }
+  }
+  const closed = () => {
+    if (movingDrawer || dialog.open || !currentPage) return
+    clearPage(); recordHistory(undefined); returnToWorkbench()
+  }
+  const popped = (event: PopStateEvent) => {
+    const item = event.state?.tacitDrawer
+    if (item?.scope !== scope) return
+    const page = pages.get(item.id)
+    if (page === currentPage) return
+    if (page) {
+      savePosition()
+      currentPage = page; updateBack(); showPage(page)
+    } else {
+      clearPage()
+      if (dialog.open) dialog.close()
+      returnToWorkbench()
+    }
   }
   const graphKeys = (event: KeyboardEvent) => { if (event.key === 'Escape' && graphHost && dialog.open) { event.preventDefault(); dialog.close() } }
   const searchMaterials = (event: Event) => {
@@ -576,7 +732,7 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
     const safe = detailTarget(url.href, child.location)
     if (!safe) return
     event.preventDefault()
-    void load(safe, '信息源')
+    visit(safe, drawerLabel(safe))
   }
   const saveReception = async (event: SubmitEvent) => {
     const form = event.target, choice = event.submitter
@@ -659,24 +815,25 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
   content.addEventListener('submit', saveReception)
   content.addEventListener('submit', searchMaterials)
   const sourcesChanged = () => {
-    if (!target || dirty()) return
+    if (!dialog.open || !target || dirty()) return
     const url = new URL(target)
     if (url.searchParams.get('view') !== 'materials') return
-    target = ''; void load(url, title.textContent ?? '信息源')
+    void load(url, title.textContent ?? '信息源', true)
   }
   document.addEventListener('tacit:sources-updated', sourcesChanged)
   document.addEventListener('click', clicked); dialog.addEventListener('close', closed)
   document.addEventListener('keydown', graphKeys)
+  child.addEventListener('popstate', popped)
   const entry = document.querySelector<HTMLElement>('main[data-tacit-initial-detail]')?.dataset.tacitInitialDetail
   const initial = entry && detailTarget(entry, child.location)
   if (initial) {
     initial.hash = child.location.hash
     const overview = WORKBENCH + '?' + new URLSearchParams({ case: initial.searchParams.get('case')!, view: 'overview' })
     child.history.replaceState(child.history.state, '', overview)
-    void load(initial, drawerTitles[initial.searchParams.get('view')!] ?? '详情')
-  }
+    visit(initial, drawerLabel(initial), undefined, true)
+  } else recordHistory(undefined)
   return {
     isInteracting: () => dialog.open || !!flight || dirty(),
-    cleanup: () => { content.removeEventListener('submit', submitContinuation); content.removeEventListener('submit', submitRefresh); content.removeEventListener('submit', saveReception); content.removeEventListener('submit', searchMaterials); alive = false; flight?.abort(); clearTimeout(cue); clearHint(); release(); releaseMatterOrder(); releaseOutputs(); releaseComposer(); releaseKnowledge(); releaseSourceReceipts(); document.removeEventListener('tacit:sources-updated', sourcesChanged); document.removeEventListener('click', clicked); document.removeEventListener('keydown', graphKeys); dialog.removeEventListener('close', closed); if (dialog.open) dialog.close(); restoreDrawer(); home.remove(); drawerStyle.remove() },
+    cleanup: () => { content.removeEventListener('submit', submitContinuation); content.removeEventListener('submit', submitRefresh); content.removeEventListener('submit', saveReception); content.removeEventListener('submit', searchMaterials); alive = false; flight?.abort(); clearTimeout(cue); clearHint(); release(); releaseMatterOrder(); releaseOutputs(); releaseComposer(); releaseKnowledge(); releaseSourceReceipts(); document.removeEventListener('tacit:sources-updated', sourcesChanged); document.removeEventListener('click', clicked); document.removeEventListener('keydown', graphKeys); dialog.removeEventListener('close', closed); child.removeEventListener('popstate', popped); if (dialog.open) dialog.close(); restoreDrawer(); backButton.hidden = true; home.remove(); drawerStyle.remove() },
   }
 }

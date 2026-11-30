@@ -28,9 +28,14 @@ test('archive, soft delete and restore retain exact evidence, current object ide
     const cards = new JSDOM(workbenchKnowledge(f.repository,'case').html).window.document
     expect(cards.querySelector('[data-knowledge-lifecycle=deleted]')?.hasAttribute('hidden')).toBe(true)
     expect(cards.querySelector('[data-tacit-use-knowledge]')).toBeNull()
+    expect(cards.querySelector('[data-tacit-drawer="知识管理"]')).toBeNull()
     expect(() => manageKnowledge(f.repository,{...command,key:'stale',expectedRevision:0,action:'restore'})).toThrow(/conflict/)
     manageKnowledge(f.repository,{...command,key:'restore',expectedRevision:2,action:'restore'})
     expect(workbenchKnowledge(f.repository,'case').count).toBe(1)
+    const activeCards = new JSDOM(workbenchKnowledge(f.repository,'case').html).window.document
+    expect(activeCards.querySelector('[data-tacit-use-knowledge]')).not.toBeNull()
+    expect(activeCards.querySelector('[data-tacit-drawer="快速验证"]')).not.toBeNull()
+    expect(activeCards.querySelector('[data-tacit-drawer="知识管理"]')).toBeNull()
     expect(caseSkills(f.repository,'case').knowledge).toHaveLength(1)
     expect(f.repository.revision(f.knowledge.id)).toEqual(original)
     expect(f.repository.store.db.prepare('select count(*) n from tacit_domain_event').get()!.n).toBe(events) // organization never runs an agent

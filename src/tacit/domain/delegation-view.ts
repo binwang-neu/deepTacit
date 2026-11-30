@@ -9,7 +9,7 @@ import type { DomainRepository } from './repository.ts'
 import { currentDelegation } from './delegation.ts'
 const hidden = (name: string, value: unknown) => `<input type="hidden" name="${name}" value="${e(value)}">`
 export function feishuConnectionEntry(caseId?: string) {
-  return '<a data-tacit-feishu-connect href="/tacit/connections/feishu' + (caseId ? '?' + e(new URLSearchParams({ case: caseId })) : '') + '">连接飞书 →</a>'
+  return '<a class="button secondary" data-tacit-feishu-connect href="/tacit/connections/feishu' + (caseId ? '?' + e(new URLSearchParams({ case: caseId })) : '') + '">连接飞书 →</a>'
 }
 export function feishuConnectionChip(id: string, observe = false) {
   return '<div class="dt-feishu-chip" data-tacit-feishu-chip>' + hidden('connection', id) + '<span>飞书会话 · 已验证收件</span><label><input type="checkbox" name="observe" value="true"' + (observe ? ' checked' : '') + '>持续接收这个会话的新消息</label><button type="button" data-tacit-feishu-remove aria-label="移除此委托的飞书来源">×</button></div>'

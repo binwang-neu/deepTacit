@@ -5,6 +5,7 @@ export const InvestigationMandateSchema = z.object({
   id: DomainId, caseId: DomainId, objective: z.string().trim().min(1).max(8000),
   sourceIds: z.array(DomainId).max(10000), coordinationOnly: z.literal(true).optional(),
   parentId: DomainId.optional(),
+  reviewApprovalId: DomainId.optional(),
   operations: z.array(z.enum(['read', 'propose', 'verify', 'author_skill', 'consume_skill', 'check_skill', 'judge_skill'])).min(1),
   budgetId: DomainId, actor: z.string().trim().min(1).max(200), active: z.boolean(),
 }).strict().superRefine((value, ctx) => {
@@ -31,6 +32,12 @@ export interface DomainRevision {
   id: string; caseId: string; objectId: string; kind: ObjectKind; revision: number; digest: string
   inputSnapshot: string; actor: string; origin: 'user' | 'agent' | 'expert' | 'legacy'
   at: string; value: unknown
+}
+
+/** An independent-assurance receipt keeps its target and cause set immutable. */
+export function unchangedRevalidation(revision: DomainRevision) {
+  if (revision.kind === 'candidate')
+    return (revision.value as { unchangedRevalidation?: { targetRevisionId: string; changeDigest: string } } | null)?.unchangedRevalidation
 }
 export interface RunProjection {
   caseId: string; ticketId: string; assignmentId?: string; sessionId?: string

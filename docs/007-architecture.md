@@ -313,6 +313,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/tacit/domain/impact.ts` | Exact revision dependency graph, bounded change explanations and transitive revalidation guards |
 | `src/tacit/domain/revalidation.ts` | Read-only current revalidation targets, exact revision admission and scoped objectives without clearing history |
 | `src/tacit/domain/revalidation-handoff.ts` | Exact affected revisions for Router handoff and serialization of work on the same result |
+| `src/tacit/domain/review-dispatch.ts` | Durable dispatch of approved review handoffs through the normal investigation queue |
 | `src/tacit/domain/workbench-revalidation.ts` | Affected business results, reasons, dependency paths and explicit preparation links in the workbench |
 | `src/tacit/domain/attachments.ts` | Bounded approved-root attachment candidates, immutable acquisition, parent provenance and identity caveats |
 | `src/tacit/domain/feishu-import.ts` | Explicit official-message imports, immutable resource provenance, scoped restoration and normal domain commands |
@@ -330,6 +331,18 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/tacit/domain/evaluation.ts` | Fixed semantic suites, version-bound human judgments and recomputed business acceptance |
 | `src/tacit/domain/bindings.ts` | DeepTacit composition over original Runtime; domain prompts, scopes and model attribution |
 | `src/tacit/domain/budget.ts` | Transactional case model reservations and explicit unknown-charge retry authorization |
+| `src/enterprise/client.ts` | Bounded stdio MCP discovery and invocation through the installed connector |
+| `src/enterprise/contracts.ts` | Enterprise connector IDs, read schemas and project/version scope checks |
+| `src/enterprise/oa-plugin.ts` | Installable OA source entry |
+| `src/enterprise/erp-plugin.ts` | Installable ERP source entry |
+| `src/enterprise/plugin.ts` | Shared optional source registration and teardown for the two plugins |
+| `src/enterprise/server.ts` | Read-only MCP server for the simulated connectors |
+| `src/enterprise/fixtures.ts` | Synthetic approvals, purchases, receipts and inspection revisions |
+| `src/tacit/domain/enterprise-grants.ts` | Operator-issued case grants, revocation and enterprise material roots |
+| `src/tacit/domain/enterprise-tools.ts` | Investigator-scoped search, record retrieval and explicit relation traversal |
+| `src/tacit/domain/enterprise-evidence.ts` | Archived record versions, precise evidence gaps and targeted revalidation |
+| `src/tacit/domain/enterprise-observation.ts` | Durable change cursors, deduplication and bounded catch-up |
+| `src/tacit/domain/enterprise-view.ts` | Enterprise source controls, status and investigation audit views |
 | `src/tacit/domain/delegation.ts` | Versioned conversational user mandates, exact-source authorization, scoped autonomous command composition and immutable dialogue |
 | `src/tacit/domain/case-naming.ts` | Versioned display titles for new delegated cases, source-read evidence checks, independent stabilization, manual precedence and naming history |
 | `src/tacit/domain/delegation-continuation.ts` | Server-validated product continuation, guarded original Source events and actionable repair/continuation drawer |
@@ -364,6 +377,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/tacit/domain/workbench-state.ts` | Stable readonly task, budget, material, question and assurance projection without dispatch or model accounting writes |
 | `src/tacit/domain/workbench-results.ts` | Immutable result reports, exact-revision knowledge cards and read-only details, bounded assurance, citations and fixed exports |
 | `src/tacit/domain/workbench-questions.ts` | Shared question display and version-bound answer forms for the question inbox and knowledge details |
+| `src/tacit/domain/knowledge-decision-tables.ts` | Case-scoped decision tables for the local readability pilot, bound to exact knowledge revisions |
 | `src/tacit/domain/workbench-materials.ts` | Paginated saved materials, scoped neighboring text and fixed raster previews without model-read receipts |
 | `src/tacit/domain/tools.ts` | Scoped material, search, link, vision, proposal, verification and coordination tools |
 | `src/tacit/execution/evidence-workspace.ts` | Local evidence search, source activity propagation and honest collection readiness counts |
@@ -595,6 +609,7 @@ The current DeepTacit package does not export standalone `./github-watch` or `./
 | `src/tacit/domain/report.ts` | Atomically records domain worker reports and queues the existing waking coordinator relay; routine progress stays internal |
 | `src/tacit/domain/task-actions.ts` | Authorized original Engine continuation and stopped-task restoration |
 | `src/tacit/domain/workbench-activity.ts` | Task names, actual steps and last native activity for the workbench |
+| `src/tacit/domain/workbench-session.ts` | Read-only, case-scoped session details and progress milestones |
 | `src/tacit/skills/procedure.ts` | Versioned evidence-bound advisory procedures, branch/path checks, compilation rendering and behavior coverage requirements |
 | `src/tacit/work-graph/skill-view.ts` | Objective-driven Skill requests with scope, rule and evidence association guidance |
 | `src/tacit/domain/discovery.ts`, `src/tacit/skills/qualification.ts` | Immutable knowledge arguments and read-only evidence-based use qualification. |
@@ -628,6 +643,7 @@ The current DeepTacit package does not export standalone `./github-watch` or `./
 | `tests/tacit-impact.spec.ts` | Transitive evidence impact, scope isolation, historical contrasts, publication guards, exports and visual recapture |
 | `tests/tacit-feishu-messages.spec.ts` | Authorized forward closures, root resource access, sanitized failures, public event transport and spreadsheet drawing extraction |
 | `tests/tacit-link-recovery.spec.ts` | Pinned public acquisition, redirect/credential policy, login shells, controlled recovery and attachment versions |
+| `tests/tacit-enterprise.spec.ts` | Real MCP tool calls, case scope, archived receipts, independent verification and delayed inspection catch-up |
 | `tests/tacit-coverage.spec.ts` | Session-isolated page coverage, derived scopes, image delivery provenance, link gaps and immutable candidate/export snapshots |
 | `tests/tacit-handoffs.spec.ts` | Real Engine candidate/verification scope inheritance, stale handoff guards, ready semantics and immutable assurance history |
 | `tests/tacit-acceptance.spec.ts` | Same-case release lineage, injected/cross-case rejection, native image and linked-content coverage, stale reports and original integrity |

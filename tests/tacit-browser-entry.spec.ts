@@ -135,6 +135,12 @@ test('an existing but unauthenticated service is never restarted and an outdated
   expect((await fetch(origin + '/')).status).toBe(401)
 })
 
+test('a live TCP listener with timed-out HTTP still blocks a duplicate host start', async () => {
+  const http = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new DOMException('timed out', 'TimeoutError'))
+  await expect(openMain(['--state', state, '--port', String(port), '--prepare'])).rejects.toThrow('DT 端口仍在监听')
+  expect(http).toHaveBeenCalledTimes(1)
+})
+
 test('the recovery worker is served to authenticated local browsers without using the token exchange route', async () => {
   const url = origin + BROWSER_RECOVERY_WORKER
   expect((await fetch(url)).status).toBe(401)

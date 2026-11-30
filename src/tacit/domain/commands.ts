@@ -73,7 +73,7 @@ export class DomainCommands {
   delegate(raw: unknown, options: { preservePause?: boolean } = {}) { return submitDelegation(this.runtime, this.repository, this.ledger, raw, options) }
   delegationState(raw: unknown) { const result = setDelegationState(this.repository, raw); reconcileObservedInbox(this.runtime, this.repository, result.caseId); return result }
   advanceDelegation(raw: unknown, signal: AbortSignal) { return advanceDelegation(this, this.repository, raw, signal) }
-  requestWorkTask(raw: unknown) { return requestWorkTask(this.repository, raw) }
+  requestWorkTask(raw: unknown, reviewApprovalId?: string) { return requestWorkTask(this.repository, raw, undefined, reviewApprovalId) }
   requestWorkSkills(raw: unknown) { return requestWorkSkills(this.repository, raw) }
   reviewWorkPilot(raw: unknown) { return reviewWorkPilot(this.repository, raw) }
   requestSkillCheck(raw: unknown, origin: 'user' | 'agent' = 'user') { return requestSkillCheck(this.repository, this.runtime.machine.stateDir, raw, origin) }

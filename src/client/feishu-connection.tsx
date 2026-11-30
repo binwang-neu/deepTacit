@@ -97,11 +97,11 @@ export function FeishuConnectionDialog({ target, t, onClose, onUse, onHistoryCha
     }
   }
   return <PanelProvider t={t}>
-    <style>{`.dt-feishu-modal{width:min(820px,calc(100vw - 40px));max-height:calc(100dvh - 40px);background:#f8faf5;color:#263d31}.dt-feishu-modal .dt-modal-body{padding:0;overflow:auto}.dt-feishu-modal iframe{display:block;border:0;width:100%;height:min(720px,calc(100dvh - 130px));background:#f8faf5}.dt-feishu-busy{margin:0;padding:12px 24px;background:#edf3e8;font-size:13px}.dt-feishu-busy span{display:inline-block;animation:fc-spin 1s linear infinite}@keyframes fc-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.dt-feishu-busy span{animation:none}}.dt-feishu-settings{padding:24px}.dt-feishu-settings>.dt-open{margin-bottom:18px}.dt-feishu-modal .dt-modal-header{background:#f8faf5}.dt-feishu-modal .dt-card{background:#fff;color:#263d31}`}</style>
+    <style>{`.dt-feishu-modal{width:min(820px,calc(100vw - 40px));max-height:calc(100dvh - 40px);background:#f8faf5;color:#263d31}.dt-feishu-modal .dt-modal-body{padding:0;overflow:auto}.dt-feishu-modal iframe{display:block;border:0;width:100%;height:min(720px,calc(100dvh - 130px));background:#f8faf5}.dt-feishu-busy{margin:0;padding:12px 24px;background:#edf3e8;font-size:13px}.dt-feishu-busy span{display:inline-block;animation:fc-spin 1s linear infinite}@keyframes fc-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.dt-feishu-busy span{animation:none}}.dt-feishu-settings{padding:24px}.dt-feishu-settings>.dt-btn{margin-bottom:18px}.dt-feishu-modal .dt-modal-header{background:#f8faf5}.dt-feishu-modal .dt-card{background:#fff;color:#263d31}`}</style>
     <Modal open title="连接飞书" closeLabel="关闭接入向导" onClose={onClose} className="dt-feishu-modal">
       {busy && <p className="dt-feishu-busy" role="status"><span aria-hidden="true">◌</span> {busy}</p>}
       {error && <p role="alert">{error}</p>}
-      {settings ? <div className="dt-feishu-settings"><button type="button" className="dt-open" onClick={() => setSettings(false)}>← 返回接入指引并重新检查</button><SettingsProvider><SourceSettings only="feishu" /></SettingsProvider></div>
+      {settings ? <div className="dt-feishu-settings"><button type="button" className="dt-btn dt-btn-outline dt-btn-sm" onClick={() => setSettings(false)}>← 返回接入指引并重新检查</button><SettingsProvider><SourceSettings only="feishu" /></SettingsProvider></div>
         : <iframe ref={frame} title="飞书接入指引" src={last.current} onLoad={loaded} />}
     </Modal>
   </PanelProvider>

@@ -73,25 +73,40 @@ export async function hostMain(args: string[]) {
       renameSync(temporary, join(hostState, 'supervisor.json'))
     }
     audit('running')
+    const probe = async (timeout: number) => {
+      const response = await fetch(`http://127.0.0.1:${port}/tacit/api/liveness`, {
+        headers: { Authorization: 'Bearer ' + bearer }, signal: AbortSignal.timeout(timeout),
+      })
+      // Any HTTP response means the event loop is serving requests. Status codes
+      // reflect authentication or readiness, which are separate from liveness.
+      await response.body?.cancel()
+    }
     const timer = values.watchdog ? setInterval(async () => {
       if (!bearer || checking || stopping || hung) return
       checking = true
       try {
-        // Evidence-bound context rendering can occupy the local event loop for several seconds.
-        // This bounds only a local liveness probe; it never limits a model request.
-        const response = await fetch(`http://127.0.0.1:${port}/tacit/api/liveness`, { headers: { Authorization: 'Bearer ' + bearer }, signal: AbortSignal.timeout(15000) })
-        // A responsive host reporting a business wait or configuration error must never be restarted for it.
-        await response.body?.cancel(); failures = 0
-      } catch {
+        await probe(15_000); failures = 0
+      } catch (error) {
         if (++failures >= 3 && !stopping) {
+          const first = restartProtection(state)
+          if (first !== 'idle') {
+            audit('restart_deferred_' + first)
+            if (failures === 3) process.stderr.write(`[deeptacit-watchdog] Liveness probes failed; restart deferred (${first}). Existing calls and Harness steps remain owned by the host.\n`)
+            return
+          }
+          // An idle cache snapshot can precede a just-claimed Harness turn. Give
+          // the owner a final chance to answer and recheck after that interval.
+          try { await probe(30_000); failures = 0; audit('running'); return } catch { /* Verify restart protection again. */ }
+          if (stopping || running.exitCode !== null || running.signalCode !== null) return
           const protection = restartProtection(state)
           if (protection !== 'idle') {
             audit('restart_deferred_' + protection)
-            if (failures === 3) process.stderr.write(`[deeptacit-watchdog] Liveness probes failed; restart deferred (${protection}). Existing calls and Harness steps remain owned by the host.\n`)
+            process.stderr.write(`[deeptacit-watchdog] Restart deferred after the confirmation probe (${protection}).\n`)
             return
           }
           hung = true; audit('unresponsive'); running.kill('SIGTERM')
-          process.stderr.write('[deeptacit-watchdog] Liveness failed three times; stopping unresponsive host. In-flight outcomes remain unknown until reconciled.\n')
+          const failure = error instanceof Error ? error.name : 'unknown'
+          process.stderr.write(`[deeptacit-watchdog] Liveness and confirmation probe failed (${failure}); stopping an idle unresponsive host.\n`)
           forceStop = setTimeout(() => { if (running.exitCode === null && running.signalCode === null) running.kill('SIGKILL') }, 5000)
         }
       } finally { checking = false }

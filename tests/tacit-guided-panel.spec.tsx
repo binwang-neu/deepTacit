@@ -319,10 +319,23 @@ test.each([false, true])('a focused detailed activity report never freezes statu
 
 test('compact detail link retains focus while live progress updates without expanding the conversation header', async () => {
   const { child } = await mount(polled(renderCurrentWorkStatus(activityStatus() as WorkbenchStatus) + '<textarea>保留未发送的更正</textarea>'))
+  const card = child.querySelector('.dt-work-card')!
   const link = child.querySelector<HTMLAnchorElement>('.dt-work-detail')!; link.focus()
-  vi.mocked(fetch).mockImplementation(async () => Response.json({ revision: 'after', status: interruptedStatus() }))
+  const running = activityStatus() as WorkbenchStatus
+  running.activities[0]!.step = '读取更新依据'
+  vi.mocked(fetch).mockImplementation(async () => Response.json({ revision: 'before', status: running }))
   await tick()
-  expect(child.querySelector('.dt-work-card')!.textContent).toContain('模型连接中断')
+  expect(child.querySelector('.dt-work-card.running')).toBe(card)
+  expect(card.textContent).toContain('读取更新依据')
+  expect(child.activeElement).toBe(card.querySelector('.dt-work-detail'))
+  vi.mocked(fetch).mockRejectedValue(new Error('network unavailable'))
+  await tick()
+  expect(card.hasAttribute('data-tacit-status-stale')).toBe(true)
+  vi.mocked(fetch).mockImplementation(async () => Response.json({ revision: 'before', status: interruptedStatus() }))
+  await tick()
+  expect(child.querySelector('.dt-work-card.warning')).toBe(card)
+  expect(card.textContent).toContain('模型连接中断')
+  expect(card.hasAttribute('data-tacit-status-stale')).toBe(false)
   expect(child.querySelector('.dt-work-card details')).toBeNull()
   expect(child.activeElement).toBe(child.querySelector('.dt-work-detail'))
   expect(child.querySelector('textarea')!.value).toBe('保留未发送的更正')
@@ -349,12 +362,16 @@ test('focused session links and expanded reports remain usable while failed and 
   running.activities[0]!.progress = '完整核验汇报'.repeat(60)
   const { child } = await mount(polled(renderWorkbenchStatus(running)).replace('<main ', '<main data-tacit-poll-mode="status" '))
   for (const details of child.querySelectorAll('details')) details.open = true
-  const link = child.querySelector<HTMLAnchorElement>('[data-tacit-session]')!; link.focus()
+  const link = child.querySelector<HTMLAnchorElement>('[data-tacit-session-detail]')!
+  const destination = link.getAttribute('href')
+  expect(destination).toBe(path + '&view=progress&session=worker')
+  link.focus()
   vi.mocked(fetch).mockImplementation(async () => Response.json({ revision: 'after', status: { ...interruptedStatus(), activities: [{ ...interruptedStatus().activities[0]!, progress: running.activities[0]!.progress }] } }))
   await tick()
   expect(child.querySelector('[data-tacit-task]')!.textContent).toContain('请求中断')
   expect(Array.from(child.querySelectorAll('details')).every(detail => detail.open)).toBe(true)
-  expect(child.activeElement?.getAttribute('data-tacit-session')).toBe('worker')
+  expect(child.activeElement?.getAttribute('href')).toBe(destination)
+  expect(child.activeElement?.hasAttribute('data-tacit-session-detail')).toBe(true)
 })
 
 test('failed status checks mark the old running card as stale and a successful check clears it', async () => {

@@ -1,10 +1,9 @@
 import { workSkillSection } from './skill-view.ts'
-/** Small server-rendered work context view inside the existing workbench. */
+/** Investigation, exact record details and Skill forms inside the workbench. */
 import { randomUUID } from 'node:crypto'
 import { escape as e } from '../page.ts'
 import type { DomainRepository } from '../domain/repository.ts'
-import { workGraph } from './repository.ts'
-import { workCanvasView } from './canvas-view.ts'
+import { workRecordView } from './canvas-view.ts'
 import { revalidationObjective, revalidationTarget } from '../domain/revalidation.ts'
 import { WORKBENCH } from '../platform-navigation.ts'
 
@@ -14,14 +13,14 @@ function revalidationForm(repository: DomainRepository, caseId: string, token: s
   try { target = revalidationTarget(repository, caseId, revisionId) }
   catch {
     const results = WORKBENCH + '?' + new URLSearchParams({ case: caseId, view: 'results' }) + '#change-impact'
-    return '<article id="work-revalidation"><h2>复核目标已变化</h2><p>请从受影响结果中重新选择当前修订。</p><a href="' + e(results) + '">查看受影响结果 →</a></article>'
+    return '<article id="work-revalidation"><h2>复核目标已变化</h2><p>请从受影响结果中重新选择当前修订。</p><a class="button secondary" href="' + e(results) + '">查看受影响结果 →</a></article>'
   }
   const alreadySubmitted = !target.retry && (target.resultRevisionId || ['queued', 'running', 'verifying'].includes(target.status))
   const progress = WORKBENCH + '?' + new URLSearchParams({ case: caseId, view: 'progress' })
   const current = repository.latest(caseId, caseId)!
   return '<article id="work-revalidation"><h2>' + e(target.title) + '</h2><p class="meta">' + e(target.label) + ' · 当前修订 r' + target.revision + '</p>' +
     (blockedReason ? '<p class="notice">' + e(blockedReason) + '</p>' :
-      alreadySubmitted ? '<p>' + e(target.statusReason) + '</p><a data-tacit-drawer="当前工作" href="' + e(progress) + '">查看复核进度 →</a>' :
+      alreadySubmitted ? '<p>' + e(target.statusReason) + '</p><a class="button secondary" data-tacit-drawer="当前工作" href="' + e(progress) + '">查看复核进度 →</a>' :
       '<p>提交后，DT 会使用当前授权材料复核这项结果。如有新修订，将交给独立核验。运行时会调用 AI 并计量用量。</p>' +
       '<form method="post" action="/tacit/work-graph/tasks">' + hidden('token', token) + hidden('key', randomUUID()) + hidden('caseId', caseId) + hidden('expectedRevision', current.revision) +
       hidden('purpose', 'build_work_graph') + hidden('revalidationRevisionId', target.revisionId) +
@@ -31,21 +30,13 @@ function revalidationForm(repository: DomainRepository, caseId: string, token: s
 }
 export function workGraphSection(repository: DomainRepository, caseId: string, token: string, params: URLSearchParams, revalidationBlockedReason?: string) {
   if (params.has('recheck')) return revalidationForm(repository, caseId, token, params.get('recheck')!, revalidationBlockedReason)
-  const current = repository.latest(caseId, caseId)!, rawPage = Number(params.get('page') ?? 1)
-  const page = Number.isSafeInteger(rawPage) && rawPage > 0 ? rawPage : 1
-  const graph = workGraph(repository, caseId, { ...(params.get('trace') ? { trace: params.get('trace') } : {}),
-    ...(params.get('asOf') ? { asOf: params.get('asOf') } : {}), offset: (page - 1) * 30, limit: 30 })
+  const selected = params.get('selected') ?? params.get('trace')
+  if (selected) return workRecordView(repository, caseId, selected)
+  const current = repository.latest(caseId, caseId)!
   const revisions = repository.revisions(caseId), latest = new Map(revisions.map(item => [item.objectId, item]))
   const candidates = [...latest.values()].filter(item => item.kind === 'skill_candidate' &&
     (repository.revision((item.value as { requestRevisionId: string }).requestRevisionId)?.value as { pilot?: string })?.pilot)
-  return '<article id="work-context"><h2>工作上下文</h2><p>分别还原需求演变和真实验收经过。材料明示、推断、AI 核验与人工确认分别保留；未知不自动补齐。</p>' +
-    '<p>共 ' + graph.total + ' 条' + (graph.historical ? '历史时点' : '当前') + '图谱记录。画布同时展示本页相关知识与确切证据材料，不代表全库覆盖。</p>' +
-    '<details class="wg-query"><summary>按业务轨迹或历史时点筛选</summary>' +
-    '<form method="get" action="/tacit/workbench">' + hidden('case', caseId) + hidden('view', 'work') +
-    '<label>业务轨迹 ID<input name="trace" value="' + e(params.get('trace') ?? '') + '"></label><label>历史时点（ISO 时间，留空查当前）<input name="asOf" value="' + e(params.get('asOf') ?? '') + '"></label><p class="meta">历史时点按知识记录时间查询，不推断规则生效日期。</p><button class="secondary">查询（不调用 AI）</button></form></details>' +
-    workCanvasView(repository, graph, params) +
-    '<div class="wb-actions">' + (page > 1 ? '<a href="/tacit/workbench?' + e(new URLSearchParams({ case: caseId, view: 'work', page: String(page - 1), graphView: params.get('graphView') === 'list' ? 'list' : 'canvas', ...(params.get('trace') ? { trace: params.get('trace')! } : {}), asOf: graph.asOf })) + '#work-context">上一页</a>' : '') +
-    (graph.nextOffset !== null ? '<a href="/tacit/workbench?' + e(new URLSearchParams({ case: caseId, view: 'work', page: String(page + 1), graphView: params.get('graphView') === 'list' ? 'list' : 'canvas', ...(params.get('trace') ? { trace: params.get('trace')! } : {}), asOf: graph.asOf })) + '#work-context">下一页</a>' : '') + '</div>' +
+  return '<article><h2>调查与编制</h2>' +
     '<details id="work-revalidation"><summary>发起新的调查或业务检查（调用 AI）</summary>' +
     '<form method="post" action="/tacit/work-graph/tasks">' + hidden('token', token) + hidden('key', randomUUID()) + hidden('caseId', caseId) + hidden('expectedRevision', current.revision) +
     '<label>本次工作<select name="purpose"><option value="build_work_graph">构建业务轨迹与决策依据</option><option value="acceptance_precheck">验收前辅助检查</option><option value="implementation_audit">需求与实施核对</option></select></label>' +

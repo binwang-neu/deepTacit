@@ -40,13 +40,14 @@ export function blockedTaskContinuations(runtime: Runtime, repository: DomainRep
   const tasks = [...new Map(repository.projections(caseId).map(task => [task.ticketId, task])).values()]
   return tasks.flatMap(task => {
     const ticket = runtime.store.tickets.get(task.ticketId), assignment = ticket?.assignments.at(-1)
-    const binding = assignment && repository.binding(task.ticketId, assignment.id), report = assignment?.report
-    if (investigationHandoff(repository, caseId, task.ticketId) || supersededVerification(repository, caseId, task.ticketId)) return []
-    if (!ticket || ticket.ended || !binding || binding.role === 'skill_author'
-      || binding.caseId !== caseId || !repository.mandate(binding.mandateId)?.active || !report) return []
+    const report = assignment?.report
+    if (!ticket || ticket.ended || !assignment || !report || !['waiting', 'blocked', 'failed'].includes(report.state)) return []
+    const binding = repository.binding(task.ticketId, assignment.id)
+    if (!binding || binding.role === 'skill_author' || binding.caseId !== caseId || !repository.mandate(binding.mandateId)?.active) return []
     const waiting = report.state === 'waiting' && binding.role === 'investigator' && !ticket.attention && !ticket.delivery
-    if (!waiting && (!canRetry(ticket) || !['blocked', 'failed'].includes(report.state))) return []
-    const calls = ledger.sessionCalls(binding.sessionId)
+    if (!waiting && (report.state === 'waiting' || !canRetry(ticket))) return []
+    if (investigationHandoff(repository, caseId, task.ticketId) || supersededVerification(repository, caseId, task.ticketId)) return []
+    const calls = ledger.sessionCalls(binding.sessionId, ['reserved', 'dispatched', 'unknown'])
     if (runtime.sessions?.activity?.(binding.sessionId)?.running || calls.some(call => ['reserved', 'dispatched'].includes(call.state))) return []
     const scopeChange = investigationScopeChange(repository, binding)
     // An idle investigation can accept a new scope, but cannot retry an unchanged assignment.
@@ -160,7 +161,7 @@ export function recoverDelegatedTask(runtime: Runtime, repository: DomainReposit
     const binding = ticket?.assignments.at(-1) && repository.binding(ticketId, ticket.assignments.at(-1)!.id)
     return event?.caseId === caseId && !!revision && history.findIndex(item => item.id === revision.id) >= goal.index
       && !!binding && (binding.sourceIds ?? repository.mandate(binding.mandateId)?.sourceIds ?? [])
-        .every(id => repository.sourceAllowed(context.value.mandateId, id))
+        .every(repository.sourceScope(context.value.mandateId))
   }
   const continuations = blockedTaskContinuations(runtime, repository, ledger, caseId)
   const plans = [

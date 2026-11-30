@@ -1,3 +1,4 @@
+import { enterpriseSourceReadable } from './enterprise-grants.ts'
 /** Compatibility adapter for existing work-case forms. Execution always enters the shared Engine. */
 import { mkdirSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -19,7 +20,9 @@ import { caseName, saveManualCaseName } from './case-naming.ts'
 export class DomainWorkspace {
   constructor(private readonly runtime: Runtime, private readonly repository: DomainRepository, private readonly ledger: BudgetLedger) {}
   cases(project: string): WorkCase[] {
-    return this.runtime.store.db.prepare("SELECT DISTINCT case_id FROM tacit_revision WHERE json_extract(value,'$.kind')='case'").all()
+    // The case adapter validates the latest case object for each id. Scan only
+    // the case index here, without decoding every historical material body.
+    return this.runtime.store.db.prepare('SELECT DISTINCT case_id FROM tacit_revision').all()
       .map(row => this.workCase(project, String(row.case_id))!).filter(Boolean).reverse()
   }
   workCase(project: string, caseId: string): WorkCase | undefined {
@@ -40,7 +43,7 @@ export class DomainWorkspace {
       if (revision.id === before) break
       if (revision.kind === 'material') latest.set(revision.objectId, revision.value as Material)
     }
-    return [...latest.values()].map(source => ({ id: source.id, project, caseId, title: source.title, hash: source.hash,
+    return [...latest.values()].filter(source => enterpriseSourceReadable(this.repository, caseId, source.id)).map(source => ({ id: source.id, project, caseId, title: source.title, hash: source.hash,
       at: source.importedAt, text: safeText(source.regions.map(region => region.text).join('\n')),
       lines: source.regions.map((region, index) => ({ id: region.id, number: index + 1, text: safeText(region.text) })) }))
   }

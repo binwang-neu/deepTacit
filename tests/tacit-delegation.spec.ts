@@ -8,7 +8,7 @@ import { DomainRepository, domainDigest } from '../src/tacit/domain/repository.t
 import { BudgetLedger } from '../src/tacit/domain/budget.ts'
 import { DomainCommands } from '../src/tacit/domain/commands.ts'
 import { currentDelegation, delegationDelivery, delegationContext, delegationSources, handoffDelegatedRevalidation, DelegationCommand } from '../src/tacit/domain/delegation.ts'
-import { domainTrigger } from '../src/tacit/domain/source.ts'
+import { domainTrigger, installDomainIngest } from '../src/tacit/domain/source.ts'
 import { domainTools } from '../src/tacit/domain/tools.ts'
 import { DomainWorkspace } from '../src/tacit/domain/workspace.ts'
 import { delegationConversation } from '../src/tacit/domain/delegation-view.ts'
@@ -22,6 +22,13 @@ import { caseName, caseNameHistory } from '../src/tacit/domain/case-naming.ts'
 import { materialSnapshot } from '../src/tacit/domain/materials.ts'
 import { invalidateDependents } from '../src/tacit/domain/impact.ts'
 import { revalidationSection } from '../src/tacit/domain/workbench-revalidation.ts'
+import { revalidationItems } from '../src/tacit/domain/revalidation.ts'
+import { TacitBindings } from '../src/tacit/domain/bindings.ts'
+import { Effects } from '../src/app/effects.ts'
+import { HealthBoard } from '../src/infra/health.ts'
+import { installReviewDispatch, reviewDispatchIssue } from '../src/tacit/domain/review-dispatch.ts'
+import { revalidationContext } from '../src/tacit/domain/revalidation-context.ts'
+import { providerGeneration } from '../src/tacit/domain/provider-readiness.ts'
 import { JSDOM } from 'jsdom'
 
 let root: string, store: Store, repo: DomainRepository, ledger: BudgetLedger, commands: DomainCommands, runtime: Runtime
@@ -87,7 +94,7 @@ test('one revalidation handoff preserves the goal and sends only current impacte
   const handoffForm = 'form[action="/tacit/delegation/revalidation"]'
   const form = section().querySelector<HTMLFormElement>(handoffForm)!
   expect(form.querySelector('p + button')?.textContent).toBe('交给主 Agent 复核')
-  expect(form.textContent).toContain('安排 3 项定向复核')
+  expect(form.textContent).toContain('安排 3 项尚未交办的定向复核')
   const input = { caseId, actor: 'operator', digest: form.querySelector<HTMLInputElement>('[name=digest]')!.value }
   expect(() => handoffDelegatedRevalidation(repo, { ...input, digest: 'a'.repeat(64) })).toThrow('受影响范围已变化')
   const before = currentDelegation(repo, caseId)!.revision.id
@@ -106,6 +113,210 @@ test('one revalidation handoff preserves the goal and sends only current impacte
   await expect(commands.advanceDelegation({ ...command, targetRevisionId: sibling.id }, signal())).rejects.toThrow('同一成果')
   expect(actions().some(item => item.tool === 'tacit_route' && typeof item.arguments.triggerId === 'string')).toBe(true)
   expect(reviewActions().map(item => item.arguments.targetRevisionId)).toEqual([other.id])
+
+  const savedCandidate = repo.write({ key: 'first-revalidation-result', caseId, objectId: owner.objectId, kind: 'candidate',
+    expectedRevision: owner.revision, inputSnapshot: materialSnapshot(repo, caseId, ['fixture-source']), actor: 'fixture', origin: 'agent',
+    value: { ...owner.value as object, componentRevisionIds: [], inputSourceIds: ['fixture-source'], revalidationRevisionId: rule.id } })
+  const firstReview = () => revalidationItems(repo, caseId).find(item => item.revisionId === rule.id)
+  expect(firstReview()?.status).toBe('verifying')
+  expect(reviewActions().map(item => item.arguments.targetRevisionId)).toEqual([other.id])
+  repo.write({ key: 'newer-package', caseId, objectId: owner.objectId, kind: 'candidate', expectedRevision: savedCandidate.revision,
+    inputSnapshot: savedCandidate.inputSnapshot, actor: 'fixture', origin: 'agent', value: owner.value })
+  expect(firstReview()).toMatchObject({ status: 'waiting', statusReason: expect.stringContaining('较新修订取代') })
+  expect(reviewActions().map(item => item.arguments.targetRevisionId).sort()).toEqual([sibling.id, other.id].sort())
+
+  const enqueue = vi.fn()
+  const activity = vi.fn(() => ({ running: false, seq: 17, endReason: 'interrupted', inputEventIds: [event.id] }))
+  const pendingRelayTriggers = vi.fn<() => string[]>(() => [])
+  Object.assign(runtime, { masterId: 'fixture-master', effects: { enqueue }, sessions: { activity, pendingRelayTriggers } })
+  const bindings = new TacitBindings()
+  Object.assign(bindings, { runtime, repository: repo, ledger })
+  const coordinatorId = bindings.coordinatorId(caseId)
+  store.db.prepare('INSERT INTO tacit_domain_meta(key,value) VALUES(?,?)').run('case-coordinator:' + coordinatorId, caseId)
+  const resolveAgent = vi.fn(async () => ({ agent: {} }))
+  const ctx = { sessionController: { resolveAgent }, logger: { warn: vi.fn() } } as unknown as Parameters<typeof bindings.recoverInterruptedWork>[1]
+  await bindings.recoverInterruptedWork(runtime, ctx)
+  expect(resolveAgent).toHaveBeenCalledWith(coordinatorId)
+  expect(enqueue).toHaveBeenCalledTimes(1)
+  expect(enqueue).toHaveBeenCalledWith('relay', 'review-recovery:' + domainDigest([event.id, 17]),
+    { eventId: event.id, text: expect.stringContaining('"kind":"case_recovery"') })
+  activity.mockReturnValueOnce({ running: false, seq: 17, endReason: 'interrupted', inputEventIds: ['unrelated'] })
+  await bindings.recoverInterruptedWork(runtime, ctx)
+  pendingRelayTriggers.mockReturnValue([event.id])
+  await bindings.recoverInterruptedWork(runtime, ctx)
+  expect(enqueue).toHaveBeenCalledTimes(1)
+  const continuation = eventOf(delegate({ key: 'resume-original', caseId, message: '继续', expectedRevision: repo.latest(caseId, caseId)!.revision }))
+  expect(currentDelegation(repo, caseId)!.value.originalGoal).toBe('核对业务规则')
+  const remaining = delegationActions(repo, continuation.id, runtime, ledger).nextActions.filter(item => item.arguments.handoffRevisionId === receipt.id)
+  expect(remaining.map(item => item.arguments.targetRevisionId).sort()).toEqual([sibling.id, other.id].sort())
+  pendingRelayTriggers.mockReturnValue([])
+  activity.mockReturnValueOnce({ running: false, seq: 29, endReason: 'interrupted', inputEventIds: [continuation.id] })
+  await bindings.recoverInterruptedWork(runtime, ctx)
+  expect(enqueue).toHaveBeenLastCalledWith('relay', 'review-recovery:' + domainDigest([continuation.id, 29]),
+    { eventId: continuation.id, text: expect.stringContaining('已送达的用户消息') })
+  activity.mockReturnValueOnce({ running: false, seq: 29, endReason: 'completed', inputEventIds: [continuation.id] })
+  await bindings.recoverInterruptedWork(runtime, ctx)
+  expect(enqueue).toHaveBeenCalledTimes(2)
+})
+
+test('startup resumes exact handoffs, waits for existing same-owner review and respects model and budget gates', async () => {
+  const first = delegate({ message: '核对已知业务规则' }), caseId = first.caseId
+  const current = repo.latest(caseId, caseId)!, budgetId = ledger.forCase(caseId)[0]!.id
+  const grant = repo.authorize({ id: 'review-grant', caseId, sourceIds: ['fixture-source'], operations: ['read', 'propose', 'verify'],
+    objective: '固定材料授权', budgetId, actor: 'operator', active: true })
+  repo.write({ key: 'review-scope', caseId, objectId: caseId, kind: 'case', expectedRevision: current.revision,
+    inputSnapshot: 'test', actor: 'operator', origin: 'user', value: { ...(current.value as object), mandateId: grant.id } })
+  const write = (key: string, kind: 'knowledge' | 'candidate' | 'verification', value: unknown, actor = 'worker') => repo.write({
+    caseId, key, kind, objectId: key, expectedRevision: 0, inputSnapshot: materialSnapshot(repo, caseId, grant.sourceIds), actor, origin: 'agent', value })
+  const a = write('a', 'knowledge', { title: '原规则 A' }), b = write('b', 'knowledge', { title: '原规则 B' })
+  const unapproved = write('c', 'knowledge', { title: '尚未交办规则 C' })
+  const output = { matters: [], knowledge: [], artifacts: [], questions: [], limitations: [] }
+  write('owner', 'candidate', { output, componentRevisionIds: [a.id, b.id], inputSourceIds: grant.sourceIds })
+  const cause = write('cause', 'knowledge', { title: '变化依据' })
+  invalidateDependents(repo, caseId, [a.id, b.id], cause.id, '变化需要复核')
+  const form = new JSDOM(revalidationSection(repo, caseId, { token: 'fixture' })).window.document.querySelector<HTMLInputElement>('input[name=digest]')!
+  const handoff = handoffDelegatedRevalidation(repo, { caseId, digest: form.value, actor: 'operator' })
+  invalidateDependents(repo, caseId, [unapproved.id], cause.id, '尚未交办的变化')
+  const extraSource = 'later-unrelated-material'
+  repo.write({ caseId, objectId: extraSource, key: extraSource, kind: 'material', expectedRevision: 0, inputSnapshot: 'test',
+    actor: 'fixture', origin: 'user', value: { id: extraSource, title: '后续添加的无关材料', kind: 'text', parents: [], regions: [], links: [] } })
+  const expanded = repo.authorize({ ...grant, id: 'expanded-review-grant', sourceIds: [...grant.sourceIds, extraSource] })
+  const beforeExpansion = repo.latest(caseId, caseId)!
+  repo.write({ caseId, objectId: caseId, key: 'expand-review-case', kind: 'case', expectedRevision: beforeExpansion.revision, inputSnapshot: 'test',
+    actor: 'operator', origin: 'user', value: { ...(beforeExpansion.value as object), mandateId: expanded.id } })
+
+  // Attach the real durable runner after the approval, as when starting an existing installation.
+  let effects = new Effects(store, new HealthBoard())
+  repo = new DomainRepository(store, effects)
+  const config = { model: 'review-fixture', timeoutMs: 1000, maxOutputTokens: 10, apiKey: 'synthetic-fixture' }
+  const sessionId = 'review-master'
+  const emitted = vi.fn(trigger => store.triggers.save(trigger))
+  const install = () => {
+    Object.assign(runtime, { effects, masterId: sessionId })
+    installDomainIngest(effects, repo, emitted, () => runtime.store.settings().paused)
+    installReviewDispatch(runtime, repo, ledger, () => config)
+  }
+  install()
+  const cycle = async () => {
+    store.db.prepare("UPDATE effect SET due=0 WHERE kind='review_dispatch'").run()
+    effects.kick()
+    await effects.idle()
+  }
+  const requests = () => repo.revisions(caseId, 'case').flatMap(revision => {
+    const revisionId = (revision.value as { workRequest?: { revalidationRevisionId?: string } }).workRequest?.revalidationRevisionId
+    return revisionId ? [{ revisionId, eventId: 'evt-' + domainDigest([revision.id, 'investigation.requested']) }] : []
+  })
+  try {
+    ledger.reserve({ caseId, sessionId, budgetId, callId: 'unknown-review-call' }, 1, 1)
+    ledger.dispatch('unknown-review-call', 'fixture', 'fixture')
+    ledger.unknown('unknown-review-call')
+    effects.start()
+    await effects.idle()
+    expect(requests()).toEqual([])
+    expect(ledger.call('unknown-review-call')?.retryAuthorization).toBeUndefined()
+    ledger.authorizeUnknownRetry('unknown-review-call', 'operator', 'Synthetic explicit recovery')
+    ledger.waitForProvider(providerGeneration(config), 'AUTH')
+    await cycle()
+    expect(requests()).toEqual([])
+    expect(reviewDispatchIssue(repo, caseId)).toContain('提供商认证失败')
+    ledger.releaseProviderWait(providerGeneration(config), 'operator', 'Synthetic credential recovery')
+    await cycle()
+    expect(requests().map(request => request.revisionId)).toEqual([a.id])
+    const event = repo.event(requests()[0]!.eventId)!
+    expect(event).toMatchObject({ kind: 'investigation.requested', caseId })
+    expect(revalidationContext(repo, event)?.sourceIds).toEqual(grant.sourceIds)
+    expect(repo.mandate(event.mandateId)).toMatchObject({ parentId: expanded.id, reviewApprovalId: grant.id })
+    expect(repo.sourceAllowed(event.mandateId, extraSource)).toBe(false)
+    expect(emitted).toHaveBeenCalledWith(domainTrigger(event))
+    expect(store.triggers.get(event.id)?.meta.kind).toBe('investigation.requested')
+    expect(delegationActions(repo, eventOf(handoff).id, runtime, ledger).nextActions).toContainEqual(expect.objectContaining({
+      tool: 'tacit_route', arguments: expect.objectContaining({ triggerId: event.id, role: 'investigator' }),
+    }))
+    await cycle()
+    expect(requests()).toHaveLength(1)
+    const candidate = write('revalidation-a', 'candidate', { output, componentRevisionIds: [], inputSourceIds: grant.sourceIds, revalidationRevisionId: a.id })
+    await cycle()
+    expect(requests()).toHaveLength(1)
+    await effects.drain()
+    effects = new Effects(store, new HealthBoard())
+    repo = new DomainRepository(store, effects)
+    install()
+    effects.start()
+    await cycle()
+    expect(requests()).toHaveLength(1)
+    expect(emitted).toHaveBeenCalledTimes(1)
+    write('verification-' + candidate.id, 'verification', { candidateRevisionId: candidate.id, verdict: 'insufficient', checks: [] }, 'independent')
+    const budget = ledger.get(budgetId)!
+    ledger.adjust({ ...budget, mode: 'limited', maxCalls: 1 }, domainDigest(budget), 'limit-fixture', 'operator', 'Synthetic budget limit')
+    await cycle()
+    expect(requests()).toHaveLength(1)
+    expect(reviewDispatchIssue(repo, caseId)).toContain('预算')
+    const limited = ledger.get(budgetId)!
+    ledger.adjust(budget, domainDigest(limited), 'restore-fixture', 'operator', 'Synthetic budget restoration')
+    await cycle()
+    expect(requests().map(request => request.revisionId)).toEqual([a.id, b.id])
+    await cycle()
+    expect(effects.pending('review_dispatch', caseId)).toBe(false)
+    expect(repo.revisions(caseId, 'delegation_message').filter(revision => revision.origin === 'user')).toEqual([first, handoff])
+    expect(ledger.calls(caseId)).toHaveLength(1)
+    repo.revoke(grant.id)
+    expect(repo.mandate(event.mandateId)?.active).toBe(false)
+    expect(repo.mandate(expanded.id)?.active).toBe(true)
+  } finally { await effects.drain() }
+})
+
+test('a paused handoff waits and a replacement case grant cannot revive a revoked handoff', async () => {
+  const first = delegate({ message: '核对已知业务规则' }), caseId = first.caseId
+  const effects = new Effects(store, new HealthBoard())
+  repo = new DomainRepository(store, effects)
+  commands = new DomainCommands(runtime, repo, ledger, join(root, 'inputs'))
+  Object.assign(runtime, { effects, masterId: 'review-master' })
+  const grant = (id: string) => {
+    const current = repo.latest(caseId, caseId)!
+    const scope = repo.authorize({ id, caseId, sourceIds: ['fixture-source'], operations: ['read', 'propose', 'verify'],
+      objective: '授权材料', budgetId: ledger.forCase(caseId)[0]!.id, actor: 'operator', active: true })
+    repo.write({ key: id, caseId, objectId: caseId, kind: 'case', expectedRevision: current.revision,
+      inputSnapshot: 'test', actor: 'operator', origin: 'user', value: { ...(current.value as object), mandateId: scope.id } })
+    return scope.id
+  }
+  const originalGrant = grant('original-review-grant')
+  const knowledge = (id: string) => repo.write({ key: id, caseId, objectId: id, kind: 'knowledge', value: { title: id },
+    expectedRevision: 0, inputSnapshot: 'test', actor: 'fixture', origin: 'agent' })
+  invalidateDependents(repo, caseId, [knowledge('target').id], knowledge('change').id, '变化需要复核')
+  const digest = () => new JSDOM(revalidationSection(repo, caseId, { token: 'fixture' })).window.document.querySelector<HTMLInputElement>('input[name=digest]')!.value
+  const firstHandoff = handoffDelegatedRevalidation(repo, { caseId, digest: digest(), actor: 'operator' })
+  let duringConfiguration = () => {
+    commands.delegationState({ key: 'pause-review', caseId, actor: 'operator', expectedRevision: 1, state: 'paused' })
+  }
+  const configuration = vi.fn(async () => {
+    duringConfiguration()
+    return { model: 'review-fixture', timeoutMs: 1000, apiKey: 'synthetic-fixture' }
+  })
+  installReviewDispatch(runtime, repo, ledger, configuration)
+  const requestCount = () => repo.revisions(caseId, 'case').filter(revision => (revision.value as { workRequest?: unknown }).workRequest).length
+  try {
+    effects.start()
+    await effects.idle()
+    expect(configuration).toHaveBeenCalledTimes(1)
+    expect(currentDelegation(repo, caseId)?.value.state).toBe('paused')
+    expect(requestCount()).toBe(0)
+    expect(effects.pending('review_dispatch', caseId)).toBe(true)
+    commands.delegationState({ key: 'resume-review', caseId, actor: 'operator', expectedRevision: 2, state: 'active' })
+    grant('replacement-review-grant')
+    duringConfiguration = () => repo.revoke(originalGrant)
+    store.db.prepare("UPDATE effect SET due=0 WHERE kind='review_dispatch'").run()
+    effects.kick()
+    await effects.idle()
+    expect(configuration).toHaveBeenCalledTimes(2)
+    expect(requestCount()).toBe(0)
+    expect(reviewDispatchIssue(repo, caseId)).toContain('原复核所需的材料权限')
+    duringConfiguration = () => {}
+    const reapproved = handoffDelegatedRevalidation(repo, { caseId, digest: digest(), actor: 'operator' })
+    expect(reapproved.id).not.toBe(firstHandoff.id)
+    await effects.idle()
+    expect(requestCount()).toBe(1)
+    expect(reviewDispatchIssue(repo, caseId)).toBeUndefined()
+  } finally { await effects.drain() }
 })
 
 test('large material grants are inherited on the server instead of repeated in every coordination page', () => {

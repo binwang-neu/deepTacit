@@ -1,3 +1,5 @@
+import { enterpriseTools } from './enterprise-tools.ts'
+import { enterpriseGrants } from './enterprise-grants.ts'
 import { delegationRoutingBasis } from './delegation.ts'
 import { ProposalInput, ProposalRepairCommand, assertProposalTarget, proposalTarget, proposalCheckpoint, retainRejectedProposal, markProposalSubmitted, restoreRejectedProposal, repairProposal } from './proposal-recovery.ts'
 import { caseLocalDirectories, revalidateLocalSource, type LocalSourceGrant } from './local-sources.ts'
@@ -35,7 +37,7 @@ import { workerSessionId } from '../../executor/dsh.ts'
 import type { Ticket } from '../../core/index.ts'
 import { domainDigest, type DomainRepository } from './repository.ts'
 import { canonical } from './repository.ts'
-import { OutputSchema, type Material, type Output } from '../execution/types.ts'
+import { CitationSchema, OutputSchema, type Material, type Output } from '../execution/types.ts'
 import { validateOutput, citationEvidence } from './evidence.ts'
 import { bytesHash } from '../ingest/index.ts'
 import { safeText } from '../data-policy.ts'
@@ -51,7 +53,8 @@ import { CaseNamingCommand, updateCaseName } from './case-naming.ts'
 import { materialIndexPage } from './material-index.ts'
 import { candidateScope, caseOutcomes, eventCandidate } from './outcomes.ts'
 import { mediaTools } from '../media/tools.ts'
-import { revalidationContext, revalidationVerificationContext, revalidationDependencyIndex, reviewableRevalidationCandidate, reviewableRevalidationVerification, verificationEvidenceCurrent } from './revalidation-context.ts'
+import { revalidationContext, revalidationVerificationContext, revalidationDependencyIndex, reviewableRevalidationCandidate, reviewableRevalidationVerification, revalidationChangeDigest, unchangedRevalidationCurrent, verificationEvidenceCurrent } from './revalidation-context.ts'
+import { unchangedRevalidation } from './contracts.ts'
 import { withReadProjection } from './read-projection.ts'
 export { caseMaterials, materialSnapshot } from './materials.ts'
 
@@ -197,7 +200,7 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
         // Acquiring an explicitly delegated locator creates a material grant on the case.
         // The original delegation grant may be coordination-only, not a material-root list.
         const currentMandateId = (repository.latest(event.caseId, event.caseId)?.value as { mandateId: string }).mandateId
-        if (sources.some(sourceId => !repository.sourceAllowed(currentMandateId, sourceId))) throw new Error('Handoff scope exceeds the current authorization')
+        if (!sources.every(repository.sourceScope(currentMandateId))) throw new Error('Handoff scope exceeds the current authorization')
       }
       const eventRevision = repository.objectRevision(event.caseId, event.objectId, event.revision)
       if (decision !== 'ignore' && event.kind === 'material.changed' && repository.revisions(event.caseId, 'source_observation_review').some(review => {
@@ -272,7 +275,7 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
         sourceIds: skillReview?.request.sourceIds ?? skillTrial?.request.sourceIds ?? skillRequest?.request.sourceIds ?? roots ?? repository.mandate(event.mandateId)!.sourceIds }
       scope.sourceIds = [...new Set(scope.sourceIds)].sort()
       if (!scope.sourceIds.length) throw new Error('尚无授权业务来源；先调查明确来源或提出具体来源问题')
-      if (scope.sourceIds.some(sourceId => !repository.sourceAllowed(event.mandateId, sourceId))) throw new Error('Investigation scope exceeds the case mandate')
+      if (!scope.sourceIds.every(repository.sourceScope(event.mandateId))) throw new Error('Investigation scope exceeds the case mandate')
       assertCurrentSources(scope.sourceIds)
       if (role === 'investigator') requireCurrentAnswers(repository, event.caseId, scope.matterId, scope.sourceIds)
       runtime.store.db.prepare('INSERT OR IGNORE INTO tacit_task_intent(event_id,role,input_snapshot,scope) VALUES(?,?,?,?)')
@@ -300,20 +303,29 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
   if (descriptor?.role === 'skill_consumer')
     return skillConsumerTools(runtime, repository, ctx, agent, ticket, nativeImages)
   const context = (operation: 'read' | 'propose' | 'verify', commandKey = 'read') => repository.context(agent.id, commandKey, operation)
-  const scopedMaterials = () => {
-    const binding = context('read'), mandate = repository.mandate(binding.mandateId)!
-    return caseMaterials(repository, binding.caseId).filter(source => repository.sourceAllowed(mandate.id, source.id, new Set(), binding.sourceIds))
+  const scopedMaterials = (binding = context('read')) => {
+    const allows = repository.sourceScope(binding.mandateId, binding.sourceIds)
+    return caseMaterials(repository, binding.caseId).filter(source => allows(source.id))
   }
-  const mustHaveRead = (output: Output) => {
+  const scopedMaterial = (sourceId: string, binding = context('read')) => {
+    if (!repository.sourceAllowed(binding.mandateId, sourceId, new Set(), binding.sourceIds)) return
+    const revision = repository.latest(binding.caseId, sourceId)
+    const source = revision?.kind === 'material' ? revision.value as Material : undefined
+    // Retain lookup by the material's own identity for historical imports.
+    return source?.id === sourceId ? source : scopedMaterials(binding).find(item => item.id === sourceId)
+  }
+  const mustHaveRead = (output: Output, binding = context('read'), sources = scopedMaterials(binding)) => {
+    const bySource = new Map(sources.map(source => [source.id, source]))
     for (const citation of citations(output)) {
-      const source = scopedMaterials().find(item => item.id === citation.sourceId), region = source?.regions.find(item => item.id === citation.regionId)
+      const source = bySource.get(citation.sourceId), region = source?.regions.find(item => item.id === citation.regionId)
       if (!source || !region) throw new Error('Citation outside scope')
-      const read = (locator: string, hash: string) => repository.hasRead(context('read'), source.id, locator, hash)
-      if (context('read').role === 'verifier' && ['png', 'jpg', 'jpeg', 'webp', 'tiff', 'tif', 'bmp', 'gif'].includes(source.kind)
+      if (source.enterprise?.record && source.historical) throw new Error('企业单据已有新版本，请核读并引用当前单据')
+      const read = (locator: string, hash: string) => repository.hasRead(binding, source.id, locator, hash)
+      if (binding.role === 'verifier' && ['png', 'jpg', 'jpeg', 'webp', 'tiff', 'tif', 'bmp', 'gif'].includes(source.kind)
         && !read('image', source.hash)) throw new Error('OCR is candidate text; independently read the original image before verifying its claims; missing read: ' + JSON.stringify({ tool: 'tacit_image', sourceId: source.id }))
       if (region.method === 'vision_model') {
         for (const parent of source.parents) {
-          const image = scopedMaterials().find(source => source.id === parent.sourceId)
+          const image = scopedMaterial(parent.sourceId, binding)
           if (!image || !repository.hasRead(context('read'), image.id, 'image', image.hash))
             throw new Error('Independently read the original image before citing a visual observation; missing read: ' + JSON.stringify({ tool: 'tacit_image', sourceId: parent.sourceId }))
         }
@@ -356,6 +368,8 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
         const group = identity.kind === 'knowledge' ? output.knowledge : identity.kind === 'artifact' ? output.artifacts : undefined
         if (group && !group.some(item => item.key === identity.key && canonical('scope' in item ? item.scope : undefined) === canonical('scope' in identity ? identity.scope : undefined)))
           throw new Error('Revalidation must preserve the target component key and scope; do not create an unrelated result')
+        if (revalidation.enterpriseSourceId && !citations(output).some(citation => citation.sourceId === revalidation.enterpriseSourceId))
+          throw new Error('请先核读并引用触发复核的企业单据。')
         if (revalidation.observationSourceIds.length && identity.kind === 'knowledge') {
           if (output.knowledge.length !== 1 || output.matters.length || output.artifacts.length || output.questions.length)
             throw new Error('本次飞书变更只复核指定结论；请在这条知识的限制和待核实问题中记录不确定性。')
@@ -368,7 +382,9 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
       if (binding.inputSnapshot !== materialSnapshot(repository, binding.caseId, binding.sourceIds)) throw new Error('Material snapshot changed; a newly scoped assignment is required')
       const prior = repository.revisions(binding.caseId).filter(revision => revision.kind === 'candidate' && (revision.value as { matterId?: string }).matterId === binding.matterId)
       const priorKnowledge = prior.flatMap(revision => (revision.value as { output?: Output }).output?.knowledge ?? [])
-      let result = validateOutput(output, { sources: scopedMaterials(), knowledge: priorKnowledge as import('../execution/types.ts').KnowledgeRevision[] }); mustHaveRead(output)
+      const sources = scopedMaterials(binding)
+      let result = validateOutput(output, { sources, knowledge: priorKnowledge as import('../execution/types.ts').KnowledgeRevision[] })
+      mustHaveRead(output, binding, sources)
       const missingGraphBindings = output.knowledge.flatMap((finding, index) => finding.rule && !finding.workGraphRevisionIds?.length
         ? [{ path: '/output/knowledge/' + index + '/workGraphRevisionIds', findingKey: finding.key }] : [])
       if (missingGraphBindings.length) throw new Error('Structured work rules require a source work trace or decision. ' + JSON.stringify({
@@ -431,7 +447,10 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
         throw new Error(safeText(error instanceof Error ? error.message : '成果提交失败') + '\n失败内容已保存；不要重新生成整份成果。使用 tacit_proposal action=status/read/patch/commit 定向修正。检查点版本：' + checkpoint.revision)
       }
   }
-  const workers = [...mediaTools(runtime, repository, ctx, agent, scopedMaterials, nativeImages), tool({ name: 'tacit_work_graph', description: 'Query exact authorized work traces, events, decisions and relations. asOf is recording time. Candidate and inferred context is not expert-approved truth.',
+  const enterprise = descriptor?.role === 'investigator' && enterpriseGrants(repository, descriptor.caseId)
+    .some(({ value }) => repository.sourceAllowed(descriptor.mandateId, value.rootId, new Set(), descriptor.sourceIds))
+    ? enterpriseTools(runtime, repository, agent.id) : []
+  const workers = [...enterprise, ...mediaTools(runtime, repository, ctx, agent, scopedMaterials, nativeImages), tool({ name: 'tacit_work_graph', description: 'Query exact authorized work traces, events, decisions and relations. asOf is recording time. Candidate and inferred context is not expert-approved truth.',
     schema: WorkGraphQuerySchema, execute: async query => { const binding = context('read'); return workGraph(repository, binding.caseId, query, binding) }
   }), tool({ name: 'tacit_materials', description: 'Page authorized immutable source navigation, not reading or coverage proof. Follow nextOffset for materials; use sourceId and nextRegionOffset for further regions. Read important original and linked materials; report gaps.',
     schema: z.object({ sourceId: id.optional(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(50).default(20),
@@ -456,13 +475,12 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
   tool({ name: 'tacit_read', description: 'Read exact authorized text. Set count (up to 32) to read consecutive text units. Use nextRead to continue the batch. Only returned units receive receipts.',
     schema: z.object({ sourceId: id, regionId: id, offset: z.number().int().min(0).default(0), count: z.number().int().min(1).max(32).default(1) }).strict(),
     execute: async ({ sourceId, regionId, offset = 0, count = 1 }) => {
-      const source = scopedMaterials().find(source => source.id === sourceId)
+      const binding = context('read'), source = scopedMaterial(sourceId, binding)
       if (!source) throw new Error('Unknown authorized source region or page offset')
       let index = source.regions.findIndex(region => region.id === regionId)
       if (index < 0 || offset >= Math.max(1, source.regions[index]!.text.length) || offset % 8000 !== 0) throw new Error('Unknown authorized source region or page offset')
       const units: { regionId: string; locator: string; offset: number; text: string; nextOffset: number | null }[] = []
       let size = 0
-      const binding = context('read')
       return runtime.store.atomic(() => {
         while (index < source.regions.length && units.length < count) {
           const region = source.regions[index]!, raw = region.text.slice(offset, offset + 8000)
@@ -488,7 +506,7 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
   tool({ name: 'tacit_attachment', description: 'Locate an attachment named in an authorized source within the approved local material directory, or provide query copied exactly from the source region at locator to search an institutional number/title reference across filenames without requiring an attachment export; optionally snapshot one returned candidateId and parse it. Filename matches remain unverified identities. Then read original content and compare source/time/version; acquisition is not model reading. No arbitrary path, shell, new channel or credentials.',
     schema: z.object({ sourceId: id, locator: id, query: z.string().trim().min(4).max(160).optional(), action: z.enum(['locate', 'acquire']).default('locate'), candidateId: id.optional() }).strict(),
     execute: async ({ sourceId, locator, query, action, candidateId }, signal) => {
-      const binding = context('read'), parent = scopedMaterials().find(source => source.id === sourceId)
+      const binding = context('read'), parent = scopedMaterial(sourceId, binding)
       const region = parent?.regions.find(region => region.locator === locator)
       // A reference search must originate in exact authorized text, never a model-invented filename or path.
       if (query && (!region || !region.text.includes(query) || safeText(query) !== query || /[\x00-\x1f]/.test(query)))
@@ -527,7 +545,7 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
     schema: z.object({ sourceId: id }).strict(), execute: async ({ sourceId }, signal) => {
       signal.throwIfAborted()
       if (!nativeImages) throw new Error('当前模型配置未启用原生图片输入；OCR仅为候选识读，请记录图像核读缺口并等待配置或人工补证')
-      const source = scopedMaterials().find(item => item.id === sourceId)
+      const source = scopedMaterial(sourceId)
       if (!source || !['png', 'jpg', 'jpeg', 'webp'].includes(source.kind)) throw new Error('Source is not an authorized image')
       const data = readFileSync(source.blob)
       if (bytesHash(data) !== source.hash) throw new Error('Image snapshot digest mismatch')
@@ -542,7 +560,7 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
     schema: z.object({ key, sourceId: id, regions: z.array(z.object({ text: z.string().trim().min(1).max(4000),
       bbox: z.array(z.number().min(0).max(1)).length(4), confidence: z.number().min(0).max(1) }).strict()).min(1).max(20) }).strict(),
     execute: async ({ key, sourceId, regions }) => {
-      const binding = context('propose', key), image = scopedMaterials().find(source => source.id === sourceId)
+      const binding = context('propose', key), image = scopedMaterial(sourceId, binding)
       if (!image || !repository.hasRead(binding, sourceId, 'image', image.hash)) throw new Error('Read the original image first')
       if (regions.some(region => region.bbox[0]! >= region.bbox[2]! || region.bbox[1]! >= region.bbox[3]!)) throw new Error('Invalid visual region bounds')
       const text = JSON.stringify({ sourceId, imageHash: image.hash, regions }), hash = bytesHash(text)
@@ -574,7 +592,7 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
         const sources = oldBinding && (oldBinding.sourceIds ?? repository.mandate(oldBinding.mandateId)?.sourceIds)
         if (oldBinding?.caseId === binding.caseId && oldBinding.matterId === binding.matterId && sources &&
           oldBinding.revalidationRevisionId === binding.revalidationRevisionId &&
-          sources.every(sourceId => repository.sourceAllowed(binding.mandateId, sourceId, new Set(), binding.sourceIds)) &&
+          sources.every(repository.sourceScope(binding.mandateId, binding.sourceIds)) &&
           proposalCheckpoint(repository, oldBinding)) {
           const draft = await repairProposal(repository, { ...oldBinding, idempotencyKey: binding.idempotencyKey }, input, submitProposal)
           return { draft, historicalDraft: true, canCommit: false,
@@ -583,7 +601,41 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
       }
       return repairProposal(repository, binding, input, submitProposal)
     } }),
-  tool({ name: 'tacit_verify', description: 'Read the candidate and original evidence in this independent Session, then submit a candidate verification. Never writes expert confirmation.',
+  tool({ name: 'tacit_revalidation_unchanged', description: 'Submit an exact no-change revalidation after reading the original conclusion and affected source passages. Creates a review receipt for an independent verifier, leaving the original conclusion and draft revisions intact.',
+    schema: z.object({ key, targetRevisionId: id, reason: z.string().trim().min(1).max(2000), citations: z.array(CitationSchema).min(1).max(20) }).strict(),
+    execute: async ({ key, targetRevisionId, reason, citations }) => {
+      const binding = context('propose', key), event = repository.event(ticket.origin.triggerId)
+      const input = event && revalidationContext(repository, event)
+      if (!input || input.purpose !== 'revalidation' || !input.current || binding.revalidationRevisionId !== targetRevisionId
+        || input.target.id !== targetRevisionId || !['knowledge', 'artifact'].includes(input.target.kind) || !input.changes.length)
+        throw new Error('No-change revalidation requires the assigned current affected knowledge or draft revision')
+      if (binding.inputSnapshot !== materialSnapshot(repository, binding.caseId, binding.sourceIds))
+        throw new Error('Material snapshot changed; a newly scoped assignment is required')
+      if (input.observationSourceIds.length && !citations.some(citation => input.observationSourceIds.includes(citation.sourceId)))
+        throw new Error('请核读并引用本次变更的飞书原文或附件。')
+      const original = input.target.value as { citations?: { sourceId: string }[] }
+      if (original.citations?.length && !citations.some(citation => original.citations!.some(source => source.sourceId === citation.sourceId)))
+        throw new Error('请核读并引用原结论或草稿的直接依据。')
+      const output: Output = { matters: [{ key: 'unchanged-revalidation', title: '定向复核：原结论无需修改',
+        understanding: reason, state: 'awaiting_review', citations }], knowledge: [], artifacts: [], questions: [],
+        limitations: ['仅复核指定修订及此次变更，需独立核验。'] }
+      const sources = scopedMaterials(binding)
+      const result = validateOutput(output, { sources })
+      mustHaveRead(output, binding, sources)
+      const changeDigest = revalidationChangeDigest(input.changes)
+      const objectId = 'revalidation-unchanged-' + domainDigest([ticket.origin.triggerId, targetRevisionId, changeDigest, binding.inputSnapshot])
+      return repository.toolWrite(binding.caseId, 'revalidation-unchanged:' + key, { sessionId: agent.id, targetRevisionId, reason, citations }, () => {
+        const prior = repository.latest(binding.caseId, objectId)
+        if (prior) return prior
+        return repository.write({ key: objectId, caseId: binding.caseId, objectId, kind: 'candidate', expectedRevision: 0,
+          inputSnapshot: binding.inputSnapshot, actor: agent.id, origin: 'agent', value: { ...result, matterId: binding.matterId,
+            inputSourceIds: binding.sourceIds ?? input.sourceIds, revalidationRevisionId: targetRevisionId,
+            unchangedRevalidation: { targetRevisionId, changeDigest } },
+          event: { kind: 'candidate.submitted', mandateId: binding.mandateId, source: 'agent', actor: agent.id,
+            summary: '无变化复核已提交，等待独立核验', causeId: ticket.origin.triggerId } })
+      })
+    } }),
+  tool({ name: 'tacit_verify', description: 'Read the candidate and original evidence in this independent Session, then submit a candidate verification. For a no-change receipt, compare the exact original target and the affected sources. Never writes expert confirmation.',
     schema: z.object({ key, candidateRevisionId: id, verdict: z.enum(['supported', 'contradicted', 'insufficient']),
       checks: z.array(ClaimCheckSchema).max(1000).default([]),
       reason: z.string().min(1).max(4000), citations: z.array(z.object({ sourceId: id, regionId: id, quote: z.string().min(1).max(2000) }).strict()).max(100) }).strict(),
@@ -598,15 +650,18 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
       if (candidate.actor === agent.id || binding.matterId !== scope.matterId
         || canonical([...(binding.sourceIds ?? repository.mandate(binding.mandateId)!.sourceIds)].sort()) !== canonical(scope.sourceIds)
         || binding.inputSnapshot !== candidate.inputSnapshot) throw new Error('Verification requires an independent Session with the original candidate matter, sources and snapshot')
-      if (revisionChanges(repository, binding.caseId, candidate.id).length && !reviewableRevalidationCandidate(repository, candidate)) throw new Error('Candidate has unresolved evidence changes; investigate before verification')
+      if (!verificationEvidenceCurrent(repository, candidate, scope.sourceIds)) throw new Error('Candidate has unresolved evidence changes; investigate before verification')
       if (verdict !== 'insufficient' && !citations.length) throw new Error('Verification verdict requires evidence')
       if (verdict !== 'insufficient') mustReadGraph((candidate.value as { graphRevisionIds?: string[] }).graphRevisionIds ?? [])
       validateChecks(candidateOutput(candidate), verdict, checks)
-      const argumentsToReview = candidateOutput(candidate).knowledge.filter(finding => finding.discovery)
-      if (argumentsToReview.length) mustHaveRead({ matters: [], knowledge: argumentsToReview, artifacts: [], questions: [], limitations: ['独立核读论证及反证'] })
+      const sources = scopedMaterials(binding), argumentsToReview = candidateOutput(candidate).knowledge.filter(finding => finding.discovery)
+      if (argumentsToReview.length) mustHaveRead({ matters: [], knowledge: argumentsToReview, artifacts: [], questions: [], limitations: ['独立核读论证及反证'] }, binding, sources)
       citations = [...citations, ...checks.flatMap(check => [...check.citations, ...assessmentCitations(check.reasoningAssessment)])]
-      for (const citation of citations) citationEvidence(citation, { sources: scopedMaterials() })
-      mustHaveRead({ matters: [], knowledge: [], artifacts: [], questions: [{ key: 'check', question: reason, reason, findingKeys: [], citations }], limitations: ['候选核验'] })
+      if (unchangedRevalidation(candidate) && verdict === 'supported' && candidateOutput(candidate).matters[0]!.citations
+        .some(original => !citations.some(citation => citation.sourceId === original.sourceId)))
+        throw new Error('独立核验须核读并引用无变化回执中每份实际使用的来源。')
+      for (const citation of citations) citationEvidence(citation, { sources })
+      mustHaveRead({ matters: [], knowledge: [], artifacts: [], questions: [{ key: 'check', question: reason, reason, findingKeys: [], citations }], limitations: ['候选核验'] }, binding, sources)
       return repository.toolWrite(binding.caseId, 'verify:' + key, { sessionId: agent.id, candidateRevisionId, verdict, reason, citations, checks }, () => {
       const objectId = 'verification-' + candidate.id, old = repository.latest(binding.caseId, objectId)
       return repository.write({ key, caseId: binding.caseId, objectId, kind: 'verification', expectedRevision: old?.revision ?? 0,
@@ -617,7 +672,7 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
     } }),
   tool({ name: 'tacit_revalidation', description: 'Read the server-bound exact revalidation target and original owner. dependencyIndex compares exact old/new revision metadata, dependencies, change causes and validity without repeating material bodies; follow all index pages. target/owner/candidate retain full claims; context retains full historical bodies when needed. The index is not source evidence; read originals independently.',
     schema: z.object({ view: z.enum(['summary', 'target', 'owner', 'context', 'dependencyIndex']).default('summary'), ...handoffPaging }).strict(),
-    execute: async ({ view, offset, limit }) => {
+    execute: async ({ view, offset, limit }) => withReadProjection(repository, () => {
       const binding = context('read'), event = repository.event(ticket.origin.triggerId)
       const verificationInput = event && binding.role === 'verifier' ? revalidationVerificationContext(repository, event) : undefined
       const input = verificationInput ?? (event && binding.revalidationRevisionId ? revalidationContext(repository, event) : undefined)
@@ -629,28 +684,32 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
           ...verificationInput ? { proposed: verificationInput.proposed, components: verificationInput.components,
             proposedContext: verificationInput.proposedContext } : {} }, offset, limit)
       return { schema: input.schema, current: input.current, componentIdentity: input.componentIdentity, matterId: input.matterId,
-        targetRevisionId: input.target.id, owner: input.owner ? { id: input.owner.id, objectId: input.owner.objectId, expectedRevision: input.owner.revision } : null,
-        ...verificationInput ? { proposedRevisionId: verificationInput.proposed.id, componentCount: verificationInput.components.length,
+        targetRevisionId: input.target.id, enterpriseSourceId: input.enterpriseSourceId, owner: input.owner ? { id: input.owner.id, objectId: input.owner.objectId, expectedRevision: input.owner.revision } : null,
+        ...verificationInput ? { proposedRevisionId: verificationInput.proposed.id, unchanged: verificationInput.unchanged, componentCount: verificationInput.components.length,
           proposedDependencyCount: verificationInput.proposedContext.dependencies.length,
           proposedChangeCount: verificationInput.proposedContext.changes.length,
           proposedContextSchema: verificationInput.proposedContext.schema } : {},
         dependencyCount: input.dependencies.length, changeCount: input.changes.length, notice: input.notice,
         retrieval: { tool: 'tacit_revalidation', views: ['target', 'owner', 'dependencyIndex'], fullContextView: 'context', offset: 0, limit: 6000 } }
-    } }),
-  tool({ name: 'tacit_candidate', description: 'Read the exact assigned candidate. Large payloads return a bounded summary. Use view=revision/workContext/checkTargets and follow nextOffset until null to read exact serialized pages; these are not original source evidence.',
-    schema: z.object({ view: z.enum(['summary', 'revision', 'workContext', 'checkTargets']).default('summary'), ...handoffPaging }).strict(), execute: async ({ view, offset, limit }) => {
+    }) }),
+  tool({ name: 'tacit_candidate', description: 'Read the exact assigned candidate. Page through claims for exact business output and limitations, workContext when graph references apply, and checkTargets for required checks. revision retains the complete stored record for diagnostics. These views do not count as source evidence.',
+    schema: z.object({ view: z.enum(['summary', 'claims', 'revision', 'workContext', 'checkTargets']).default('summary'), ...handoffPaging }).strict(), execute: async ({ view, offset, limit }) => {
       const binding = context('read'), event = repository.event(ticket.origin.triggerId)
       const revision = event && eventCandidate(repository, event)
       if (!revision) return { candidate: null, submission: proposalTarget(repository, binding), reason: 'This task has no assigned candidate; use the separate candidate submission target and its CAS, never the caseId.' }
+      if (view === 'revision') return handoffPage(revision, offset, limit)
+      const output = candidateOutput(revision)
+      if (view === 'claims') return handoffPage(output, offset, limit)
+      if (view === 'checkTargets') return handoffPage(claimTargets(output), offset, limit)
       const workContext = ((revision.value as { graphRevisionIds?: string[] }).graphRevisionIds ?? []).map(id => repository.revision(id))
-      const checkTargets = claimTargets(candidateOutput(revision)), full = { ...revision, workContext, checkTargets }
-      if (view !== 'summary') return handoffPage(view === 'revision' ? revision : view === 'workContext' ? workContext : checkTargets, offset, limit)
+      if (view === 'workContext') return handoffPage(workContext, offset, limit)
+      const checkTargets = claimTargets(output), full = { ...revision, workContext, checkTargets }
       if (JSON.stringify(full).length <= 12000) return full
       const { value: _value, ...metadata } = revision
       return { ...metadata, schema: 'deeptacit.candidate-handoff.v1', valueOmitted: true,
         checkTargetCount: checkTargets.length, workContextCount: workContext.length,
-        retrieval: { tool: 'tacit_candidate', views: ['revision', 'workContext', 'checkTargets'], offset: 0, limit: 6000 },
-        notice: 'Read all three views before verification; paging does not count as independently reading original evidence.' }
+        retrieval: { tool: 'tacit_candidate', views: ['claims', 'workContext', 'checkTargets'], fullRecordView: 'revision', offset: 0, limit: 6000 },
+        notice: 'Read the exact claims and check targets, and graph context when present; independently read the cited original evidence.' }
     } }),
   tool({ name: 'tacit_report', description: 'Report to superAgent. Ready means assigned work is complete, including a submitted insufficient verification; it is not a passing verdict or expert confirmation. Keep business gaps in the result. Use waiting/blocked only when unable to finish the assigned work.',
     schema: z.object({ state: z.enum(['progress', 'waiting', 'ready', 'blocked', 'failed', 'dropped']), summary: z.string().min(1).max(4000) }).strict(),
@@ -670,7 +729,7 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
           if (repository.latest(binding.caseId, submitted.objectId)?.id === submitted.id) {
             if (binding.inputSnapshot !== materialSnapshot(repository, binding.caseId, binding.sourceIds))
               throw new Error('Material snapshot changed; report waiting and request a current assignment')
-            if (revisionChanges(repository, binding.caseId, submitted.id).length)
+            if (!unchangedRevalidationCurrent(repository, submitted) || revisionChanges(repository, binding.caseId, submitted.id).length)
               throw new Error('Submit the assigned candidate with current evidence before reporting ready')
           }
         } else {

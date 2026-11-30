@@ -1,7 +1,6 @@
 /** Inherits the Harness palette; no external fonts, graph library or material scripts. */
 export const workGraphStyles = `
-main:has(#work-context),main:has(#skill-graph){max-width:1600px}
-#work-context{padding:20px;scroll-margin-top:70px}
+main:has(#skill-graph){max-width:1600px}
 .wg-explorer{border:1px solid var(--tacit-border);border-radius:12px;overflow:hidden;background:var(--tacit-bg);margin-top:16px;scroll-margin-top:70px}
 .wg-explorer [hidden]{display:none!important}
 .wg-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border-bottom:1px solid var(--tacit-border);flex-wrap:wrap}
@@ -67,7 +66,7 @@ main:has(#work-context),main:has(#skill-graph){max-width:1600px}
 .wg-explorer.is-expanded{position:fixed;inset:16px;z-index:20;display:flex;flex-direction:column;box-shadow:0 12px 80px #0005;margin:0}
 .wg-explorer.is-expanded .wg-body{flex:1;min-height:0}.wg-explorer.is-expanded .wg-surface{min-height:0}
 .wg-explorer.is-expanded .wg-viewport,.wg-explorer.is-expanded .wg-list,.wg-explorer.is-expanded .wg-inspector{height:100%}
-@media(max-width:1100px){main:has(#work-context),main:has(#skill-graph){padding-left:20px;padding-right:20px}.wb-layout:has(#work-context),.wb-layout:has(#skill-graph){grid-template-columns:150px minmax(0,1fr);gap:16px}#work-context{padding:16px}.wg-body{grid-template-columns:minmax(0,1fr) 260px}}
+@media(max-width:1100px){main:has(#skill-graph){padding-left:20px;padding-right:20px}.wb-layout:has(#skill-graph){grid-template-columns:150px minmax(0,1fr);gap:16px}.wg-body{grid-template-columns:minmax(0,1fr) 260px}}
 @media(max-width:800px){.wg-body{grid-template-columns:1fr}.wg-inspector{height:380px;border-left:0;border-top:1px solid var(--tacit-border)}.wg-viewport,.wg-list{height:440px}.wg-explorer.is-expanded .wg-body{overflow:auto;display:block}.wg-explorer.is-expanded .wg-viewport,.wg-explorer.is-expanded .wg-list{height:55vh}.wg-explorer.is-expanded .wg-inspector{height:40vh}.wg-toolbar{align-items:flex-start}.wg-search input{width:150px}}
-@media(max-width:640px){.wb-layout:has(#work-context),.wb-layout:has(#skill-graph){grid-template-columns:1fr}.wg-explorer.is-expanded{inset:6px}.wg-controls{gap:3px}}
+@media(max-width:640px){.wb-layout:has(#skill-graph){grid-template-columns:1fr}.wg-explorer.is-expanded{inset:6px}.wg-controls{gap:3px}}
 `

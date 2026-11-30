@@ -75,6 +75,20 @@ test('three failed probes recover a hung host even if graceful termination retur
   expect(f.children).toHaveLength(2)
 })
 
+test('a responsive confirmation probe cancels a restart after three liveness timeouts', async () => {
+  const f = fixture(), fetch = vi.fn().mockRejectedValue(new Error('probe timed out'))
+  fetch.mockRejectedValueOnce(new Error('probe timed out')).mockRejectedValueOnce(new Error('probe timed out'))
+    .mockRejectedValueOnce(new Error('probe timed out')).mockResolvedValueOnce(new Response('{}'))
+  vi.stubGlobal('fetch', fetch)
+  const running = hostMain(['--state', f.state, '--watchdog'])
+  f.children[0]!.stdout.emit('data', 'http://127.0.0.1:4322/?token=test-private-token\n')
+  await vi.advanceTimersByTimeAsync(31000)
+  expect(fetch).toHaveBeenCalledTimes(4)
+  expect(f.children[0]!.kill).not.toHaveBeenCalled()
+  process.emit('SIGTERM')
+  await running
+})
+
 function executionStore(state: string) {
   mkdirSync(state, { recursive: true })
   const db = new DatabaseSync(join(state, 'orchestrator.sqlite'))
@@ -84,6 +98,26 @@ function executionStore(state: string) {
     CREATE TABLE tacit_task_binding (ticket_id TEXT, session_id TEXT);`)
   return db
 }
+
+test('work claimed while the final watchdog probe is pending prevents a restart', async () => {
+  const f = fixture(), db = executionStore(f.state)
+  try {
+    let failConfirmation!: (error: Error) => void
+    const fetch = vi.fn().mockRejectedValue(new Error('probe timed out'))
+    for (let i = 0; i < 3; i++) fetch.mockRejectedValueOnce(new Error('probe timed out'))
+    fetch.mockImplementationOnce(() => new Promise((_resolve, reject) => { failConfirmation = reject }))
+    vi.stubGlobal('fetch', fetch)
+    const running = hostMain(['--state', f.state, '--watchdog'])
+    f.children[0]!.stdout.emit('data', 'http://127.0.0.1:4322/?token=test-private-token\n')
+    await vi.advanceTimersByTimeAsync(31000)
+    db.prepare('INSERT INTO tacit_model_call VALUES (?,?)').run('new-call', 'dispatched')
+    failConfirmation(new Error('confirmation timed out'))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(f.children[0]!.kill).not.toHaveBeenCalled()
+    process.emit('SIGTERM')
+    await running
+  } finally { db.close() }
+})
 
 test('three failed probes never kill a host with an unsettled call; recovery resumes after settlement', async () => {
   const f = fixture(), db = executionStore(f.state)

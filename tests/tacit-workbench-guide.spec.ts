@@ -7,7 +7,8 @@ import type { Runtime } from '../src/app/runtime.ts'
 import { Store } from '../src/app/store.ts'
 import { DomainRepository } from '../src/tacit/domain/repository.ts'
 import { BudgetLedger } from '../src/tacit/domain/budget.ts'
-import { guidedWorkbench, nextWorkbenchAction, statusText, type WorkbenchState } from '../src/tacit/domain/workbench-view.ts'
+import { guidedWorkbench, nextWorkbenchAction, statusText, workbenchStatus, type WorkbenchState } from '../src/tacit/domain/workbench-view.ts'
+import { isWorkbenchStatus, renderCurrentWorkStatus, renderWorkbenchStatus } from '../src/tacit/workbench-status.ts'
 import { workbenchState } from '../src/tacit/domain/workbench-state.ts'
 import { readableResults } from '../src/tacit/domain/workbench-results.ts'
 import { savedMaterials } from '../src/tacit/domain/workbench-materials.ts'
@@ -25,10 +26,12 @@ const state = (patch: Partial<WorkbenchState> = {}): WorkbenchState => ({ revisi
 const doc = (html: string) => new JSDOM(html).window.document
 
 test('message bell sits immediately before information sources and opens an overlay outside normal layout', () => {
-  const page = doc(guidedWorkbench({ cases: [item], current: item, token: 'csrf', view: 'overview', state: state() }))
+  const page = doc(guidedWorkbench({ cases: [item], current: item, token: 'csrf', view: 'overview', state: state({ materials: 181 }) }))
   const bell = page.querySelector('[data-tacit-notification-center]')!
   expect(bell.querySelector('summary')?.getAttribute('aria-label')).toBe('消息中心')
   expect(bell.nextElementSibling?.classList.contains('dt-sources-link')).toBe(true)
+  expect(Array.from(page.querySelectorAll('[data-tacit-material-count]'), node => node.textContent)).toEqual(['181', '181'])
+  expect(bell.nextElementSibling?.getAttribute('aria-label')).toBe('信息源，181 份材料')
   expect(bell.querySelector('section')?.textContent).toContain('最近 10 条')
   for (const details of page.querySelectorAll<HTMLDetailsElement>('.dt-notification-center,.dt-case-switch,.dt-composer-tools>details')) {
     const summary = details.querySelector('summary')!
@@ -67,10 +70,10 @@ test.each(['materials', 'results', 'questions', 'work', 'skills', 'advanced'] as
   expect(page.querySelector('main')?.getAttribute('data-tacit-poll-mode')).toBe('status')
 })
 
-test('available result is the primary next action even when historical tasks wait and processing is paused', () => {
+test('the results header has no redundant history link when processing is paused', () => {
   const page = doc(guidedWorkbench({ cases: [item], current: item, token: 'csrf', view: 'overview', state: state({ paused: true, results: 1, questions: 2, published: 1, materials: 137 }) }))
-  expect(page.querySelector('.loop-history-entry')?.textContent).toContain('使用与迭代记录')
-  expect(page.querySelector('.loop-history-entry')?.getAttribute('href')).toContain('view=results')
+  expect(page.querySelector('.dt-result-head h2')?.textContent).toBe('成果')
+  expect(page.querySelector('.dt-result-head')?.textContent).not.toContain('使用与迭代记录')
   expect(page.body.textContent).toContain('已有可审阅结果')
   expect(page.body.textContent).not.toContain('调查已全部完成')
 })
@@ -79,6 +82,34 @@ test('unresolved unknown has priority, whereas a prepared task or system publica
   expect(statusText(state({ unresolvedUnknown: true, published: 1 })).title).toContain('结果待核对')
   expect(statusText(state({ tasks: 1 })).title).toContain('排队')
   expect(statusText(state({ results: 1 })).description).toContain('系统发布不等于生产批准')
+})
+
+test('saved reviews waiting on dispatch expose the same guidance in the card, details and live status', () => {
+  const saved = state({ pendingReviewHandoffs: 17, needsRevalidation: true, revalidationCount: 37, delegation: { state: 'active', hasReply: true } })
+  const status = workbenchStatus(saved, item.id)
+  expect(isWorkbenchStatus(JSON.parse(JSON.stringify(status)))).toBe(true)
+  expect(status.description).toContain('17 项已交办的复核等待派发')
+  expect(status.description).toContain('按原交办范围自动续派')
+  for (const render of [renderCurrentWorkStatus, renderWorkbenchStatus]) {
+    const page = doc(render(status))
+    expect(page.body.textContent).not.toContain('在对话中继续')
+    expect(page.querySelector('.dt-work-revalidation-link')?.textContent).toContain('37 项')
+    expect(page.querySelector('form')).toBeNull()
+    for (const blocked of [{ paused: true }, { tasks: 1 }, { activeCalls: 1 }, { unresolvedUnknown: true },
+      { revalidationBlockedReason: '需要操作员权限' }, { configured: false }, { pendingReviewHandoffs: 0 }]) {
+      expect(doc(render(workbenchStatus({ ...saved, ...blocked }, item.id))).querySelector('[data-tacit-continue-review-dispatch]')).toBeNull()
+    }
+  }
+  const recovery = workbenchStatus({ ...saved, callHistory: { unknownCount: 1, authorizedUnknownCount: 0, terminalCount: 0,
+    coordinatorSessionId: 'main', recoveryTasks: [{ sessionId: 'main', title: '主 Agent' }] } }, item.id)
+  expect(isWorkbenchStatus(JSON.parse(JSON.stringify(recovery)))).toBe(true)
+  expect(recovery.description).toContain('主 Agent 有调用结果或费用待核对')
+  const card = doc(renderCurrentWorkStatus(recovery))
+  expect(card.querySelector('.dt-work-detail')?.getAttribute('href')).toBe('/tacit/workbench?case=case&view=progress#model-recovery')
+  expect(card.querySelector('[data-tacit-continue-review-dispatch]')).toBeNull()
+  expect(statusText({ ...saved, reviewDispatchIssue: '事项预算不足，请核对用量。' })).toMatchObject({
+    title: '成果复核暂缓派发', description: expect.stringContaining('事项预算不足'), tone: 'warning',
+  })
 })
 
 test('untrusted titles and objectives are text, not executable markup', () => {
@@ -171,8 +202,6 @@ test('next actions respect execution, local revalidation and Skill readiness ins
   expect(nextWorkbenchAction({ ...available, paused: true })).toMatchObject({ view: 'results', label: '阅读当前结果' })
   expect(statusText(state({ results: 1, recentCompletedCount: 2, needsRevalidation: true })).title).toBe('最近 2 项任务已完成')
   expect(statusText(state({ results: 1, questions: 2, tasks: 1 })).title).toBe('调查已排队，等待处理')
-  const page = doc(guidedWorkbench({ cases: [item], current: item, token: 'csrf', view: 'overview', state: { ...available, needsRevalidation: true } }))
-  expect(page.querySelector('.loop-history-entry')?.getAttribute('href')).toBe('/tacit/workbench?case=case&view=results')
 })
 
 test('queued, running and waiting work keeps its status while results have a separate review link', () => {
@@ -314,7 +343,7 @@ test('sidebar workspace action uses the exact reference gear button rather than 
   const page = doc(guidedWorkbench({ cases: [item], current: item, token: 'csrf', view: 'overview', state: state() }))
   const gear = page.querySelector('button.side-settings')!
   expect(gear.getAttribute('aria-label')).toBe('工作空间说明')
-  expect(gear.querySelector('path')!.getAttribute('d')).toBe('m9 3-1 3-3 1-2 4 2 2v4l4 3 3-1 3 1 4-3v-4l2-2-2-4-3-1-1-3Z')
+  expect(gear.querySelector('path')!.getAttribute('d')).toBe('M9.8 4.83 10 2h4l.2 2.83 2.91 1.68 2.55-1.24 2 3.46-2.35 1.59v3.36l2.35 1.59-2 3.46-2.55-1.24-2.91 1.68L14 22h-4l-.2-2.83-2.91-1.68-2.55 1.24-2-3.46 2.35-1.59v-3.36L2.34 8.73l2-3.46 2.55 1.24Z')
   expect(gear.querySelector('circle')!.getAttribute('r')).toBe('3')
   expect(gear.hasAttribute('data-tacit-drawer')).toBe(false)
   expect(page.querySelector('a.side-settings')).toBeNull()

@@ -65,6 +65,18 @@ test('unknown belonging to an open task still blocks that task and remains uncha
   expect(f.ledger.call('open-call')?.state).toBe('unknown')
 })
 
+test('model execution updates status without invalidating rendered conversation and results', () => {
+  const f = fixture(), before = f.project()
+  f.call('in-flight', 'main', 'active')
+  const during = f.project()
+  expect(during.activeCalls).toBe(1)
+  expect(during.revision).not.toBe(before.revision)
+  expect(during.contentRevision).toBe(before.contentRevision)
+  f.repo.write({ key: 'new-result', caseId: 'case', objectId: 'draft', kind: 'artifact', expectedRevision: 0,
+    inputSnapshot: 'fixture', actor: 'operator', origin: 'user', value: { title: '已保存的新成果' } })
+  expect(f.project().contentRevision).not.toBe(during.contentRevision)
+})
+
 test('later completed work is not presented as a new interruption by older open task unknowns', () => {
   vi.useFakeTimers(); vi.setSystemTime('2026-11-19T09:00:00Z')
   const f = fixture(); f.task('older-review'); f.call('older-review-call', 'older-review')
@@ -188,8 +200,11 @@ test('foreign shared coordinator unknown blocks ordinary continuation and is vis
   const f = fixture()
   vi.spyOn(f.repo, 'latest').mockImplementation(() => undefined)
   f.ledger.configure({ id: 'inbox-budget', caseId: 'feishu-inbox', mode: 'meter-only', maxCalls: 20, maxInputTokens: 1000, maxOutputTokens: 1000 })
+  f.call('historical-settlement', 'main', 'terminal')
   f.ledger.reserve({ callId: 'foreign', budgetId: 'inbox-budget', caseId: 'feishu-inbox', sessionId: 'main' }, 10, 5)
   f.ledger.dispatch('foreign', 'fixture', 'fixture'); f.ledger.unknown('foreign')
+  expect(f.ledger.sessionCalls('main').map(call => call.callId)).toEqual(['historical-settlement', 'foreign'])
+  expect(f.ledger.sessionCalls('main', ['unknown']).map(call => call.callId)).toEqual(['foreign'])
   const state = f.project(), status = workbenchStatus(state, 'case')
   expect(state.callHistory).toMatchObject({ unknownCount: 1, authorizedUnknownCount: 0, recoveryTasks: [{ sessionId: 'main', title: '主 Agent' }] })
   expect(status.canContinue).toBe(false)

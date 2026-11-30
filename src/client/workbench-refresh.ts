@@ -2,6 +2,8 @@ import { workspaceTarget } from '../tacit/platform-navigation.ts'
 import { restoreConversationLogos } from './conversation-branding.ts'
 
 const liveRegions = '.wb-conversation, .dt-results'
+const materialCount = '[data-tacit-material-count]'
+const headerMaterialCount = '.dt-topbar .dt-sources-link ' + materialCount
 const markup = (element: Element) => {
   const copy = element.cloneNode(true) as Element
   for (const details of [copy, ...copy.querySelectorAll('details')]) if (details.tagName === 'DETAILS') details.removeAttribute('open')
@@ -118,8 +120,16 @@ export async function syncWorkbenchContent(document: Document, target: string, s
   restoreConversationLogos(document)
   restoreConversationLogos(parsed)
   const log = document.querySelector('.wb-conversation'), follow = !!log && log.scrollHeight - log.clientHeight - log.scrollTop <= 24 && !reading(document, log)
+  const nextCount = main.querySelector(headerMaterialCount)?.textContent
   let complete = true
   preserveWorkbenchScroll(document, () => {
+    if (nextCount && /^\d+$/.test(nextCount) && Number.isSafeInteger(Number(nextCount))) {
+      // Update both labels in place, including when the footer link has focus.
+      for (const count of document.querySelectorAll(headerMaterialCount + ', .dt-output-foot ' + materialCount))
+        if (count.textContent !== nextCount) count.textContent = nextCount
+      const link = document.querySelector('.dt-topbar .dt-sources-link'), label = '信息源，' + nextCount + ' 份材料'
+      if (link && link.getAttribute('aria-label') !== label) link.setAttribute('aria-label', label)
+    }
     const title = document.querySelector('[data-case-display-title]'), nextTitle = main.querySelector('[data-case-display-title]')?.textContent
     if (title && nextTitle && title.textContent !== nextTitle) {
       title.textContent = nextTitle

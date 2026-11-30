@@ -100,6 +100,54 @@ test('support references never cross different product scopes even when keys and
   } finally { f.close() }
 })
 
+test('a Feishu history refresh keeps fixed message attachments current while direct index citations and real message edits still invalidate', () => {
+  const f = fixture()
+  try {
+    const remote = { version: 1 as const, provider: 'feishu' as const, chatId: 'oc_group', messageId: 'om_message' }
+    const indexDetails = { remote, paths: ['feishu-chat://oc_group'], kind: 'json' }
+    const index = f.material('old-index', [], indexDetails)
+    const message = (indexId: string, extra: Partial<Material> = {}) => f.material('message', [], { remote,
+      paths: ['feishu://oc_group/om_message'], kind: 'json', parents: [{ sourceId: indexId, locator: 'message:om_message' }], ...extra })
+    const original = message(index.objectId)
+    const attachment = f.material('attachment', ['message'], { kind: 'docx' })
+    const indexFinding = f.write('index-finding', 'knowledge', f.finding('index-finding', index.objectId))
+    const first = f.write('original-attachment-rule', 'knowledge', f.finding('original-attachment-rule', attachment.objectId))
+    const replacement = f.material('new-index', [], indexDetails)
+    f.material(index.objectId, [], { ...indexDetails, historical: true, supersededBy: [replacement.objectId] })
+    message(replacement.objectId)
+    const refresh = f.write('refresh', 'case', {})
+    // Old installations persisted transitive invalidations. Reproject the root through the current graph.
+    f.store.db.prepare('INSERT INTO tacit_invalidation VALUES(?,?,?)').run(attachment.id, refresh.id,
+      JSON.stringify({ rootRevisionId: index.id, reason: '引用原件已有新内容', path: [index.id, original.id, attachment.id] }))
+    const report = f.write('attachment-report', 'artifact', { key: 'report', citations: [f.cite(attachment.objectId)] })
+    const submitted = f.candidate('attachment-revalidation', [report], 'feeding', [attachment.objectId])
+    expect(revisionDependencies(f.repository.revisions('case'))).toContainEqual({
+      revisionId: original.id, dependsOn: index.id, relation: 'derived_source', propagates: false,
+    })
+    for (const item of [attachment, first, report, submitted]) expect(revisionChanges(f.repository, 'case', item.id)).toEqual([])
+    expect(revisionChanges(f.repository, 'case', indexFinding.id)).not.toEqual([])
+    message(replacement.objectId, { regions: [{ id: 'p1', locator: 'paragraph:1', text: '原消息已编辑' }] })
+    expect(revisionChanges(f.repository, 'case', submitted.id).some(change => change.rootRevisionId === original.id)).toBe(true)
+  } finally { f.close() }
+})
+
+test('relocated blobs and Feishu message aliases keep identical evidence current, while edited passages invalidate it', () => {
+  const f = fixture()
+  try {
+    const remote = { version: 1 as const, provider: 'feishu' as const, chatId: 'oc_same', messageId: 'om_same' }
+    const oldParent = f.material('message-record', [], { kind: 'json', remote })
+    const newParent = f.material('message-record-new', [], { kind: 'json', remote })
+    const link = (sourceId: string) => [{ sourceId, locator: 'message:om_same' }]
+    const attachment = f.material('attachment', [], { kind: 'docx', remote, parents: link(oldParent.objectId) })
+    const rule = f.write('rule', 'knowledge', f.finding('rule', attachment.objectId))
+    f.material(attachment.objectId, [], { kind: 'docx', remote, parents: link(newParent.objectId), blob: join(f.root, 'new-storage') })
+    expect(revisionChanges(f.repository, 'case', rule.id)).toEqual([])
+    f.material(attachment.objectId, [], { kind: 'docx', remote, parents: link(newParent.objectId), blob: join(f.root, 'new-storage'),
+      regions: [{ id: 'p1', locator: 'paragraph:1', text: '业务更正' }] })
+    expect(revisionChanges(f.repository, 'case', rule.id)).not.toEqual([])
+  } finally { f.close() }
+})
+
 test('ZIP reparse keeps existing judgments stale and permits new work to cite the same message and unchanged attachment', () => {
   const f = fixture()
   try {

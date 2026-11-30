@@ -11,6 +11,16 @@ export interface Impact extends ChangeSeed { rootRevisionId: string; path: strin
 export const ARCHIVE_CONTENT_DISCOVERED = '已从原 ZIP 取得包内正文，需复核引用该附件或原消息的判断'
 type CandidateValue = { matterId?: string; componentRevisionIds?: string[]; evidence?: Citation[]; output?: Output }
 
+/** A history index locates the original message. Refreshing the index does not edit that message. */
+function feishuConversationLocator(material: Material, parent: Material['parents'][number], source?: Material): boolean {
+  if (!source?.remote || !material.remote) return false
+  const message = material.remote, index = source.remote
+  return message.provider === 'feishu' && index.provider === 'feishu'
+    && message.chatId === index.chatId && parent.locator === 'message:' + message.messageId
+    && material.paths.includes('feishu://' + message.chatId + '/' + message.messageId)
+    && source.paths.includes('feishu-chat://' + index.chatId)
+}
+
 /** Source references resolve at creation time, never to a newer revision of the same material. */
 export function revisionDependencies(revisions: readonly DomainRevision[]): Dependency[] {
   const known = new Map(revisions.map(revision => [revision.id, revision])), materials = new Map<string, DomainRevision>()
@@ -31,8 +41,11 @@ export function revisionDependencies(revisions: readonly DomainRevision[]): Depe
     const value = revision.value as Record<string, unknown>
     if (!value || typeof value !== 'object') continue
     if (revision.kind === 'material') {
-      for (const parent of (revision.value as Material).parents ?? [])
-        add(revision.id, materials.get(sourceKey(revision.caseId, parent.sourceId))?.id, 'derived_source')
+      const material = revision.value as Material
+      for (const parent of material.parents ?? []) {
+        const source = materials.get(sourceKey(revision.caseId, parent.sourceId))
+        add(revision.id, source?.id, 'derived_source', !feishuConversationLocator(material, parent, source?.value as Material | undefined))
+      }
       materials.set(sourceKey(revision.caseId, revision.objectId), revision)
     }
     if (['matter', 'knowledge', 'artifact', 'question'].includes(revision.kind)) {
@@ -177,8 +190,28 @@ export function traceImpact(dependencies: readonly Dependency[], seeds: readonly
   return [...found.values()]
 }
 
+const impactCache = new WeakMap<DomainRepository, { version: string; cases: Map<string, ReturnType<typeof calculateCaseImpact>> }>()
+
 export function caseImpact(repository: DomainRepository, caseId: string) {
-  return readProjection(repository, JSON.stringify(['impact', caseId]), () => calculateCaseImpact(repository, caseId))
+  return readProjection(repository, JSON.stringify(['impact', caseId]), () => {
+    const db = repository.store.db
+    // Both local tables are append-only. Unrelated ticket and model ledger
+    // updates need not invalidate this evidence projection. Never cache a savepoint.
+    if (db.isTransaction) return calculateCaseImpact(repository, caseId)
+    const heads = db.prepare('SELECT (SELECT max(rowid) FROM tacit_revision) AS revisions, (SELECT max(rowid) FROM tacit_invalidation) AS invalidations').get()!
+    const version = JSON.stringify([heads.revisions, heads.invalidations, db.prepare('PRAGMA data_version').get()!.data_version])
+    let entry = impactCache.get(repository)
+    if (entry?.version !== version) {
+      entry = { version, cases: new Map() }
+      impactCache.set(repository, entry)
+    }
+    const existing = entry.cases.get(caseId)
+    if (existing) return existing
+    const projection = calculateCaseImpact(repository, caseId)
+    if (entry.cases.size >= 3) entry.cases.delete(entry.cases.keys().next().value!)
+    entry.cases.set(caseId, projection)
+    return projection
+  })
 }
 
 function calculateCaseImpact(repository: DomainRepository, caseId: string) {
@@ -196,21 +229,49 @@ function calculateCaseImpact(repository: DomainRepository, caseId: string) {
     else seeds.push(seed)
   }
   // Earlier releases did not always persist downstream invalidations. Derive them without rewriting history.
-  const latest = new Map(revisions.map(revision => [revision.objectId, revision]))
+  const byObject = new Map<string, DomainRevision[]>(), owners = new Map<string, Set<string>>()
+  for (const revision of revisions) {
+    const history = byObject.get(revision.objectId) ?? []
+    history.push(revision); byObject.set(revision.objectId, history)
+    if (revision.kind !== 'candidate') continue
+    const candidate = revision.value as CandidateValue
+    if (!candidate.matterId) continue
+    for (const id of candidate.componentRevisionIds ?? []) {
+      const matters = owners.get(id) ?? new Set<string>()
+      matters.add(candidate.matterId); owners.set(id, matters)
+    }
+  }
+  const latest = new Map([...byObject].map(([id, history]) => [id, history.at(-1)!]))
   for (const current of latest.values()) if (current.kind === 'material' && (current.value as Material).supersededBy?.length)
-    for (const revision of revisions.filter(item => item.objectId === current.objectId))
+    for (const revision of byObject.get(current.objectId)!)
       seeds.push({ revisionId: revision.id, causeId: current.id, reason: '原件已有新版本，引用旧快照的结论需要复核' })
   // Exact references cannot acquire a newer OCR/link/knowledge revision by following an object alias.
+  const comparableMaterial = (material: Material) => ({
+    ...material,
+    blob: undefined,
+    parents: (material.parents ?? []).flatMap(parent => {
+      const source = latest.get(parent.sourceId)?.value as Material | undefined
+      if (feishuConversationLocator(material, parent, source)) return []
+      const remote = source?.remote
+      // Relinking the same official message through another local record does not
+      // change this material. Real parent-content changes still propagate via edges.
+      if (remote?.provider === 'feishu' && material.remote?.chatId === remote.chatId &&
+        parent.locator === 'message:' + remote.messageId)
+        return [{ ...parent, sourceId: 'feishu:' + remote.chatId + ':' + remote.messageId }]
+      return [parent]
+    }),
+  })
   for (const current of latest.values()) if (['work_pilot_review', 'work_trace', 'work_event', 'work_decision', 'work_relation', 'material', 'knowledge', 'skill_request', 'skill_spec', 'skill_capability_bundle', 'skill_change_set', 'skill_candidate'].includes(current.kind) && current.revision > 1) {
     const material = current.kind === 'material' ? current.value as Material : undefined
+    const extraction = material && domainDigest(comparableMaterial(material))
     let sameExtraction = !!material
-    for (const revision of revisions.filter(item => item.objectId === current.objectId && item.id !== current.id).reverse()) {
+    for (const revision of byObject.get(current.objectId)!.slice(0, -1).reverse()) {
       if (material && sameExtraction) {
         const prior = revision.value as Material
         // Skip only a contiguous suffix whose content and provenance match. An
         // intervening evidence change must still affect earlier dependencies.
         sameExtraction = revision.inputSnapshot === current.inputSnapshot &&
-          domainDigest({ ...prior, parserVersion: material.parserVersion }) === domainDigest(material)
+          domainDigest(comparableMaterial({ ...prior, parserVersion: material.parserVersion })) === extraction
         if (sameExtraction) continue
       }
       // Republishing parser metadata for the same ZIP must not invalidate the
@@ -220,7 +281,7 @@ function calculateCaseImpact(repository: DomainRepository, caseId: string) {
     }
   }
   for (const current of latest.values()) if (current.kind === 'candidate' && current.revision > 1)
-    for (const revision of revisions.filter(item => item.objectId === current.objectId && item.id !== current.id))
+    for (const revision of byObject.get(current.objectId)!.slice(0, -1))
       seeds.push({ revisionId: revision.id, causeId: current.id, reason: '候选已有较新修订，原发布不能作为当前结论' })
   for (const current of latest.values()) if (current.kind === 'work_trace') {
     const change = (current.value as { identityChange?: { previousRevisionIds: string[] } }).identityChange
@@ -259,15 +320,15 @@ function calculateCaseImpact(repository: DomainRepository, caseId: string) {
     return { revisionId: revision.id, objectId: revision.objectId, kind: revision.kind, revision: revision.revision,
       title: value?.title ?? value?.question ?? revision.objectId }
   })
+  const affectedIds = new Set(affected.map(item => item.revisionId))
   return { caseId, dependencies, affected, nodes, objects: [...latest.values()].filter(revision => revision.kind !== 'material').map(revision => {
     const value = revision.value as { matterId?: string; title?: string; question?: string; candidateRevisionId?: string }
-    const owners = revisions.filter(item => item.kind === 'candidate' && (item.value as CandidateValue).componentRevisionIds?.includes(revision.id))
     const candidate = value.candidateRevisionId ? known.get(value.candidateRevisionId) : undefined
-    const matterIds = [...new Set([value.matterId, ...(owners.map(item => (item.value as CandidateValue).matterId)),
+    const matterIds = [...new Set([value.matterId, ...owners.get(revision.id) ?? [],
       (candidate?.value as CandidateValue | undefined)?.matterId].filter((id): id is string => !!id))].sort()
     return { revisionId: revision.id, objectId: revision.objectId, kind: revision.kind, matterIds,
       ...(matterIds.length === 1 ? { matterId: matterIds[0] } : {}), title: value.title ?? value.question,
-      status: affected.some(item => item.revisionId === revision.id) ? 'needs_revalidation' as const : 'no_known_change' as const }
+      status: affectedIds.has(revision.id) ? 'needs_revalidation' as const : 'no_known_change' as const }
   }) }
 }
 

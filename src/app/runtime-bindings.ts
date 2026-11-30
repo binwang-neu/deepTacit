@@ -11,6 +11,7 @@ export interface RuntimeBindings {
   deployment(machine: Machine, settings: Settings): Promise<Deployment>
   policy(settings: Settings): Policy
   initialize(runtime: Runtime, context: Context): Promise<(() => void) | void>
+  recoverInterruptedWork?(runtime: Runtime, context: Context): Promise<void>
   /** Non-secret live status for the host Plugin Manager and Deployment settings page. */
   operations?(runtime: Runtime): Promise<OperationsView>
   tools(runtime: Runtime, agent: Agent, ticket?: Ticket): Tool[]

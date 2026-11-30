@@ -8,6 +8,7 @@ import { claimTargets, publication, type ClaimCheck } from './publication.ts'
 import type { Output } from '../execution/types.ts'
 import { safeText } from '../data-policy.ts'
 import { revalidationContext } from './revalidation-context.ts'
+import { unchangedRevalidation } from './contracts.ts'
 
 export function eventCandidate(repository: DomainRepository, event: TacitDomainEvent) {
   const revision = repository.objectRevision(event.caseId, event.objectId, event.revision)
@@ -32,7 +33,7 @@ export function caseOutcomes(repository: DomainRepository, caseId: string) {
 function calculateCaseOutcomes(repository: DomainRepository, caseId: string) {
   const revisions = repository.revisions(caseId), latest = new Map(revisions.map(revision => [revision.objectId, revision]))
   const changed = new Set(caseImpact(repository, caseId).affected.map(item => item.revisionId))
-  const items = [...latest.values()].filter(candidate => candidate.kind === 'candidate').map(candidate => {
+  const items = [...latest.values()].filter(candidate => candidate.kind === 'candidate' && !unchangedRevalidation(candidate)).map(candidate => {
     const value = candidate.value as { matterId?: string; inputSourceIds?: string[]; output?: Output }
     const verification = latest.get('verification-' + candidate.id)
     const check = verification?.kind === 'verification' ? verification.value as { candidateRevisionId?: string; verdict?: string; reason?: string; checks?: ClaimCheck[] } : undefined

@@ -90,7 +90,9 @@ test('status safely renders names, concrete steps, Beijing activity timestamps a
   expect(document.body.textContent).toContain('11:40:00')
   expect(document.querySelector('time')?.parentElement?.textContent).toBe('最近活动：11/12 11:40:00')
   expect(document.body.textContent).toContain('不代表任务失败')
-  expect(document.querySelector('a[data-tacit-session]')).not.toBeNull()
+  const link = document.querySelector<HTMLAnchorElement>('a[data-tacit-session-detail]')!
+  expect(new URL(link.getAttribute('href')!, 'http://localhost').searchParams.get('session')).toBe(status.activities[0]!.sessionId)
+  expect(link.hasAttribute('target')).toBe(false)
   expect(isWorkbenchStatus({ ...status, activities: [{ ...status.activities[0], at: 'invalid' }] })).toBe(false)
 })
 

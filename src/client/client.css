@@ -30,7 +30,7 @@
 .dt-row-main { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .dt-disclosure-body .dt-row-main { flex-basis: 0; }
 .dt-row-title { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 500; }
-.dt-open { max-width: 100%; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-size: 14px; line-height: 20px; font-weight: 500; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-open { inline-size: fit-content; max-inline-size: 100%; min-height: 26px; padding: 2px 8px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: 8px; background: transparent; color: inherit; font: inherit; font-size: 12px; line-height: 20px; font-weight: 500; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dt-open::after { content: ''; position: absolute; inset: 0; border-radius: 12px; }
 .dt-open:focus-visible { outline: none; }
 .dt-open-wrap { white-space: normal; }
@@ -48,8 +48,6 @@
 .dt-dot { flex: none; margin-top: 5px; }
 .dt-inline-link { position: relative; z-index: 1; color: var(--dsw-alias-link); text-decoration: none; }
 .dt-inline-link:hover { text-decoration: underline; }
-.dt-textlink { padding: 0; border: 0; background: none; font: inherit; color: var(--dsw-alias-link); cursor: pointer; text-align: left; }
-.dt-textlink:hover { text-decoration: underline; }
 .dt-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; line-height: 20px; }
 .dt-kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; font-size: 13px; line-height: 20px; }
 .dt-kv dt { color: var(--dsw-alias-label-tertiary); }
@@ -185,16 +183,17 @@ div.dt-preview-head { color: var(--dsw-alias-label-secondary); }
 }
 /* Local UI primitive styles (see controls.tsx). */
 :is(.dt-page,.dt-embedded,.dt-modal-root) :is(button,.dt-btn) { font-size: 12px !important; }
-.dt-btn { inline-size: fit-content; max-inline-size: 100%; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: none; border-radius: 18px; cursor: pointer; font: inherit; font-size: 12px; line-height: 22px; color: var(--dsw-alias-label-primary); background: transparent; padding: 0 14px; white-space: nowrap; }
-.dt-btn:disabled { cursor: not-allowed; opacity: 0.4; }
-.dt-btn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
+.dt-btn, .dt-textlink { inline-size: fit-content; max-inline-size: 100%; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: none; border-radius: 18px; cursor: pointer; font: inherit; font-size: 12px; line-height: 22px; color: var(--dsw-alias-label-primary); background: transparent; padding: 0 14px; white-space: nowrap; }
+:is(.dt-btn,.dt-textlink):disabled { cursor: not-allowed; opacity: 0.4; }
+:is(.dt-btn,.dt-textlink):focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
 .dt-btn-md { height: 36px; }
-.dt-btn-sm { height: 28px; line-height: 18px; padding: 0 10px; border-radius: 14px; }
+.dt-btn-sm, .dt-textlink { height: 28px; line-height: 18px; padding: 0 10px; border-radius: 14px; }
+.dt-textlink:not(.dt-icon-link) { display: inline-block; overflow: hidden; text-overflow: ellipsis; }
 .dt-btn-primary { background: var(--dsw-alias-button-primary-fill); color: var(--dsw-alias-label-primary-foreground); }
 .dt-btn-primary:hover:not(:disabled) { background: var(--dsw-alias-button-primary-hover); }
-.dt-btn-ghost:hover:not(:disabled), .dt-btn-outline:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+:is(.dt-btn-ghost,.dt-btn-outline,.dt-textlink):hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
 .dt-btn-ghost:active:not(:disabled) { background: var(--dsw-alias-interactive-bg-active); }
-.dt-btn-outline { border: 0.5px solid var(--dsw-alias-border-l3); }
+.dt-btn-outline, .dt-textlink { border: 0.5px solid var(--dsw-alias-border-l3); }
 .dt-btn-icon { display: inline-flex; width: 16px; height: 16px; align-items: center; justify-content: center; }
 .dt-tag { display: inline-flex; align-items: center; border-radius: 999px; padding: 1px 8px; font-size: 11px; line-height: 17px; font-weight: 500; white-space: nowrap; }
 .dt-tag[data-tone='outline'] { border: 0.5px solid var(--dsw-alias-border-l4); color: var(--dsw-alias-label-tertiary); }

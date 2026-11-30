@@ -1,3 +1,4 @@
+import { enterpriseGrants } from './enterprise-grants.ts'
 import type { Runtime } from '../../app/runtime.ts'
 import { revalidationItems } from './revalidation.ts'
 import { revalidationRequest, reviewableRevalidationCandidate, verificationEvidenceCurrent } from './revalidation-context.ts'
@@ -11,7 +12,7 @@ import { currentDelegation, delegationForEvent, delegationGoal, delegationRoutin
 import { localSourceStatus } from './local-sources.ts'
 import { caseNamingOpportunity } from './case-naming.ts'
 import { observationAcquisition, type Observation } from './observations.ts'
-import { handedOffReviews, readyHandoffReviews, revalidationHandoff, reviewHandoffTargets } from './revalidation-handoff.ts'
+import { activeReviewHandoffs, readyHandoffReviews, revalidationHandoff, reviewHandoffTargets } from './revalidation-handoff.ts'
 
 export function delegationActions(repository: DomainRepository, eventId: string, runtime?: Runtime, ledger?: BudgetLedger) {
   const context = delegationForEvent(repository, eventId, true), caseId = context.event.caseId
@@ -82,22 +83,36 @@ export function delegationActions(repository: DomainRepository, eventId: string,
     const triggerId = 'evt-' + domainDigest([candidate.id, 'candidate.submitted'])
     const event = repository.event(triggerId)
     if (!event) continue
+    const evidenceCurrent = verificationEvidenceCurrent(repository, candidate, candidateScope(repository, candidate, event.mandateId).sourceIds)
     const existing = repository.store.tickets.list().find(ticket => ticket.origin.triggerId === triggerId)
     if (existing) {
       waitingFor.push({ requestRevisionId: candidate.id, ticketId: existing.id, state: existing.ended ? 'closed_without_result' : existing.assignments.at(-1)?.state ?? 'accepted' })
       continue
     }
     const failure = routeFailures.get(triggerId)
-    if (failure && !retryableRoute(failure, triggerId) && !(failure.role === 'verifier' && failure.code === 'stale_input' &&
-      verificationEvidenceCurrent(repository, candidate, candidateScope(repository, candidate, event.mandateId).sourceIds))) {
+    if (failure && !retryableRoute(failure, triggerId) && !(failure.role === 'verifier' && failure.code === 'stale_input' && evidenceCurrent)) {
       blockedWork.push({ requestRevisionId: candidate.id, triggerId, code: failure.code, reason: failure.reason }); continue
     }
+    if (!evidenceCurrent) continue
     nextActions.push({ tool: 'tacit_route', arguments: { triggerId, decision: 'accept', role: 'verifier', title: '独立核验最新业务成果', reason: '确切业务候选已保存，按原范围独立核读并提交核验；不重新调查。' }, reason: '业务候选尚未独立核验；直接接纳已保存的确切事件。' })
   }
   // Bare continuation preserves undelivered updates. Keep their backlog behind exact candidate checks.
   const acceptedTriggers = new Set(repository.store.tickets.list().map(ticket => ticket.origin.triggerId))
   const mayRoute = (triggerId: string) => !acceptedTriggers.has(triggerId) && !repository.store.triggers.disposition(triggerId)?.decisionId &&
     (!routeFailures.has(triggerId) || retryableRoute(routeFailures.get(triggerId)!, triggerId))
+  const enterprise = enterpriseGrants(repository, caseId).filter(({ value }) => value.active && context.mandate.sourceIds.includes(value.rootId))
+  if (enterprise.length && context.event.kind === 'delegation.submitted' && context.event.id === actionEventId && mayRoute(actionEventId)
+    && context.event.summary !== '继续本委托，从已保存结果衔接；不重跑已完成任务，不恢复未知费用调用。') {
+    nextActions.unshift({ tool: 'tacit_route', arguments: { triggerId: actionEventId, decision: 'accept', role: 'investigator',
+      title: '调查已授权企业单据', reason: '在用户刚提交的问题和事项来源范围内查证。' }, reason: '有已授权企业来源，由调查者按业务问题选择取证路径。' })
+  }
+  for (const request of current.filter(item => item.objectId.startsWith('enterprise-recheck-'))) {
+    const triggerId = 'evt-' + domainDigest([request.id, 'investigation.requested'])
+    const target = revalidationRequest(repository, request)
+    if (!target || !mayRoute(triggerId) || repository.latest(caseId, target.objectId)?.id !== target.id) continue
+    nextActions.unshift({ tool: 'tacit_route', arguments: { triggerId, decision: 'accept', role: 'investigator',
+      title: '复核企业单据变化', reason: '新单据或新版本已入库，接续原结论。' }, reason: '已有确切复核请求，且受影响结论仍是当前版本。' })
+  }
   const activeGrant = (repository.latest(caseId, caseId)?.value as { mandateId?: string })?.mandateId
   const consideredSources = new Set<string>()
   let boundSources: Set<string> | undefined
@@ -157,7 +172,8 @@ export function delegationActions(repository: DomainRepository, eventId: string,
   const repair = (repository.latest(caseId, caseId)?.value as { caseScopeRepair?: CaseScopeRepairReceipt } | undefined)?.caseScopeRepair
   const scopeRepair = history.slice(goal.index).some(item => item.id === repair?.blockedRequestRevisionId) ? repair : undefined
   const revalidation = revalidationItems(repository, caseId)
-  const authorized = handedOffReviews(history, goal.index)
+  const approvals = activeReviewHandoffs(repository, history, goal.index)
+  const authorized = approvals.flatMap(item => item.targets)
   const handoffIds = new Set(authorized.map(target => target.revisionId))
   const targets = revalidation.filter(item => (mentioned.has(item.revisionId) || observedTargets.has(item.revisionId)
     || item.revisionId === scopeRepair?.targetRevisionId || handoffIds.has(item.revisionId))
@@ -181,8 +197,8 @@ export function delegationActions(repository: DomainRepository, eventId: string,
   }
   if (actionEventId && authorized.length) {
     const plan = revalidationHandoff(repository, caseId, revalidation)
-    const receipts = new Map(history.slice(goal.index).flatMap(item =>
-      (reviewHandoffTargets(item) ?? []).map(target => [domainDigest(target), item.id] as const)))
+    const receipts = new Map(approvals.flatMap(({ receipt, targets }) =>
+      targets.map(target => [domainDigest(target), receipt.id] as const)))
     const reviews = readyHandoffReviews(plan, handoffEvent ?? authorized)
       .filter(target => !nextActions.some(item => item.tool === 'tacit_advance' && item.arguments.targetRevisionId === target.revisionId))
       .map(target => ({ tool: 'tacit_advance', arguments: { eventId: actionEventId, action: 'revalidate', targetRevisionId: target.revisionId,

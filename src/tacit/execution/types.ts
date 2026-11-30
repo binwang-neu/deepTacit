@@ -18,6 +18,10 @@ export interface Material {
   images: { hash: string; locator: string; relationshipId?: string }[];
   /** Immutable official-source provenance; never contains authentication material. */
   remote?: { version: 1; provider: 'feishu'; chatId: string; messageId: string; resourceMessageId?: string; resourceKey?: string };
+  enterprise?: { connector: import('../../enterprise/contracts.ts').ConnectorId; rootId: string; record?: {
+    id: string; kind: import('../../enterprise/contracts.ts').RecordKind; project: string; version: string; revision: number;
+    updatedAt: string; relations: import('../../enterprise/contracts.ts').RecordBody['relations'];
+  } };
   historical?: boolean; supersededBy?: string[];
   parserVersion?: number;
   /** Tool-derived media evidence; never changes the original investigation input snapshot. */

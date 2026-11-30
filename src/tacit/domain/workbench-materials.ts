@@ -1,3 +1,4 @@
+import { enterpriseSourceReadable } from './enterprise-grants.ts'
 /** Browser-only reading of saved material. Never records model receipts or fetches external links. */
 import { escape as e } from '../page.ts'
 import { safeText } from '../data-policy.ts'
@@ -10,11 +11,12 @@ import { currentDelegation } from './delegation.ts'
 import { sourceCategories, type SourceCategory } from '../platform-navigation.ts'
 import { uiIcon } from './conversation-icons.ts'
 import { KV } from '../../kv.ts'
-import { viewUrl } from './workbench-view.ts'
+import { viewUrl, workbenchDrawerParent } from './workbench-view.ts'
 const categoryInfo = {
   local: ['file', '文件夹、单个文件和内嵌附件'],
   links: ['link', '网页、视频和材料中引用的网址'],
   feishu: ['chat', '会话消息、转发内容和附件'],
+  enterprise: ['inbox', '按已授权 OA、ERP 连接查看单据'],
   other: ['inbox', '粘贴的文字、人工补充及其他记录'],
 } as const
 
@@ -30,7 +32,8 @@ function materialCategories(materials: Material[]) {
   const direct = new Map<string, SourceCategory>()
   for (const material of materials) {
     const paths = material.paths ?? []
-    if (material.remote?.provider === 'feishu' || paths.some(path => locatorCategory(path) === 'feishu')) direct.set(material.id, 'feishu')
+    if (material.enterprise) direct.set(material.id, 'enterprise')
+    else if (material.remote?.provider === 'feishu' || paths.some(path => locatorCategory(path) === 'feishu')) direct.set(material.id, 'feishu')
     else if (material.kind === 'remote' || paths.some(path => locatorCategory(path) === 'links' || /[/\\]media-imports[/\\][a-f0-9]{64}[/\\]/.test(path))
       || material.regions?.some(region => region.locator === 'url-reference')) direct.set(material.id, 'links')
     else if (paths.some(path => locatorCategory(path) === 'local' || !/^[a-z][\w+.-]*:/i.test(path))) direct.set(material.id, 'local')
@@ -105,29 +108,30 @@ function feishuChatMaterials(rows: DomainRevision[], inputs: string[], subscribe
 }
 
 export function savedMaterials(repository: DomainRepository, caseId: string, params: URLSearchParams,
-  controls: { local?: () => string; feishu?: (chat: string) => string; settings?: () => string; reception?: (chat: string, name: string) => string; reparse?: (revision: DomainRevision) => string } = {}): string {
+  controls: { enterprise?: (connector: string | null) => string; local?: () => string; feishu?: (chat: string) => string; settings?: () => string; reception?: (chat: string, name: string) => string; reparse?: (revision: DomainRevision) => string } = {}): string {
   const rows = repository.revisions(caseId, 'material')
+    .filter(row => (row.value as Material).kind !== 'enterprise_scope' && enterpriseSourceReadable(repository, caseId, row.objectId))
   const latest = new Map(rows.map(revision => [revision.objectId, revision]))
   const materials = [...latest.values()]
   const categories = materialCategories(materials.map(row => row.value as Material))
   const query = (params.get('q') ?? '').trim().slice(0, 500)
   const selected = params.get('source')
   const exact = selected?.startsWith('rev-') ? repository.revision(selected) : undefined
-  let chosen = exact?.caseId === caseId && exact.kind === 'material' ? exact : latest.get(selected ?? '')
+  let chosen = exact?.caseId === caseId && exact.kind === 'material' && (exact.value as Material).kind !== 'enterprise_scope' && enterpriseSourceReadable(repository, caseId, exact.objectId) ? exact : latest.get(selected ?? '')
   const requestedCategory = params.get('sourceCategory') as SourceCategory | null
   const category = requestedCategory ?? (chosen && categories.get((chosen.value as Material).id))
   const categoryUrl = (key: SourceCategory) => viewUrl(caseId, 'materials', { sourceCategory: key })
-  const back = '<a class="wb-source-back" href="' + e(viewUrl(caseId, 'materials')) + '">← 全部信息源</a>'
+  const back = workbenchDrawerParent(viewUrl(caseId, 'materials'), '全部信息源')
   const inputs = currentDelegation(repository, caseId)?.value.sourceInputs ?? []
   const needsChatIndex = !category || category === 'feishu'
   const chats = needsChatIndex ? feishuChatMaterials(rows, inputs, observations(repository, caseId).map(item => item.value.chatId)) : new Map<string, Map<string, DomainRevision>>()
   const chatMaterials = new Set([...chats.values()].flatMap(entries => [...entries.keys()]))
   const currentInCategory = (row: DomainRevision, key: SourceCategory) => {
     const material = row.value as Material
-    return categories.get(material.id) === key && !(key === 'links' && material.supersededBy?.length)
+    return categories.get(material.id) === key && !((key === 'links' || key === 'enterprise') && material.supersededBy?.length)
   }
   if (!category && !params.has('q') && !params.has('page')) {
-    const cards = (Object.keys(sourceCategories) as SourceCategory[]).map(key => {
+    const cards = (Object.keys(sourceCategories) as SourceCategory[]).filter(key => key !== 'enterprise' || controls.enterprise || materials.some(row => currentInCategory(row, key))).map(key => {
       const count = key === 'feishu' ? chatMaterials.size : materials.filter(row => currentInCategory(row, key)).length
       const [icon, description] = categoryInfo[key]
       return '<a href="' + e(categoryUrl(key)) + '" class="wb-source-category">' + uiIcon(icon) +
@@ -160,7 +164,7 @@ export function savedMaterials(repository: DomainRepository, caseId: string, par
       return '<section class="wb-source-index">' + back + '<h2>飞书会话</h2>' + (cards.length && controls.reception ? '<p class="meta">群消息仅作资料收集，@ 机器人也不会触发回复或工单。接收方式对使用该机器人的所有事项生效。</p>' : '') + '<nav aria-label="按飞书会话查看材料">' + cards.join('') +
         '</nav>' + (cards.length ? '' : '<p>本事项还没有飞书会话。</p>') + '<p>' + feishuConnectionEntry(caseId) + '</p></section>'
     }
-    backLink = '<a class="wb-source-back" href="' + e(categoryUrl('feishu')) + '">← 全部飞书会话</a>'
+    backLink = workbenchDrawerParent(categoryUrl('feishu'), '飞书会话')
     const entries = chats.get(chat)
     if (!entries) return backLink + '<p role="alert">本事项没有这个飞书会话。</p>'
     group = [...entries.values()]
@@ -170,12 +174,24 @@ export function savedMaterials(repository: DomainRepository, caseId: string, par
   } else if (chosen && category && categories.get((chosen.value as Material).id) !== category) {
     chosen = undefined
   }
+  const connection = category === 'enterprise' ? params.get('sourceConnection') ?? (chosen?.value as Material | undefined)?.enterprise?.connector ?? null : null
+  if (category === 'enterprise') {
+    const view = controls.enterprise?.(connection) ?? '<h2>企业系统</h2><p>本事项尚无企业来源。</p>'
+    if (!connection) return back + view
+    group = group.filter(row => (row.value as Material).enterprise?.connector === connection)
+    if (chosen && (chosen.value as Material).enterprise?.connector !== connection) chosen = undefined
+    backLink = '<a class="wb-source-back" href="' + e(categoryUrl('enterprise')) + '">← 企业系统</a>' + view
+    title = '连接材料'
+  }
   const matches = group.filter(row => (row.value as Material).title.toLowerCase().includes(query.toLowerCase()))
   const page = Math.min(Math.max(0, Math.floor(Number(params.get('page')) || 0)), Math.max(0, Math.ceil(matches.length / 20) - 1))
   const filters: Record<string, string> = category ? { sourceCategory: category } : {}
   if (chat) filters.sourceChat = chat
+  if (connection) filters.sourceConnection = connection
   if (query) filters.q = query
   const links = (p: number) => viewUrl(caseId, 'materials', { ...filters, page: String(p) })
+  if (chosen && category) backLink = workbenchDrawerParent(page || query ? links(page) : viewUrl(caseId, 'materials', filters),
+    chat ? '群材料' : sourceCategories[category])
   const names = category === 'feishu' ? [] : [...new Set(inputs.filter(input => locatorCategory(input) === category).map(input => safeText(input)))]
   let context = names.length ? '<details class="wb-source-origins"><summary>委托中指定的来源 · ' + names.length + '</summary><ul>' +
     names.map(name => '<li>' + e(name) + '</li>').join('') + '</ul></details>' : ''
@@ -213,12 +229,15 @@ export function savedMaterials(repository: DomainRepository, caseId: string, par
     const regions = material.regions.slice(Math.max(0, index - 1), Math.max(0, index - 1) + 8)
     const image = ['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(material.kind.toLowerCase())
       ? '<figure><img class="wb-original-image" alt="' + e(material.title) + '的固定原图" src="/tacit/api/material?' + e(new URLSearchParams({ case: caseId, revision: chosen.id, display: 'image' })) + '"><figcaption class="muted">固定原图，仅供人工核对。打开图片不会调用模型或新增AI读取凭据，文字识读也不证明连线和全部细节已核验。</figcaption></figure>' : ''
+    const enterprise = material.enterprise?.record
+    const provenance = enterprise ? '<p class="meta">' + e([enterprise.id, enterprise.project, enterprise.version,
+      '修订 ' + enterprise.revision, '来源更新时间 ' + enterprise.updatedAt, '采集时间 ' + material.importedAt].join(' · ')) + '</p>' : ''
     const parents = (material.parents ?? []).flatMap(parent => {
       const archive = parent.locator?.startsWith('zip:')
       const original = archive ? (group.find(row => row.objectId === parent.sourceId) ?? latest.get(parent.sourceId))
         : category === 'feishu' ? rows.find(row => row.objectId === parent.sourceId && (row.value as Material).remote?.chatId === chat) : undefined
       if (!original) return []
-      return ['<a href="' + e(viewUrl(caseId, 'materials', { ...(group.includes(original) || !archive ? filters : {}), source: original.id,
+      return ['<a class="button secondary" href="' + e(viewUrl(caseId, 'materials', { ...(group.includes(original) || !archive ? filters : {}), source: original.id,
         ...(!archive && parent.locator ? { region: parent.locator.split('/')[0]!.replace(/^message:/, '') } : {}) })) +
         '#material-preview">' + (archive ? '查看所在 ZIP 原件' : '查看附件所在飞书消息') + '</a>' +
         (archive ? ' <small>' + e(safeText(parent.locator.slice(4))) + '</small>' : '')]
@@ -230,20 +249,26 @@ export function savedMaterials(repository: DomainRepository, caseId: string, par
           '#material-preview">' + e(safeText(entry.name)) + ' →</a> · ' + e((child.value as Material).regions.length + ' 个文字片段')
           : e(safeText(entry.name)) + ' · 见解析记录') + '</li>'
       }).join('') + '</ul></section>' : ''
-    preview = '<article id="material-preview"><h2>' + e(material.title) + '</h2><p class="muted">以下是已保存的文字或候选识读片段。你浏览本页不会调用 AI，也不会计作 AI 已核读。</p>' + image +
+    const regionPreview = (region: Material['regions'][number]) => {
+      const label = enterprise && (region.locator === 'record' ? '单据标识' : region.locator.startsWith('relation:') ? '关联单据' : region.text.split('：', 1)[0])
+      const text = label && region.locator.startsWith('field:') ? region.text.slice(label.length + 1) : region.text
+      return '<section class="wb-source-region"><h3>' + (label ? e(label) : e(region.locator ?? region.id) + ' <small>' + e(region.id) + '</small>') + '</h3><p>'
+        + e(safeText(text.slice(0, 8000))) + '</p>' + (text.length > 8000 ? '<p class="muted">此片段仅显示前8000字符；请下载固定原件查看完整内容。</p>' : '') + '</section>'
+    }
+    preview = '<article id="material-preview"><h2>' + e(material.title) + '</h2><p class="muted">以下是已保存的文字或候选识读片段。你浏览本页不会调用 AI，也不会计作 AI 已核读。</p>' + image + provenance +
       (parents.length ? '<p>' + parents.join(' · ') + '</p>' : '') + entries + (controls.reparse?.(chosen) ?? '') +
       (material.warnings?.length ? '<details><summary>解析限制与警告 · ' + material.warnings.length + '</summary>' + material.warnings.map(warning => '<p class="notice">' + e(safeText(warning)) + '</p>').join('') + '</details>' : '') +
-      (regions.map(region => '<section class="wb-source-region"><h3>' + e(region.locator ?? region.id) + ' <small>' + e(region.id) + '</small></h3><p>' + e(safeText(region.text.slice(0, 8000))) + '</p>' + (region.text.length > 8000 ? '<p class="muted">此片段仅显示前8000字符；请下载固定原件查看完整内容。</p>' : '') + '</section>').join('') || (entries ? '' : '<p>没有可显示的文字。图片、图形或无法解析内容请下载原件核对，不能据此当作已理解。</p>')) +
+      (regions.map(regionPreview).join('') || (entries ? '' : '<p>没有可显示的文字。图片、图形或无法解析内容请下载原件核对，不能据此当作已理解。</p>')) +
       '<p class="muted">显示选定位置附近最多8个片段，不代表全文已覆盖。</p><a class="button secondary" href="/tacit/api/material?' + e(new URLSearchParams({ case: caseId, revision: chosen.id })) + '">下载固定原件</a></article>'
     if (noBody(material)) preview = '<article id="material-preview"><h2>' + e(material.title) + '</h2><p>' + e(noBody(material)) + '</p>' +
       '<a class="button secondary" href="/tacit/api/material?' + e(new URLSearchParams({ case: caseId, revision: chosen.id })) + '">下载本次访问记录</a></article>'
   }
   return heading + preview + context + (category === 'local' ? controls.local?.() ?? '' : category === 'feishu' ? (chat === 'unassigned' ? '' : controls.feishu?.(chat!) ?? '') : '') + '<article id="saved-materials"><h2>已保存材料 <span class="count">' + group.length + '</span></h2>' +
-    '<form method="get" action="/tacit/workbench" class="wb-search" data-source-search>' + (chat ? '<input type="hidden" name="sourceChat" value="' + e(chat) + '">' : '') + (category ? '<input type="hidden" name="sourceCategory" value="' + e(category) + '">' : '') + '<input type="hidden" name="case" value="' + e(caseId) + '"><input type="hidden" name="view" value="materials"><label>按材料名称查找<input name="q" value="' + e(query) + '" maxlength="500" placeholder="例如：聊天、生产、图片"></label><button class="secondary" type="submit">查找材料</button></form>' +
+    '<form method="get" action="/tacit/workbench" class="wb-search" data-source-search>' + (connection ? '<input type="hidden" name="sourceConnection" value="' + e(connection) + '">' : '') + (chat ? '<input type="hidden" name="sourceChat" value="' + e(chat) + '">' : '') + (category ? '<input type="hidden" name="sourceCategory" value="' + e(category) + '">' : '') + '<input type="hidden" name="case" value="' + e(caseId) + '"><input type="hidden" name="view" value="materials"><label>按材料名称查找<input name="q" value="' + e(query) + '" maxlength="500" placeholder="例如：聊天、生产、图片"></label><button class="secondary" type="submit">查找材料</button></form>' +
     (matches.slice(page * 20, (page + 1) * 20).map(revision => {
       const material = revision.value as Material
-      return '<div class="wb-material-row"><div><strong>' + e(material.title) + '</strong><p class="meta">' + (noBody(material) || ((material.kind === 'remote' ? '网页正文' : e(material.kind)) + ' · ' + material.regions.length + ' 个文字片段 · ' +
-        (material.coverage === 'complete' ? '解析范围完整，不代表已核读' : material.coverage === 'partial' ? '部分可解析，仍有缺口' : '解析范围需核对'))) + ((material as { historical?: boolean }).historical ? ' · 历史材料' : '') + '</p></div><a href="' + e(viewUrl(caseId, 'materials', { ...filters, page: String(page), source: revision.objectId })) + '#material-preview">' + (noBody(material) ? '查看访问记录' : '查看文字与原件') + ' →</a></div>'
+      return '<div class="wb-material-row"><div><strong>' + e(material.title) + '</strong><p class="meta">' + (noBody(material) || ((material.kind === 'remote' ? '网页正文' : material.enterprise ? '企业单据' : e(material.kind)) + ' · ' + material.regions.length + ' 个文字片段 · ' +
+        (material.coverage === 'complete' ? '解析范围完整，不代表已核读' : material.coverage === 'partial' ? '部分可解析，仍有缺口' : '解析范围需核对'))) + ((material as { historical?: boolean }).historical ? ' · 历史材料' : '') + '</p></div><a class="button secondary" href="' + e(viewUrl(caseId, 'materials', { ...filters, page: String(page), source: revision.objectId })) + '#material-preview">' + (noBody(material) ? '查看访问记录' : '查看文字与原件') + ' →</a></div>'
     }).join('') || '<p class="wb-empty">' + (query ? '没有名称匹配的材料。请换个关键词，或清空搜索查看全部。' : chat ? '此会话暂无已保存材料。' : '此类别暂无已保存材料。') + '</p>') +
-    '<div class="wb-actions">' + (page > 0 ? '<a href="' + e(links(page - 1)) + '#saved-materials">上一页</a>' : '') + '<span class="muted">第 ' + (page + 1) + ' 页 · 匹配 ' + matches.length + ' 份，每页最多20份</span>' + (matches.length > (page + 1) * 20 ? '<a href="' + e(links(page + 1)) + '#saved-materials">下一页</a>' : '') + '</div></article>'
+    '<div class="wb-actions">' + (page > 0 ? '<a class="button secondary" href="' + e(links(page - 1)) + '#saved-materials">上一页</a>' : '') + '<span class="muted">第 ' + (page + 1) + ' 页 · 匹配 ' + matches.length + ' 份，每页最多20份</span>' + (matches.length > (page + 1) * 20 ? '<a class="button secondary" href="' + e(links(page + 1)) + '#saved-materials">下一页</a>' : '') + '</div></article>'
 }

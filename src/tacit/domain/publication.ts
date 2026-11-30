@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { graphItems } from '../work-graph/contracts.ts'
 import { type Output } from '../execution/types.ts'
 import { type DomainRepository, domainDigest } from './repository.ts'
-import type { DomainRevision } from './contracts.ts'
+import { unchangedRevalidation, type DomainRevision } from './contracts.ts'
 import { revisionChanges } from './impact.ts'
 
 export const ClaimCheckSchema = z.object({ group: z.enum(['matters', 'knowledge', 'artifacts', 'answers', 'graph']), key: z.string().min(1).max(160),
@@ -39,6 +39,7 @@ export function publication(repository: DomainRepository, caseId: string, candid
   const candidate = repository.revision(candidateId)
   if (!candidate || candidate.caseId !== caseId || candidate.kind !== 'candidate' || repository.latest(caseId, candidate.objectId)?.id !== candidateId
     || candidate.inputSnapshot !== snapshot) throw new Error('Cannot publish missing, superseded or stale candidate')
+  if (unchangedRevalidation(candidate)) throw new Error('A no-change review receipt does not publish a new business result')
   if (revisionChanges(repository, caseId, candidateId).length) throw new Error('Candidate has unresolved evidence changes')
   const verification = repository.latest(caseId, 'verification-' + candidateId)
   const value = verification?.value as { verdict?: string; candidateRevisionId?: string; checks?: ClaimCheck[] } | undefined

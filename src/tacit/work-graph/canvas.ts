@@ -8,6 +8,9 @@ import type { WorkObject } from './contracts.ts'
 import type { workGraph } from './repository.ts'
 
 export type GraphView = ReturnType<typeof workGraph>
+type CanvasProjection = Pick<GraphView, 'caseId' | 'asOf' | 'historical'> & {
+  items: (DomainRevision & Pick<GraphView['items'][number], 'machineVerified' | 'expertConfirmation'>)[]
+}
 export interface CanvasEvidence extends Citation {
   materialRevisionId: string | null; sourceHash: string | null; locator: string | null; context: string; role: 'support' | 'counter'
 }
@@ -27,9 +30,9 @@ export interface WorkCanvas {
 const kind = { work_trace: 'trace', work_event: 'event', work_decision: 'decision', work_relation: 'relation', knowledge: 'knowledge', material: 'material' } as const
 export const relationLabels: Record<string, string> = { participates: '参与', produces: '产出', depends_on: '依赖', supports: '支持',
   contradicts: '反驳', corrects: '更正', replaces: '替代', verifies: '验证', precedes: '先后（非因果）', possibly_same: '可能同一对象' }
-const MAX_NODES = 160
+const MAX_NODES = 1000
 
-export function workCanvas(repository: DomainRepository, graph: GraphView): WorkCanvas {
+export function workCanvas(repository: DomainRepository, graph: CanvasProjection): WorkCanvas {
   const revisions = repository.revisions(graph.caseId).filter(r => r.at <= graph.asOf)
   const byId = new Map(revisions.map(r => [r.id, r])), latest = new Map(revisions.map(r => [r.objectId, r]))
   const dependencies = revisionDependencies(revisions)
@@ -80,7 +83,10 @@ export function workCanvas(repository: DomainRepository, graph: GraphView): Work
     if (nodes.has(id)) return nodes.get(id)
     const revision = byId.get(id)
     if (!revision || !(revision.kind in kind)) { warnings.add('有关系端点在当前案件和历史时点中不可解析，未补造节点。'); return }
-    if (nodes.size >= MAX_NODES) { warnings.add('本页证据子图达到160个节点的显示上限；请按业务轨迹缩小范围或分页查看，当前不是全量图谱。'); return }
+    if (nodes.size >= MAX_NODES) {
+      warnings.add(`本页证据子图最多显示 ${MAX_NODES} 个节点，超出的节点及其连线未显示。`)
+      return
+    }
     const result = record(revision); nodes.set(id, result); return result
   }
   const edge = (from: string, to: string, label: string, type: CanvasEdge['type'], owner: CanvasRecord, id?: string) => {

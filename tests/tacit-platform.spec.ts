@@ -341,10 +341,13 @@ test('work graph API and forms preserve Harness admission, role, CSRF and readon
     const reopened = await f.request('/tacit/workbench?case=graph-c&view=work&graphView=list&selected=' + trace.id + '&scale=0.55')
     expect(reopened.status).toBe(200)
     const reopenedDocument = new JSDOM(reopened.body).window.document
-    expect(reopenedDocument.querySelector('[data-work-explorer]')?.getAttribute('data-mode')).toBe('list')
-    expect(reopenedDocument.querySelector('[data-work-panel]:not([hidden]) h3')?.textContent).toBe('合成轨迹')
+    expect(reopenedDocument.querySelector('[data-work-explorer]')).toBeNull()
+    expect(reopenedDocument.querySelector('#work-record h3')?.textContent).toBe('合成轨迹')
+    const overview = new JSDOM((await f.request('/tacit/workbench?case=graph-c&view=overview')).body).window.document
+    expect(overview.querySelector('[data-output-graph="knowledge"] [data-node="' + trace.id + '"]')).not.toBeNull()
     expect((await f.request('/tacit/workbench?case=graph-c&view=work&selected=a&selected=b')).status).toBe(400)
     const page = new JSDOM((await f.request('/tacit/workbench?case=graph-c&view=work')).body).window.document
+    expect(page.querySelector('[data-work-explorer]')).toBeNull()
     const form = page.querySelector<HTMLFormElement>('form[action="/tacit/work-graph/tasks"]')!
     expect(form).not.toBeNull()
     const fields = new URLSearchParams([...form.querySelectorAll<HTMLInputElement>('input[type="hidden"]')].map(input => [input.name, input.value]))
@@ -400,6 +403,39 @@ test.each([401, 403] as const)('desktop writes still require Harness admission (
   } finally { f.close() }
 })
 
+test('decision tables improve the reading view of the bound revision without changing evidence or verification', async () => {
+  const f = fixture()
+  try {
+    const caseId = 'decision-pilot'
+    const write = (objectId: string, kind: import('../src/tacit/domain/contracts.ts').ObjectKind, value: unknown, expectedRevision = 0) =>
+      f.repository.write({ key: objectId + expectedRevision, caseId, objectId, kind, expectedRevision, inputSnapshot: 'fixture',
+        actor: 'fixture', origin: 'user', value })
+    write(caseId, 'case', { title: '判断表试点', objective: '核对样例条件', scope: '' })
+    const finding: Finding = { key: 'review', title: '原知识标题', statement: '保留适用条件的原表述。', kind: 'rule', scope: { process: '测试', product: '', stage: '', node: '', batch: '', sopVersion: '' },
+      citations: [], counterEvidence: [], uncertainty: '业务样例待核验。', relation: 'new', relatedKey: '', verification: 'candidate' }
+    const original = write('rule', 'knowledge', finding)
+    writeFileSync(join(f.root, 'knowledge-decision-tables.json'), JSON.stringify({ caseId, tables: [{ revisionId: original.id,
+      title: '什么情况下可以继续？', summary: '只有比对通过才可继续。', scope: '只适用于测试版本。', rows: [
+        { when: '比对通过', judgment: '可以继续', next: '记录依据' }, { when: '缺少记录', judgment: '无法判定', next: '<补充材料>' },
+      ] }] }))
+    const overview = new JSDOM((await f.request('/tacit/workbench?case=' + caseId)).body).window.document
+    const card = overview.querySelector('[data-knowledge-state=pending]')!
+    expect(card.querySelector('h3')?.textContent).toBe('什么情况下可以继续？')
+    expect(card.getAttribute('data-knowledge-search')).toContain(finding.title)
+    const detail = async (revisionId: string) => new JSDOM((await f.request('/tacit/workbench?case=' + caseId + '&view=work&panel=1&selected=' + revisionId)).body).window.document
+    const page = await detail(original.id)
+    expect(page.querySelector('table caption')?.textContent).toBe('判断表')
+    expect(page.querySelectorAll('tbody tr')).toHaveLength(2)
+    expect(page.querySelector('tbody')?.textContent).toContain('<补充材料>')
+    expect(page.querySelector('#knowledge-detail .eyebrow')?.textContent).toContain('待核验')
+    expect(page.querySelector('#knowledge-detail')?.textContent).toContain(finding.statement)
+    expect(f.repository.revision(original.id)?.value).toEqual(finding)
+    const updated = write('rule', 'knowledge', { ...finding, title: '更新后的知识' }, 1)
+    expect((await detail(updated.id)).querySelector('.dt-knowledge-decision')).toBeNull()
+    expect((await detail(original.id)).querySelector('.dt-knowledge-decision')).toBeNull()
+  } finally { f.close() }
+})
+
 test('partially supported knowledge shows only its own active questions and accepts an inline answer', async () => {
   const f = fixture()
   try {
@@ -432,6 +468,10 @@ test('partially supported knowledge shows only its own active questions and acce
     const before = f.repository.revisions(caseId).length
     const panel = new JSDOM((await get()).body).window.document
     const supplement = panel.querySelector('#knowledge-detail #knowledge-supplement')!
+    expect(panel.querySelector('#knowledge-detail')?.textContent).not.toContain('在工作图谱中查看')
+    const oldLink = new JSDOM((await f.request(detail.pathname + detail.search + '&graphView=canvas')).body).window.document
+    expect(oldLink.querySelector('#knowledge-detail')?.textContent).toContain(finding.title)
+    expect(oldLink.querySelector('[data-work-explorer]')).toBeNull()
     expect(supplement.textContent).toContain('尚未找到正式批准的例外。')
     expect(supplement.textContent).toContain(question.question)
     expect(supplement.textContent).not.toMatch(/其他知识的问题|另一份成果里的同名知识/)
@@ -473,7 +513,7 @@ test('the workbench and protected JSON API accept exact-version human answers, p
     expect(refreshed.body).toContain('&lt;script&gt;不要执行&lt;/script&gt;')
     expect(refreshed.body).not.toContain('<script>')
     expect(refreshed.body).toContain('已收到补充')
-    const back = new JSDOM(refreshed.body).window.document.querySelector('.wb-review-back')
+    const back = new JSDOM(refreshed.body).window.document.querySelector('[data-tacit-drawer-parent="成果复核"]')
     expect(back?.getAttribute('href')).toBe('/tacit/workbench?case=production&view=results#change-impact')
     const listed = JSON.parse((await f.request('/tacit/api/questions?case=production')).body)
     expect(listed.questions[0].answer.origin).toBe('user')
@@ -494,7 +534,14 @@ test('the workbench and protected JSON API accept exact-version human answers, p
     const reviewRefresh = impactPage.querySelector<HTMLFormElement>('#change-impact > .wb-review-actions form[data-tacit-refresh-progress]')!
     expect(reviewRefresh.method).toBe('get')
     expect(reviewRefresh.querySelector('button[type=submit]')?.textContent).toBe('刷新复核进度')
-    const prepareLink = impactPage.querySelector<HTMLAnchorElement>('#change-impact a.button')!.getAttribute('href')!
+    const originalResult = impactPage.querySelector<HTMLAnchorElement>('#change-impact .wb-revalidation-item .wb-actions a.button.secondary[href$="#output"]')
+    expect(originalResult?.textContent).toBe('查看原结果与依据')
+    expect(new URL(originalResult!.href, 'http://local').searchParams.get('result')).toBe(f.repository.latest('production', 'candidate')!.id)
+    const originalPanel = new URL(originalResult!.href, 'http://local')
+    originalPanel.searchParams.set('panel', '1')
+    expect(new JSDOM((await f.request(originalPanel.pathname + originalPanel.search)).body).window.document
+      .querySelector('[data-tacit-drawer-parent="成果复核"]')?.getAttribute('href')).toBe('/tacit/workbench?case=production&view=results#change-impact')
+    const prepareLink = impactPage.querySelector<HTMLAnchorElement>('#change-impact a.button[href$="#work-revalidation"]')!.getAttribute('href')!
     const preparedResponse = await f.request(prepareLink)
     expect(preparedResponse.status).toBe(200)
     const preparedPage = new JSDOM(preparedResponse.body).window.document
@@ -507,7 +554,9 @@ test('the workbench and protected JSON API accept exact-version human answers, p
     const panel = new JSDOM((await f.request(untrustedLink.pathname + untrustedLink.search)).body).window.document
     expect(panel.querySelector('main[data-tacit-detail-view=work] > #work-revalidation button[type=submit]')?.textContent).toBe('提交此项复核（调用 AI）')
     expect(panel.querySelector('main')?.children).toHaveLength(1)
-    const outcomes = await f.request('/tacit/api/outcomes?case=production')
+    const download = impactPage.querySelector<HTMLAnchorElement>('#outcome-assurance a.button.secondary[download="deeptacit-outcomes.json"]')
+    expect(download?.getAttribute('href')).toBe('/tacit/api/outcomes?case=production')
+    const outcomes = await f.request(download!.getAttribute('href')!)
     expect(outcomes.status).toBe(200)
     expect(JSON.parse(outcomes.body).items[0]).toMatchObject({ needsRevalidation: true, publication: { publishable: false }, expert: { confirmed: false } })
     expect((await f.request('/tacit/api/outcomes?case=production')).body).toBe(outcomes.body)
@@ -1025,11 +1074,51 @@ test('investigation progress groups completed and ended tasks under a closed his
     expect(response.status).toBe(200)
     const page = new JSDOM(response.body).window.document
     const progress = page.querySelector('#investigation-progress')!
+    const results = [...progress.querySelectorAll('a')].find(link => link.textContent === '查看已有结果')
+    expect(results?.getAttribute('href')).toBe('/tacit/workbench?case=' + caseId + '&view=results')
     const history = progress.querySelector<HTMLDetailsElement>('#investigation-history')!
     expect(history.open).toBe(false)
     expect(history.querySelector('summary')?.textContent).toBe('历史详情 · 2 条')
     expect([...progress.querySelectorAll(':scope > .wb-task .meta')].map(item => item.textContent)).toEqual(statuses.slice(0, 5).map(status => 'fixture-' + status))
     expect([...history.querySelectorAll('.wb-task .meta')].map(item => item.textContent)).toEqual(['fixture-completed', 'fixture-ended'])
+  } finally { f.close() }
+})
+
+test('workbench session details expose case-bound progress, with the DSH link under technical details', async () => {
+  const f = fixture({ roles: ['viewer'] })
+  try {
+    const { caseId } = f.commands.delegate({ key: 'session-detail', expectedRevision: 0, actor: 'human', message: '调查合成材料' })
+    const { caseId: other } = f.commands.delegate({ key: 'other-detail', expectedRevision: 0, actor: 'human', message: '另一个事项' })
+    const ticketId = 'session-ticket', assignmentId = 'session-assignment', sessionId = 'session-worker'
+    const at = '2026-11-26T06:15:00Z'
+    f.store.tickets.save({ id: ticketId, title: '合成调查任务', createdAt: at, updatedAt: at, origin: { triggerId: 'task-trigger', triggerIds: ['task-trigger'] },
+      assignments: [{ id: assignmentId, state: 'running', createdAt: at, report: { state: 'blocked', summary: '尚未取得文档阅读权限。', at } }] } as Parameters<typeof f.store.tickets.save>[0])
+    const binding = { caseId, ticketId, assignmentId, sessionId, role: 'investigator', mandateId: 'fixture-mandate' }
+    f.store.db.prepare('INSERT INTO tacit_task_binding VALUES(?,?,?,?,?)').run(ticketId, assignmentId, sessionId, caseId, JSON.stringify(binding))
+    const before = f.store.db.prepare('SELECT COUNT(*) n FROM tacit_revision').get()!.n
+    const progress = '/tacit/workbench?case=' + caseId + '&view=progress'
+    const progressPage = new JSDOM((await f.request(progress + '&panel=1')).body).window.document
+    const link = progressPage.querySelector<HTMLAnchorElement>('[data-tacit-task="session-ticket"] [data-tacit-session-detail]')!
+    const entry = link.getAttribute('href')!
+    expect(entry).toBe(progress + '&session=' + sessionId)
+    expect(link.hasAttribute('target')).toBe(false)
+    const response = await f.request(entry + '&panel=1')
+    expect(response.status).toBe(200)
+    const document = new JSDOM(response.body).window.document
+    expect(document.querySelector('main')?.dataset.tacitDetailSession).toBe(sessionId)
+    expect(document.querySelector('#work-session-heading')?.textContent).toBe('合成调查任务')
+    expect(document.querySelector('.wb-session-detail > section')?.textContent).toContain('尚未取得文档阅读权限')
+    expect(document.querySelector('.wb-session-timeline')?.textContent).toContain('执行者已提交进度汇报')
+    expect(document.querySelector('details')?.open).toBe(false)
+    const nativeLink = document.querySelector('details a.button.secondary[data-tacit-session]')
+    expect(nativeLink?.textContent).toContain('在 DSH 中打开完整会话')
+    expect(nativeLink?.getAttribute('target')).toBe('_top')
+    expect(document.querySelector('form')).toBeNull()
+    const wrongCase = await f.request(entry.replace(caseId, other) + '&panel=1')
+    expect(wrongCase.body).toContain('会话不可用')
+    expect(wrongCase.body).not.toContain('尚未取得文档阅读权限')
+    expect(wrongCase.body).not.toContain('data-tacit-session=')
+    expect(f.store.db.prepare('SELECT COUNT(*) n FROM tacit_revision').get()!.n).toBe(before)
   } finally { f.close() }
 })
 

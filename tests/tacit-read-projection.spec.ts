@@ -73,6 +73,27 @@ test('same connection writes, rollbacks and external commits invalidate scoped r
   } finally { external.close(); f.close() }
 })
 
+test('evidence impact is reused across unrelated ledger writes and refreshed for committed evidence changes', () => {
+  const f = fixture(), external = new DatabaseSync(f.store.path)
+  try {
+    f.write('a', 'A')
+    const initial = caseImpact(f.repo, 'a')
+    f.store.db.prepare("INSERT INTO tacit_domain_meta VALUES('ledger-change','unrelated')").run()
+    expect(caseImpact(f.repo, 'a')).toBe(initial)
+    expect(() => f.store.atomic(() => {
+      f.write('a', 'Temporary')
+      expect(caseImpact(f.repo, 'a')).not.toBe(initial)
+      throw Error('rollback')
+    })).toThrow('rollback')
+    expect(caseImpact(f.repo, 'a')).toBe(initial)
+    const written = f.write('a', 'Committed')
+    const updated = caseImpact(f.repo, 'a')
+    expect(updated).not.toBe(initial)
+    external.prepare('UPDATE tacit_revision SET value=json_set(value,\'$.value.title\',?) WHERE id=?').run('External correction', written.id)
+    expect(caseImpact(f.repo, 'a').objects).toContainEqual(expect.objectContaining({ title: 'External correction' }))
+  } finally { external.close(); f.close() }
+})
+
 test('material fingerprints are reused per source set without changing digests or retaining stale writes', async () => {
   const { materialSnapshot, materialSetSnapshot } = await import('../src/tacit/domain/materials.ts')
   const f = fixture()
@@ -89,5 +110,31 @@ test('material fingerprints are reused per source set without changing digests o
       f.repo.write({ key: 'changed', caseId: 'a', objectId: 'source', kind: 'material', expectedRevision: 1, inputSnapshot: 'test', origin: 'user', actor: 'human', value: { ...material, hash: 'changed' } })
       expect(materialSnapshot(f.repo, 'a', ['source', 'other'])).not.toBe(first)
     })
+  } finally { f.close() }
+})
+
+test('batch source checks retain derived-source, task-scope and parent revocation rules', () => {
+  const f = fixture()
+  try {
+    const parent = f.repo.authorize({ id: 'parent', caseId: 'a', objective: '核读材料', sourceIds: ['root-a', 'root-b'],
+      operations: ['read'], budgetId: 'budget', actor: 'human', active: true })
+    const child = f.repo.authorize({ ...parent, id: 'child', parentId: parent.id })
+    for (const [caseId, id, parentIds] of [
+      ['a', 'derived-a', ['root-a']], ['a', 'derived-b', ['root-b']], ['a', 'cycle', ['cycle']],
+      ['a', 'nested', ['cycle', 'derived-a']], ['b', 'foreign', ['root-a']],
+    ] as const) {
+      f.repo.write({ key: id, caseId, objectId: id, kind: 'material', expectedRevision: 0, inputSnapshot: 'test',
+        origin: 'user', actor: 'human', value: { id, parents: parentIds.map(sourceId => ({ sourceId })) } })
+    }
+    const ids = ['root-a', 'root-b', 'derived-a', 'derived-b', 'cycle', 'nested', 'foreign']
+    const roots = ['derived-a']
+    const single = ids.filter(id => f.repo.sourceAllowed(child.id, id, new Set(), roots))
+    const mandate = vi.spyOn(f.repo, 'mandate')
+    expect(ids.filter(f.repo.sourceScope(child.id, roots))).toEqual(['derived-a', 'nested'])
+    expect(single).toEqual(['derived-a', 'nested'])
+    expect(mandate.mock.calls.map(([id]) => id)).toEqual(['child', 'parent'])
+    expect(ids.filter(f.repo.sourceScope(child.id, []))).toEqual([])
+    f.repo.revoke(parent.id)
+    expect(ids.filter(f.repo.sourceScope(child.id))).toEqual([])
   } finally { f.close() }
 })

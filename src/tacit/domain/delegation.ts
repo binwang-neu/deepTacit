@@ -1,3 +1,4 @@
+import { enterpriseGrants, enterpriseSourceReadable } from './enterprise-grants.ts'
 import { assertCaseRunning } from './case-control-state.ts'
 import { localSourceStatus } from './local-sources.ts'
 import { DEFAULT_CASE_TITLE, initializeCaseName } from './case-naming.ts'
@@ -5,6 +6,7 @@ import { DEFAULT_CASE_TITLE, initializeCaseName } from './case-naming.ts'
 import { z } from 'zod'
 import type { Runtime } from '../../app/runtime.ts'
 import type { DomainCommands } from './commands.ts'
+import type { DomainRevision } from './contracts.ts'
 import { domainDigest, type DomainRepository } from './repository.ts'
 import type { BudgetLedger } from './budget.ts'
 import { DEFAULT_BUDGET } from '../execution/types.ts'
@@ -17,7 +19,7 @@ import { revisionChanges } from './impact.ts'
 import { delegationSkillProgress } from './delegation-skill-progress.ts'
 import { hasSimulatedGaps, type TrialGapHandling } from '../skills/gap-handling.ts'
 import type { CaseScopeRepairReceipt } from './task-actions.ts'
-import { handedOffReviews, readyHandoffReviews, revalidationHandoff, reviewHandoffTargets, unassignedHandoffReviews } from './revalidation-handoff.ts'
+import { activeReviewHandoffs, authorizedReviewNote, readyHandoffReviews, requestHandedOffReview, revalidationHandoff, reviewHandoffMandate, reviewHandoffTargets, unassignedHandoffReviews } from './revalidation-handoff.ts'
 
 const id = z.string().min(1).max(200), text = z.string().trim().min(1).max(8000)
 // Native textarea submissions use CRLF. Normalize transport syntax before
@@ -115,7 +117,9 @@ export function submitDelegation(runtime: Runtime, repository: DomainRepository,
     if (!ledger.get(budgetId)) ledger.configure({ id: budgetId, caseId, mode: 'meter-only', maxCalls: DEFAULT_BUDGET.maxCalls,
       maxInputTokens: DEFAULT_BUDGET.maxTokens, maxOutputTokens: DEFAULT_BUDGET.maxTokens, maxTotalTokens: DEFAULT_BUDGET.maxTokens })
     const mandateId = 'delegation-mandate-' + domainDigest([caseId, input.key])
-    repository.authorize({ id: mandateId, caseId, objective: input.message, sourceIds: oldMandate?.sourceIds ?? [], ...(!oldMandate?.sourceIds.length ? { coordinationOnly: true as const } : {}),
+    const enterprise = enterpriseGrants(repository, caseId).filter(grant => grant.value.active).map(grant => grant.value.rootId)
+    const sourceIds = [...new Set([...(oldMandate?.sourceIds ?? []).filter(id => enterpriseSourceReadable(repository, caseId, id)), ...enterprise])]
+    repository.authorize({ id: mandateId, caseId, objective: input.message, sourceIds, ...(!sourceIds.length ? { coordinationOnly: true as const } : {}),
       operations: ['read', 'propose', 'verify'], budgetId, actor: input.actor, active: true })
     const observationInputs = input.observe ? delegationSources(input.message, input.source) : []
     if (observationInputs.some(source => !/^feishu(?:-chat)?:oc_[A-Za-z0-9_-]+:om_[A-Za-z0-9_-]+$/.test(source)) || input.observe && !observationInputs.length)
@@ -166,15 +170,17 @@ export function handoffDelegatedRevalidation(repository: DomainRepository, raw: 
       || !repository.mandate(current.value.mandateId)?.active || repository.store.settings().paused)
       throw new Error('当前事项无法交给主 Agent 复核，请检查委托、授权和运行状态。')
     const goal = delegationGoal(repository, caseId)!
-    const authorized = handedOffReviews(repository.revisions(caseId), goal.index)
+    const authorized = activeReviewHandoffs(repository, repository.revisions(caseId), goal.index).flatMap(item => item.targets)
     const targets = unassignedHandoffReviews(revalidationHandoff(repository, caseId), authorized)
-    if (!targets.length || domainDigest([goal.revision.id, targets]) !== digest)
+    if (!targets.length || domainDigest([goal.revision.id, mandate.id, targets]) !== digest)
       throw new Error('受影响范围已变化，请刷新清单后重新确认。')
     const message = '请复核当前受影响的业务结果（' + targets.length + ' 项）。先核读变化原文，按确切修订安排复核。只有缺少事实或授权时再问我。'
-    return repository.write({ key: 'revalidation-handoff-message:' + digest, caseId, objectId: 'review-handoff-' + digest,
+    const receipt = repository.write({ key: 'revalidation-handoff-message:' + digest, caseId, objectId: 'review-handoff-' + digest,
       kind: 'delegation_message', expectedRevision: 0, inputSnapshot: current.revision.id, actor, origin: 'user',
       value: { schema: 'deeptacit.delegation-message.v1', role: 'user', text: message, sources: [], action: 'revalidation_handoff', targets },
       event: { kind: 'delegation.submitted', mandateId: mandate.id, source: 'user', actor, summary: message } })
+    repository.queueReviewDispatch(caseId)
+    return receipt
   })
 }
 
@@ -324,11 +330,15 @@ export async function advanceDelegation(commands: DomainCommands, repository: Do
     input.action === 'message' ? input.message : undefined, ...(repairedRequest ? [repairedRequest] : [])])
   const priorMessage = repository.latest(caseId, 'message-' + key)
   if (priorMessage) return { replayed: true, messageRevisionId: priorMessage.id }
+  let handoffReceipt: DomainRevision | undefined
   if (input.handoffRevisionId) {
     const currentHistory = repository.revisions(caseId).slice(delegationGoal(repository, caseId)!.index)
-    const authorized = reviewHandoffTargets(currentHistory.find(item => item.id === input.handoffRevisionId))
-    if (!authorized || !readyHandoffReviews(revalidationHandoff(repository, caseId), authorized).some(item => item.revisionId === input.targetRevisionId))
+    const receipt = currentHistory.find(item => item.id === input.handoffRevisionId)
+    const authorized = reviewHandoffTargets(receipt)
+    if (!receipt || !reviewHandoffMandate(repository, receipt) || !authorized
+      || !readyHandoffReviews(revalidationHandoff(repository, caseId), authorized).some(item => item.revisionId === input.targetRevisionId))
       throw new Error('该复核已派发、范围已变化，或有同一成果的复核正在进行。请读取最新复核进度。')
+    handoffReceipt = receipt
   }
   let result: unknown
   if (input.action === 'investigate') {
@@ -340,7 +350,10 @@ export async function advanceDelegation(commands: DomainCommands, repository: Do
           throw new Error('委托在材料准备期间已变化；保留原件，停止新的派单')
       } })
   } else if (input.action === 'revalidate') {
-    result = commands.requestWorkTask({ key, caseId, actor, expectedRevision: caseRevision.revision, purpose: 'build_work_graph', revalidationRevisionId: input.targetRevisionId, note: '依据当前授权的变化材料，定向复核此确切原对象；保留原key、scope、owner与历史，通过独立核验后才更新结论。' })
+    const request = (approvalId?: string) => commands.requestWorkTask({ key, caseId, actor, expectedRevision: caseRevision.revision, purpose: 'build_work_graph',
+      revalidationRevisionId: input.targetRevisionId, note: authorizedReviewNote }, approvalId)
+    result = handoffReceipt ? requestHandedOffReview(repository, handoffReceipt, request) : request()
+    if (!result) throw new Error('复核所需的材料或预算已超出原交办授权，请核对权限。')
   } else if (input.action === 'author') {
     if (!input.skill) throw new Error('缺少编制输入')
     result = commands.requestSkill({ ...input.skill, deliveryPolicy: input.skill!.deliveryPolicy ?? EVIDENCE_DELIVERY_POLICY, key, caseId, actor }, 'agent')

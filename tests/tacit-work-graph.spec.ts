@@ -758,7 +758,7 @@ test('impact links prepare an escaped exact-revision form without creating event
     const before = f.repository.revisions('c').length, effects = f.effects.length
     const list = new JSDOM(revalidationSection(f.repository, 'c')).window.document
     expect(list.querySelector('img')).toBeNull(); expect(list.body.textContent).toContain('保留未知')
-    const link = list.querySelector<HTMLAnchorElement>('a.button')!.getAttribute('href')!
+    const link = list.querySelector<HTMLAnchorElement>('a.button[href$="#work-revalidation"]')!.getAttribute('href')!
     expect(workspaceTarget(link)).toBe(link)
     const params = new URL(link, 'http://local').searchParams
     expect(params.get('recheck')).toBe(rule.id)

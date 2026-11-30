@@ -16,9 +16,9 @@ export const materialSnapshot = (repository: DomainRepository, caseId: string, s
     materialSetSnapshot(caseMaterials(repository, caseId), sourceIds))
 
 /** Membership in a source subtree; authorization and task scope are checked independently. */
-export function withinSourceRoots(sourceId: string, roots: readonly string[], parents: (id: string) => readonly string[], seen = new Set<string>()): boolean {
+export function withinSourceRoots(sourceId: string, roots: readonly string[] | ReadonlySet<string>, parents: (id: string) => readonly string[], seen = new Set<string>()): boolean {
   if (seen.has(sourceId)) return false
-  if (roots.includes(sourceId)) return true
+  if ('has' in roots ? roots.has(sourceId) : roots.includes(sourceId)) return true
   seen.add(sourceId)
   return parents(sourceId).some(parent => withinSourceRoots(parent, roots, parents, seen))
 }

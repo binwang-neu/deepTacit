@@ -1,10 +1,22 @@
 /** Exact server-owned revalidation handoff. This contains context, never a second task lifecycle. */
-import type { DomainRevision, TacitDomainEvent } from './contracts.ts'
+import { unchangedRevalidation, type DomainRevision, type TacitDomainEvent } from './contracts.ts'
 import { domainDigest, type DomainRepository } from './repository.ts'
 import { materialSnapshot } from './materials.ts'
 import { revisionChanges } from './impact.ts'
 import { caseImpact } from './impact.ts'
 import { observationAcquisition } from './observations.ts'
+
+export function revalidationChangeDigest(changes: ReturnType<typeof revisionChanges>) {
+  return domainDigest(changes.map(change => domainDigest(change)).sort())
+}
+
+export function unchangedRevalidationCurrent(repository: DomainRepository, candidate: DomainRevision) {
+  const receipt = unchangedRevalidation(candidate)
+  if (!receipt) return true
+  const target = repository.revision(receipt.targetRevisionId)
+  return !!target && target.caseId === candidate.caseId && repository.latest(target.caseId, target.objectId)?.id === target.id
+    && revalidationChangeDigest(revisionChanges(repository, target.caseId, target.id)) === receipt.changeDigest
+}
 
 export function revalidationContext(repository: DomainRepository, event: TacitDomainEvent) {
   if (event.kind !== 'investigation.requested') return undefined
@@ -41,12 +53,17 @@ export function revalidationContext(repository: DomainRepository, event: TacitDo
   const acquired = ownerIndex < 0 ? [] : mandate.sourceIds.filter(id => (firstMaterials.get(id) ?? -1) > ownerIndex)
   const retainedSources = workRequest?.continuation?.revalidationSourceIds
   const sourceIds = [...new Set([...originalSources, ...(retainedSources ?? (!observationSourceIds.length ? acquired : [])), ...observationSourceIds])].sort()
-  if (sourceIds.some(id => !repository.sourceAllowed(mandate.id, id))) throw new Error('Revalidation owner exceeds authorized material scope')
+  if (!sourceIds.every(repository.sourceScope(mandate.id))) throw new Error('Revalidation owner exceeds authorized material scope')
+  const enterpriseCauseId = request?.kind === 'artifact' && request.origin === 'agent' && request.actor === 'enterprise-source'
+    && request.objectId.startsWith('enterprise-recheck-') ? (request.value as { enterpriseCauseId?: string }).enterpriseCauseId : undefined
+  const enterpriseCause = enterpriseCauseId ? repository.revision(enterpriseCauseId) : undefined
+  const enterpriseSourceId = enterpriseCause?.caseId === event.caseId && enterpriseCause.kind === 'material'
+    && repository.sourceAllowed(mandate.id, enterpriseCause.objectId, new Set(), sourceIds) ? enterpriseCause.objectId : undefined
   const referenced = new Set([...observationMaterials, ...dependencies.map(item => item.dependsOn), ...changes.flatMap(item => [item.causeId, ...item.path])])
   const scope = (target.value as { scope?: unknown }).scope
   return { schema: 'deeptacit.revalidation-handoff.v1', purpose, target, owner: owner ?? null, originalOwner: originalOwner ?? null,
     current: repository.latest(event.caseId, target.objectId)?.id === target.id,
-    matterId: value?.matterId ?? originalOwner?.objectId ?? event.objectId, sourceIds, observationSourceIds,
+    matterId: value?.matterId ?? originalOwner?.objectId ?? event.objectId, sourceIds, observationSourceIds, enterpriseSourceId,
     componentIdentity: { objectId: target.objectId, kind: target.kind,
       key: (target.value as { key?: string }).key, ...(scope !== undefined ? { scope } : {}), expectedRevision: target.revision },
     dependencies, changes, context: revisions.filter(item => referenced.has(item.id)),
@@ -64,7 +81,7 @@ export function revalidationVerificationContext(repository: DomainRepository, ev
   const input = revalidationContext(repository, cause)
   if (!input || input.target.id !== targetId) throw new Error('Candidate does not match the exact revalidation target')
   const value = proposed.value as { componentRevisionIds?: string[]; graphRevisionIds?: string[]; inputSourceIds?: string[]; matterId?: string }
-  if (value.matterId !== input.matterId || value.inputSourceIds?.some(id => !repository.sourceAllowed(event.mandateId, id)))
+  if (value.matterId !== input.matterId || value.inputSourceIds && !value.inputSourceIds.every(repository.sourceScope(event.mandateId)))
     throw new Error('Candidate revalidation scope differs from its authorization')
   const components = [...value.componentRevisionIds ?? [], ...value.graphRevisionIds ?? []].map(id => repository.revision(id))
   if (components.some(item => !item || item.caseId !== event.caseId)) throw new Error('Invalid revalidation component lineage')
@@ -82,12 +99,14 @@ export function revalidationVerificationContext(repository: DomainRepository, ev
     dependencies, changes, revisions: revisions.filter(item => referenced.has(item.id)),
     states: revisions.filter(item => revisionIds.has(item.id)).map(item => ({ revisionId: item.id,
       current: latest.get(item.objectId) === item.id, affected: changes.some(change => change.revisionId === item.id) })) }
-  return { ...input, owner: input.originalOwner, proposed, components, proposedContext,
+  const unchanged = unchangedRevalidation(proposed)
+  return { ...input, owner: input.originalOwner, proposed, components, proposedContext, unchanged,
     notice: 'Compare the exact original target and owner with the assigned proposed revision and its components (objectId, key, scope, numeric revisions and input snapshots). dependencies/changes/revisions describe the ORIGINAL target; proposedContext separately describes the NEW proposal and components with their actual dependency edges, change causes and current states. A correction label does not prove a dependency was removed. Original target being superseded is expected; judge the assigned new candidate. These are server records, not evidence of business facts or independent source reads. Preserve unknown facts and read originals in your own Session.' }
 }
 
 export function revalidationRequest(repository: DomainRepository, revision: DomainRevision) {
-  if (revision.kind !== 'case') return undefined
+  if (revision.kind !== 'case' && !(revision.kind === 'artifact' && revision.origin === 'agent' && revision.actor === 'enterprise-source'
+    && revision.objectId.startsWith('enterprise-recheck-'))) return undefined
   const id = (revision.value as { workRequest?: { revalidationRevisionId?: string } }).workRequest?.revalidationRevisionId
   if (!id || !repository.event('evt-' + domainDigest([revision.id, 'investigation.requested']))) return undefined
   const target = id && repository.revision(id)
@@ -135,7 +154,7 @@ export function reviewableRevalidationCandidate(repository: DomainRepository, ca
 
 /** Same evidence gate for dispatch planning and an independent verification handoff. */
 export function verificationEvidenceCurrent(repository: DomainRepository, candidate: DomainRevision, sourceIds: readonly string[]) {
-  return candidate.inputSnapshot === materialSnapshot(repository, candidate.caseId, sourceIds) &&
+  return unchangedRevalidationCurrent(repository, candidate) && candidate.inputSnapshot === materialSnapshot(repository, candidate.caseId, sourceIds) &&
     (!revisionChanges(repository, candidate.caseId, candidate.id).length || reviewableRevalidationCandidate(repository, candidate))
 }
 

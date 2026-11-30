@@ -14,10 +14,11 @@ export const WorkTaskCommand = z.object({ key: z.string().min(1).max(160), caseI
   retryFromResultId: z.string().min(1).max(200).optional(),
   refinementRevisionId: z.string().min(1).max(200).optional(),
 }).strict()
-export function requestWorkTask(repository: DomainRepository, raw: unknown, continuation?: { ticketId: string; matterId: string; revalidationSourceIds?: string[] }) {
+export function requestWorkTask(repository: DomainRepository, raw: unknown, continuation?: { ticketId: string; matterId: string; revalidationSourceIds?: string[] },
+  reviewApprovalId?: string) {
   const input = WorkTaskCommand.parse(raw)
   repository.assertWritable()
-  return repository.toolWrite(input.caseId, 'work-task:' + input.key, input, () => {
+  return repository.toolWrite(input.caseId, 'work-task:' + input.key, reviewApprovalId ? { input, reviewApprovalId } : input, () => {
     assertCaseRunning(repository, input.caseId)
     const current = repository.latest(input.caseId, input.caseId), value = current?.value as { mandateId?: string; objective?: string } | undefined
     const parent = repository.mandate(value?.mandateId ?? '')
@@ -26,7 +27,17 @@ export function requestWorkTask(repository: DomainRepository, raw: unknown, cont
     if (input.sourceIds?.some(id => !repository.sourceAllowed(parent.id, id))) throw new Error('Task sources exceed current authorization')
     if (continuation?.revalidationSourceIds && (!input.revalidationRevisionId ||
       continuation.revalidationSourceIds.some(id => !repository.sourceAllowed(parent.id, id)))) throw new Error('Revalidation continuation exceeds current authorization')
-    const sources = input.sourceIds ? [...new Set(input.sourceIds)].sort() : parent.sourceIds
+    let sources = input.sourceIds ? [...new Set(input.sourceIds)].sort() : parent.sourceIds
+    if (reviewApprovalId) {
+      const approval = repository.mandate(reviewApprovalId)
+      if (!input.revalidationRevisionId || !approval?.active || approval.caseId !== input.caseId || approval.budgetId !== parent.budgetId)
+        throw new Error('Revalidation owner exceeds authorized material scope')
+      if (approval.id !== parent.id) {
+        const inApproval = repository.sourceScope(approval.id), inCurrent = repository.sourceScope(parent.id)
+        sources = [...new Set([...parent.sourceIds.filter(inApproval), ...approval.sourceIds.filter(inCurrent)])].sort()
+        if (!sources.length) throw new Error('Revalidation owner exceeds authorized material scope')
+      }
+    }
     if (input.revalidationRevisionId && input.refinementRevisionId) throw new Error('Choose revalidation or refinement, not both')
     const refinement = input.refinementRevisionId ? repository.revision(input.refinementRevisionId) : undefined
     if (input.refinementRevisionId && (input.purpose !== 'investigation' || refinement?.caseId !== input.caseId || refinement.kind !== 'knowledge'
@@ -43,7 +54,8 @@ export function requestWorkTask(repository: DomainRepository, raw: unknown, cont
     const fixedScope = continuation?.revalidationSourceIds
     const snapshot = materialSnapshot(repository, input.caseId, fixedScope ?? sources)
     const requestIdentity = target ? domainDigest([refinement ? 'refinement-handoff.v1' : 'revalidation-handoff.v1', target.revisionId, snapshot, input.note,
-      target.paths.map(path => path.causeId).sort(), fixedScope ? ['retained-scope', fixedScope] : parent.sourceIds.slice().sort()]) : undefined
+      target.paths.map(path => path.causeId).sort(), fixedScope ? ['retained-scope', fixedScope] : sources.slice().sort(),
+      ...(reviewApprovalId ? [['review-approval', reviewApprovalId]] : [])]) : undefined
     // Fresh form keys must not create duplicate investigation work for identical input.
     const duplicate = requestIdentity && repository.revisions(input.caseId).findLast(item => item.kind === 'case'
       && (item.value as { workRequest?: { identity?: string } }).workRequest?.identity === requestIdentity
@@ -59,7 +71,8 @@ export function requestWorkTask(repository: DomainRepository, raw: unknown, cont
       ? [refinement ? ['定向深化当前知识：' + target.revisionId, '保持原事项、知识key、范围及原owner对象，在确切数字CAS上新增论证修订。',
         '使用tacit_revalidation读取已绑定目标、owner及依赖；仅补充推理依据、前提、替代解释、反例与适用边界，再由独立Session核验。旧支持/失败记录保留。'].join('\n') : revalidationObjective(target), input.purpose, input.note, guidance]
       : [input.purpose, input.note, guidance, value?.objective ?? '']).join('\n').slice(0, 8000)
-    repository.authorize({ id: mandateId, parentId: parent.id, caseId: input.caseId, sourceIds: sources,
+    repository.authorize({ id: mandateId, parentId: parent.id,
+      ...(reviewApprovalId && reviewApprovalId !== parent.id ? { reviewApprovalId } : {}), caseId: input.caseId, sourceIds: sources,
       operations: ['read', 'propose', 'verify'], budgetId: parent.budgetId, actor: input.actor, objective, active: true })
     return repository.write({ key: 'work-task:' + input.key, caseId: input.caseId, objectId: input.caseId, kind: 'case',
       expectedRevision: input.expectedRevision, inputSnapshot: snapshot, actor: input.actor, origin: 'user',

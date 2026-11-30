@@ -2,7 +2,7 @@
 import { z } from 'zod'
 import { OutputSchema } from '../execution/types.ts'
 import { safeText } from '../data-policy.ts'
-import type { DomainToolContext, DomainRevision } from './contracts.ts'
+import { unchangedRevalidation, type DomainToolContext, type DomainRevision } from './contracts.ts'
 import { domainDigest, type DomainRepository } from './repository.ts'
 import { handoffPage } from './handoff.ts'
 export const PROPOSAL_REPAIR_POLICY = 'deeptacit.proposal-checkpoint-policy.v1'
@@ -23,14 +23,15 @@ export function proposalCheckpoint(repository: DomainRepository, binding: Pick<D
   return { revision, value }
 }
 export function proposalTarget(repository: DomainRepository, binding: DomainToolContext) {
-  const candidates = repository.revisions(binding.caseId).filter(r => r.kind === 'candidate' && (r.value as { matterId?: string }).matterId === binding.matterId)
+  const candidates = repository.revisions(binding.caseId).filter(r => r.kind === 'candidate' && !unchangedRevalidation(r) && (r.value as { matterId?: string }).matterId === binding.matterId)
   const current = candidates.at(-1)
   return { objectId: current?.objectId ?? 'candidate-' + domainDigest([binding.caseId, binding.matterId]), expectedRevision: current?.revision ?? 0,
     kind: 'candidate', notice: 'Candidate identity is separate from case/matter identity. Revalidation must use its exact assigned owner.' }
 }
 export function assertProposalTarget(repository: DomainRepository, binding: DomainToolContext, input: ProposalInput) {
   const old = repository.latest(binding.caseId, input.objectId)
-  if (input.objectId.startsWith('proposal-checkpoint-') || old && (old.kind !== 'candidate' || (old.value as { matterId?: string }).matterId !== binding.matterId))
+  if (input.objectId.startsWith('proposal-checkpoint-') || input.objectId.startsWith('revalidation-unchanged-')
+    || old && (old.kind !== 'candidate' || (old.value as { matterId?: string }).matterId !== binding.matterId))
     throw new Error('候选提交目标不正确（Object kind cannot change or candidate outside assigned matter）。' + JSON.stringify({
       path: '/objectId', actualKind: old?.kind ?? 'reserved_checkpoint_namespace', submission: proposalTarget(repository, binding), correction: '使用独立候选对象，不修改事项、原件或其他事项成果。仅修正提交目标与对应CAS。' }))
 }

@@ -1,6 +1,6 @@
 /** Shared script-free status presentation. All strings are escaped; no material/model HTML is accepted. */
 import type { WorkbenchActivity } from './domain/workbench-activity.ts'
-import { platformLink, WORKBENCH } from './platform-navigation.ts'
+import { workbenchSessionTarget, WORKBENCH } from './platform-navigation.ts'
 export interface WorkbenchStatus {
   caseId: string; title: string; description: string; tone: string; configured: boolean
   revalidationCount: number; revalidationDescription?: string; needsRevalidation: boolean; activities: WorkbenchActivity[]
@@ -9,13 +9,15 @@ export interface WorkbenchStatus {
     recoveryTasks?: { sessionId: string; title: string }[] }
   hasSkills?: boolean
   canContinue?: boolean
+  reviewDispatchAction?: 'recovery'
   lastActivityAt?: string
 }
 const escape = (value: unknown) => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
-const states = { running: '进行中', pending: '已排队', waiting: '等待处理', completed: '已完成', failed: '执行失败', stopped: '已停止', ended: '已结束' }
+export const workbenchActivityStates = { running: '进行中', pending: '已排队', waiting: '等待处理', completed: '已完成', failed: '执行失败', stopped: '已停止', ended: '已结束' }
+const states = workbenchActivityStates
 const formatTime = (at: string | number) => new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(at))
 const elapsed = (at: string, now: number) => { const seconds = Math.max(0, Math.floor((now - Date.parse(at)) / 1000)); return seconds < 60 ? seconds + ' 秒' : seconds < 3600 ? Math.floor(seconds / 60) + ' 分 ' + seconds % 60 + ' 秒' : Math.floor(seconds / 3600) + ' 小时 ' + Math.floor(seconds % 3600 / 60) + ' 分' }
-function renderVerificationProgress(item: WorkbenchActivity): string {
+export function renderVerificationProgress(item: WorkbenchActivity): string {
   const p = item.verificationProgress
   if (!p) return ''
   const [label, count] = p.procedure.total ? ['规程核验', p.procedure] as const : ['规则核验', p.rules] as const
@@ -28,15 +30,18 @@ function renderVerificationProgress(item: WorkbenchActivity): string {
     '<p>规则 ' + p.rules.saved + '/' + p.rules.total + (p.gaps.total ? ' · 缺口 ' + p.gaps.saved + '/' + p.gaps.total : '') + '</p>' +
     '<p class="dt-verification-note">' + note + '</p></div>'
 }
+export function workbenchSessionLink(caseId: string, sessionId: string, label = '查看会话详情 →'): string {
+  return '<a class="button secondary" data-tacit-drawer="会话详情" data-tacit-session-detail href="' + escape(workbenchSessionTarget(caseId, sessionId)) + '">' + escape(label) + '</a>'
+}
 /** Opens a current server-validated form. Read-only status polling never resumes execution. */
 function continuationLink(status: WorkbenchStatus): string {
   if (!status.canContinue) return ''
   return '<p class="wb-actions"><a class="button" data-tacit-drawer="修复与续跑" href="' + escape(WORKBENCH + '?' + new URLSearchParams({ case: status.caseId, view: 'progress' }) + '#delegation-continuation') + '">检查原因并继续 →</a></p>'
 }
-function revalidationSummaryLink(status: WorkbenchStatus): string {
+function revalidationSummaryLink(status: WorkbenchStatus, compactOverview = false): string {
   if (!status.needsRevalidation) return ''
   const url = WORKBENCH + '?' + new URLSearchParams({ case: status.caseId, view: 'results' }) + '#change-impact'
-  return '<a class="dt-work-revalidation-link" data-tacit-drawer="成果待复核" href="' + escape(url) + '">成果待复核' +
+  return '<a class="dt-work-revalidation-link' + (compactOverview ? '' : ' button secondary compact') + '" data-tacit-drawer="成果待复核" href="' + escape(url) + '">成果待复核' +
     (status.revalidationCount ? ' · ' + status.revalidationCount + ' 项' : '') + ' ↗</a>'
 }
 export function renderWorkbenchStatus(status: WorkbenchStatus, now = Date.now()): string {
@@ -45,7 +50,7 @@ export function renderWorkbenchStatus(status: WorkbenchStatus, now = Date.now())
   return '<section class="wb-status ' + e(status.tone) + '" aria-label="当前处理状态" data-tacit-live-status><strong class="wb-status-title">' +
     (status.tone === 'running' ? '<span class="wb-status-spinner" aria-hidden="true"></span>' : '') + e(status.title) + '</strong><p>' + e(status.description) + '</p>' +
     (status.activities.length ? '<ul class="wb-activities" aria-label="任务活动">' + status.activities.map(item => {
-      const link = item.sessionId ? '<a data-tacit-session="' + e(item.sessionId) + '" target="_top" href="' + e(platformLink(WORKBENCH + '?case=' + encodeURIComponent(status.caseId)) + '&tacitSession=' + encodeURIComponent(item.sessionId)) + '">查看会话详情 →</a>' : ''
+      const link = item.sessionId ? workbenchSessionLink(status.caseId, item.sessionId) : ''
       return '<li data-tacit-task="' + e(item.ticketId ?? 'coordinator') + '"><div class="wb-activity-heading"><b>' + e(item.title) + '</b><span class="meta">' + e(item.role) + ' · ' + states[item.state] + '</span></div>' +
         '<p>当前步骤：' + e(item.step) + (item.round ? '<span class="meta"> · ' + e(item.round) + '</span>' : '') + '</p>' +
         (item.lastAction ? '<p class="meta">' + e(item.lastAction) + '</p>' : '') +
@@ -61,9 +66,9 @@ export function renderWorkbenchStatus(status: WorkbenchStatus, now = Date.now())
       (history.terminalCount ? e(history.terminalCount) + ' 笔调用曾返回未完成或失败。' : '') +
       '这些记录不会撤销已完成任务或已保存成果。</p>' +
       (history.coordinatorSessionId ? '<p>主 Agent 等待恢复：后续任务派发前需核对其未知调用并明确授权继续；不影响已完成任务的结果。' +
-        '<a data-tacit-session="' + e(history.coordinatorSessionId) + '" target="_top" href="' + e(platformLink(WORKBENCH + '?case=' + encodeURIComponent(status.caseId)) + '&tacitSession=' + encodeURIComponent(history.coordinatorSessionId)) + '">查看主 Agent 会话 →</a></p>' : '') +
-      '<a href="' + e(diagnostics) + '">核对调用记录与费用 →</a></aside>' : '') +
-    (status.hasSkills ? '<p class="wb-skill-assurance">Skill 核验与发布单独记录，任务完成不代表验收通过。<a href="' + e(WORKBENCH + '?' + new URLSearchParams({ case: status.caseId, view: 'advanced' }) + '#business-skills') + '">查看 Skill 核验与发布状态 →</a></p>' : '') +
+        workbenchSessionLink(status.caseId, history.coordinatorSessionId, '查看协调会话详情 →') + '</p>' : '') +
+      '<a class="button secondary" href="' + e(diagnostics) + '">核对调用记录与费用 →</a></aside>' : '') +
+    (status.hasSkills ? '<p class="wb-skill-assurance">Skill 核验与发布单独记录，任务完成不代表验收通过。<a class="button secondary" href="' + e(WORKBENCH + '?' + new URLSearchParams({ case: status.caseId, view: 'advanced' }) + '#business-skills') + '">查看 Skill 核验与发布状态 →</a></p>' : '') +
     (!status.configured ? '<p>模型服务尚未配置。可以先保存事项和准备材料；AI 处理需管理员在运行管理中配置模型引用。</p>' : '') +
     continuationLink(status) +
     (revalidation ? '<aside class="wb-result-revalidation" aria-label="成果复核">' + revalidation +
@@ -83,6 +88,7 @@ export function isWorkbenchStatus(value: unknown): value is WorkbenchStatus {
     && (v.revalidationDescription === undefined || text(v.revalidationDescription, 500))
     && (v.hasSkills === undefined || typeof v.hasSkills === 'boolean')
     && (v.canContinue === undefined || typeof v.canContinue === 'boolean')
+    && (v.reviewDispatchAction === undefined || v.reviewDispatchAction === 'recovery')
     && time(v.lastActivityAt)
     && (h === undefined || !!h && typeof h === 'object' && !Array.isArray(h) && count(h.unknownCount) && count(h.authorizedUnknownCount)
       && h.authorizedUnknownCount <= h.unknownCount && count(h.terminalCount) && (h.coordinatorSessionId === undefined || text(h.coordinatorSessionId, 200) && !!h.coordinatorSessionId)
@@ -133,16 +139,18 @@ export function renderCurrentWorkStatus(status: WorkbenchStatus, now = Date.now(
   const count = p && (p.procedure.total ? p.procedure : p.rules)
   const label = p?.procedure.total ? '规程核验' : '规则核验'
   const title = running && active ? active.title : status.title
-  const details = '<a class="dt-work-detail" data-tacit-drawer="当前工作" href="' + escape(url) + '" title="查看工作记录' + recoveryNote + (latest ? ' · 最近活动：' + escape(formatTime(latest)) : '') + '">详情 ↗</a>'
+  const recoveryFirst = status.reviewDispatchAction === 'recovery'
+  const details = '<a class="dt-work-detail" data-tacit-drawer="当前工作" href="' + escape(url + (recoveryFirst ? '#model-recovery' : '')) + '" title="'
+    + (recoveryFirst ? '查看「继续工作」并核对主 Agent 调用' : '查看工作记录' + recoveryNote) + (latest ? ' · 最近活动：' + escape(formatTime(latest)) : '') + '">详情 ↗</a>'
   const c = status.caseControl
   const control = c ? '<button type="button" class="dt-case-control" title="' + caseControlLabel(c.phase) + '" aria-label="' + caseControlLabel(c.phase) + '" data-tacit-case-action="' + (c.phase === 'stopped' ? 'resume' : 'stop') + '" data-case-id="' + escape(status.caseId) + '" data-control-digest="' + escape(c.digest) + '" data-control-revision="' + c.revision + '" data-control-phase="' + c.phase + '" data-unknown-count="' + c.pendingUnknown + '"' + (!c.canControl || c.phase === 'stopping' || c.phase === 'active' && c.canStop === false ? ' disabled' : '') + '>' + renderCaseControlContent(c.phase) + '</button>' : ''
   return '<section class="dt-work-card dt-work-strip ' + escape(status.tone) + '" aria-label="当前处理状态" data-tacit-live-status data-tacit-compact-status>' +
     '<div class="dt-work-strip-heading"><div class="dt-work-heading"><span class="dt-work-dot" aria-hidden="true">' + renderCurrentWorkIcon(status) + '</span><h2>当前工作</h2><strong title="' + escape(title) + '">' + escape(title) + '</strong>' + details + '</div>' +
     '<div class="dt-work-strip-nav">' + control + '</div></div>' +
-    '<p class="dt-work-description" title="' + escape(description) + '">' + escape(description) + '</p>' +
+    '<p class="dt-work-description" title="' + escape(description) + '"' + (status.reviewDispatchAction ? ' data-tacit-review-dispatch-guide' : '') + '>' + escape(description) + '</p>' +
     (p && count ? '<div class="dt-work-progress-inline" data-tacit-verification-progress="' + escape(verification!.ticketId ?? verification!.sessionId ?? '') + '">' +
       '<span>' + label + ' <b>' + count.saved + '/' + count.total + '</b></span>' +
       (count.total ? '<progress max="' + count.total + '" value="' + count.saved + '" aria-label="' + label + '已保存" aria-valuetext="' + count.saved + '/' + count.total + ' 项已保存"></progress>' : '') +
       '<span class="dt-work-progress-state" title="规则 ' + p.rules.saved + '/' + p.rules.total + ' · 缺口 ' + p.gaps.saved + '/' + p.gaps.total + '">' + (p.submitted ? '完整核验已提交' : ['failed', 'stopped', 'ended'].includes(verification!.state) ? '进度保留 · 尚未最终提交' : '已保存 · 尚未最终提交') + '</span></div>' : '') +
-    revalidationSummaryLink(status) + '</section>'
+    revalidationSummaryLink(status, true) + '</section>'
 }

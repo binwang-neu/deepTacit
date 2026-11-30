@@ -85,6 +85,8 @@ pnpm tacit:release --state <新宿主状态目录> --mode check
 
 ## 架构与文档
 
+- [企业信息源试点安装与演示](docs/enterprise-source-pilot.md)
+
 - [可安装插件迭代 1 实施与验收记录](docs/deeptacit-plugin-iteration-1.md)
 - [插件迭代 2：Harness 凭据、身份、结构迁移与保留数据](docs/deeptacit-plugin-iteration-2.md)
 - [插件迭代 3：配置与运维体验](docs/deeptacit-plugin-iteration-3.md)

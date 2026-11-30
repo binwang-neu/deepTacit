@@ -6,6 +6,7 @@ import { workCanvas, type CanvasRecord, type GraphView, type CanvasEdge } from '
 import type { DomainRepository } from '../domain/repository.ts'
 import type { Material } from '../execution/types.ts'
 import { knowledgeGraphLaneLabel, knowledgeKindLabel } from '../knowledge-labels.ts'
+import { workGraph } from './repository.ts'
 
 const kinds = { trace: '业务轨迹', event: '工作事件', decision: '决策依据', relation: '关系记录', material: '材料' }
 const recordLabel = (record: CanvasRecord) => record.kind === 'knowledge' ? knowledgeKindLabel((record.revision.value as { kind?: unknown })?.kind) : kinds[record.kind]
@@ -35,13 +36,27 @@ function inspector(record: CanvasRecord, caseId: string, edge?: CanvasEdge): str
     '<h4>版本与生成身份</h4><dl>' + pair('修订', 'r' + r.revision) + pair('修订 ID', r.id) + pair('记录时间', r.at) + pair('生成身份', r.actor) + pair('来源类型', r.origin) + '</dl>' +
     (record.kind === 'material' ? '<dl>' + pair('内容摘要', value.hash) + pair('材料类型', value.kind) + pair('解析覆盖', value.coverage) + '</dl>' +
       (imageKinds.has(String(value.kind).toLowerCase()) ? '<figure><img loading="lazy" class="wg-original" alt="' + e(record.title) + '的固定原图" src="' + localSource(caseId, r.id, true) + '"><figcaption>固定原图；浏览不新增 AI 读取凭据。</figcaption></figure>' : '') +
-      '<a href="' + localSource(caseId, r.id) + '">打开该修订固定原件</a>' +
+      '<a class="button secondary" target="_blank" rel="noopener" href="' + localSource(caseId, r.id) + '">打开该修订固定原件</a>' +
       ((value as Material).regions ?? []).slice(0, 3).map(region => '<details><summary>保存片段 · ' + e(region.locator) + '</summary><p>' + e(region.text.slice(0, 2000)) + '</p>' + (region.text.length > 2000 ? '<p class="muted">显示前2000字符，请打开固定原件查看全文。</p>' : '') + '</details>').join('') : '') +
     '<h4>原文证据 <span class="count">' + record.evidence.length + '</span></h4>' +
     (record.evidence.map(citation => '<blockquote><p class="meta">' + (citation.role === 'counter' ? '反证 / 需要对照的材料' : '支持材料引用') + '</p><p>' + e(citation.quote) + '</p><p class="meta">' + e(citation.locator ?? citation.regionId) + ' · ' + e(citation.sourceId) + '</p>' +
-      (citation.materialRevisionId ? '<a href="' + localSource(caseId, citation.materialRevisionId) + '">打开引用时的固定原件</a><p class="meta">材料修订：' + e(citation.materialRevisionId) + '<br>内容摘要：' + e(citation.sourceHash) + '</p>' : '<p class="notice">确切材料版本缺失，不能用当前版本代替。</p>') +
+      (citation.materialRevisionId ? '<a class="button secondary" target="_blank" rel="noopener" href="' + localSource(caseId, citation.materialRevisionId) + '">打开引用时的固定原件</a><p class="meta">材料修订：' + e(citation.materialRevisionId) + '<br>内容摘要：' + e(citation.sourceHash) + '</p>' : '<p class="notice">确切材料版本缺失，不能用当前版本代替。</p>') +
       (citation.context ? '<details><summary>附近原文（固定版本片段）</summary><p>' + e(citation.context) + '</p></details>' : '') + '</blockquote>').join('') || '<p class="muted">没有附加原文引用；请核对来源或未知说明，不能据此视为事实已确认。</p>') +
     '<details><summary>完整记录字段</summary><pre>' + e(JSON.stringify(r.value, null, 2)) + '</pre></details>'
+}
+
+export function workRecordView(repository: DomainRepository, caseId: string, revisionId: string): string {
+  const revision = repository.revision(revisionId)
+  if (revision?.caseId === caseId) {
+    const graph = workGraph(repository, caseId, { object: revisionId, limit: 1 })
+    const canvas = workCanvas(repository, {
+      ...graph,
+      items: graph.items.length ? graph.items : [{ ...revision, machineVerified: false, expertConfirmation: false }],
+    })
+    const record = canvas.nodes.find(node => node.id === revisionId)
+    if (record) return '<article id="work-record"><h2>记录与依据</h2>' + inspector(record, caseId, canvas.edges.find(edge => edge.id === revisionId)) + '</article>'
+  }
+  return '<article id="work-record"><h2>记录与依据</h2><p>此链接未指向本事项中可查看的记录。可在事项总览的成果图谱中查找。</p></article>'
 }
 
 /** Existing business projection and inspector, rendered by the shared relation canvas. */
@@ -59,12 +74,12 @@ export function workCanvasView(repository: DomainRepository, graph: GraphView, p
       search: node.revision.objectId, meta: node.freshness === 'needs_revalidation' ? '依据变化 · 待复核' : basis[node.basis] + (node.kind === 'material' ? '' : node.machineVerified ? ' · 已独立核验' : ' · 待核验'),
       detail: inspector(node, graph.caseId) })),
     edges: canvas.edges.map(edge => ({ ...edge, detail: inspector(edge.record, graph.caseId, edge) })), warnings: canvas.warnings,
-  }, params, { id: 'work-explorer', compactControls: currentKnowledgeOnly, label: '工作上下文关系画布', lanes: ['业务轨迹', '工作事件', knowledgeGraphLaneLabel, '证据材料'],
+  }, params, { id: 'work-explorer', compactControls: currentKnowledgeOnly, label: '成果关系图谱', lanes: ['业务轨迹', '工作事件', knowledgeGraphLaneLabel, '证据材料'],
     help: '实线：业务关系记录，成立与否须核读证据和核验状态；虚线：归属、引用、依赖或原件来源映射。位置与远近不代表时间或因果。点击节点或连线核读依据；画布可滚动浏览。',
     href: extra => {
       const query = new URLSearchParams({ case: graph.caseId, view: 'work' })
       for (const key of ['trace', 'asOf', 'page']) if (params.get(key)) query.set(key, params.get(key)!)
       for (const [key, value] of Object.entries(extra)) query.set(key, value)
-      return '/tacit/workbench?' + query + '#work-explorer'
+      return '/tacit/workbench?' + query + '#work-record'
     } })
 }

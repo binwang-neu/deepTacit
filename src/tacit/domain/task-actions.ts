@@ -79,7 +79,8 @@ export function caseMaterialScopeRepair(repository: DomainRepository, caseId: st
       continue
     }
     const retained = new Set(next.sourceIds)
-    const missing = previous.sourceIds.filter(id => !retained.has(id) && !repository.sourceAllowed(next.id, id))
+    const allows = repository.sourceScope(next.id)
+    const missing = previous.sourceIds.filter(id => !retained.has(id) && !allows(id))
     if (!missing.length) continue
     const request = (after.value as { workRequest?: { continuation?: { ticketId: string } } }).workRequest
     const event = repository.event('evt-' + domainDigest([after.id, 'investigation.requested']))
@@ -90,7 +91,9 @@ export function caseMaterialScopeRepair(repository: DomainRepository, caseId: st
     }
     for (const id of missing) omitted.add(id)
   }
-  const restored = [...omitted].filter(id => !repository.sourceAllowed(mandate.id, id) && repository.latest(caseId, id)?.kind === 'material')
+  if (!omitted.size) return
+  const allows = repository.sourceScope(mandate.id)
+  const restored = [...omitted].filter(id => !allows(id) && repository.latest(caseId, id)?.kind === 'material')
   if (restored.length) return { current, mandate, restored }
 }
 
@@ -101,7 +104,8 @@ export function investigationScopeChange(repository: DomainRepository, binding: 
   const original = repository.mandate(binding.mandateId)
   if (!mandate?.active || !original?.active || !current || investigationHandoff(repository, binding.caseId, binding.ticketId)) return
   const previous = binding.sourceIds ?? original.sourceIds
-  if (previous.some(id => !repository.sourceAllowed(mandate.id, id))) return
+  const allows = repository.sourceScope(mandate.id)
+  if (!previous.every(allows)) return
   if (binding.revalidationRevisionId) {
     const target = repository.revision(binding.revalidationRevisionId)
     const snapshot = materialSnapshot(repository, binding.caseId, previous)
@@ -112,15 +116,20 @@ export function investigationScopeChange(repository: DomainRepository, binding: 
     for (const id of ids) {
       const source = repository.latest(binding.caseId, id)
       const replacements = source?.kind === 'material' ? (source.value as Material).supersededBy ?? [] : []
-      for (const replacement of replacements) if (repository.sourceAllowed(mandate.id, replacement)) ids.add(replacement)
+      for (const replacement of replacements) if (allows(replacement)) ids.add(replacement)
     }
     const sourceIds = [...ids].sort()
     return { expectedRevision: current.revision, sourceIds, sourceCount: sourceIds.length, addedSourceCount: sourceIds.length - previous.length,
       revalidationRevisionId: target.id, basis: domainDigest([binding.assignmentId, target.id, materialSnapshot(repository, binding.caseId, sourceIds), sourceIds]),
       reason: '所依赖的材料版本已变化，将衔接同一条结论的定向复核。原草稿与读取记录保留。' }
   }
-  const sourceIds = mandate.sourceIds.filter(id => repository.latest(binding.caseId, id)?.kind === 'material' && !(repository.latest(binding.caseId, id)?.value as { historical?: boolean }).historical && (previous.includes(id) || !original.sourceIds.includes(id))).sort()
-  const added = sourceIds.filter(id => !previous.includes(id))
+  const previousIds = new Set(previous), originalIds = new Set(original.sourceIds)
+  const sourceIds = mandate.sourceIds.filter(id => {
+    if (!previousIds.has(id) && originalIds.has(id)) return false
+    const source = repository.latest(binding.caseId, id)
+    return source?.kind === 'material' && !(source.value as { historical?: boolean }).historical
+  }).sort()
+  const added = sourceIds.filter(id => !previousIds.has(id))
   if (!added.length && binding.inputSnapshot === materialSnapshot(repository, binding.caseId, previous)) return
   return { expectedRevision: current.revision, sourceIds, sourceCount: sourceIds.length, addedSourceCount: added.length, revalidationRevisionId: undefined,
     basis: domainDigest([binding.assignmentId, sourceIds, materialSnapshot(repository, binding.caseId, sourceIds)]),

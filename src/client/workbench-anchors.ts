@@ -26,7 +26,7 @@ export function attachWorkbenchAnchors(document: Document, navigated: (target: s
   const clicked = (event: MouseEvent) => {
     if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
     const link = (event.target as Element | null)?.closest?.('a')
-    if (!link || link.hasAttribute('download') || link.target && link.target !== '_self') return
+    if (!link || link.closest('.dt-drawer') || link.hasAttribute('download') || link.target && link.target !== '_self') return
     const next = new URL(link.href, child.location.href)
     if (next.origin !== child.location.origin || next.pathname !== child.location.pathname || next.search !== child.location.search
       || !destination(next.hash)) return

@@ -80,6 +80,23 @@ test('canvas uses exact membership, knowledge dependencies and original citation
   } finally { f.close() }
 })
 
+test('the canvas displays up to 1000 nodes and omits edges to nodes beyond that limit', () => {
+  const f = fixture()
+  try {
+    for (let i = 0; i < 996; i++) f.write('extra-' + i, 'knowledge', f.knowledge.value)
+    const atLimit = workCanvas(f.repository, workGraph(f.repository, 'c'))
+    expect(atLimit.nodes).toHaveLength(1000)
+    expect(atLimit.warnings).toEqual([])
+
+    f.write('overflow', 'knowledge', f.knowledge.value)
+    const truncated = workCanvas(f.repository, workGraph(f.repository, 'c'))
+    const visible = new Set(truncated.nodes.map(node => node.id))
+    expect(truncated.nodes).toHaveLength(1000)
+    expect(truncated.edges.every(edge => visible.has(edge.from) && visible.has(edge.to))).toBe(true)
+    expect(truncated.warnings).toEqual(['本页证据子图最多显示 1000 个节点，超出的节点及其连线未显示。'])
+  } finally { f.close() }
+})
+
 test('changed sources retain old revision and quotations; historical queries exclude future knowledge', async () => {
   const f = fixture()
   try {
@@ -232,7 +249,7 @@ test('focused overview node and edge selection update the chain without opening 
     edges:[{id:'ab',from:'a',to:'b',label:'related',type:'dependency',detail:'<h3>related</h3>'}],warnings:[]},new URLSearchParams(),
     {id:'graph',label:'graph',lanes:['A','B','C'],help:'',href:extra=>'/tacit/workbench?'+new URLSearchParams({case:'c',view:'work',...extra})})
     .replace(/data-work-select=/g,'data-tacit-drawer="依据与版本" data-graph-record=')
-  const dom=new JSDOM('<div class="dt-workspace"><div data-output-graph="knowledge">'+canvas+'</div></div><dialog class="dt-drawer"><h2 id="dt-drawer-title"></h2><a data-tacit-drawer-full></a><button data-tacit-drawer-close>关闭</button><p class="dt-drawer-message" hidden></p><div class="dt-drawer-content"></div></dialog>',{url:'http://localhost/tacit/workbench?case=c&view=overview'})
+  const dom=new JSDOM('<div class="dt-workspace"><div data-output-graph="knowledge">'+canvas+'</div></div><dialog class="dt-drawer"><button data-tacit-drawer-back hidden><span></span></button><h2 id="dt-drawer-title"></h2><a data-tacit-drawer-full></a><button data-tacit-drawer-close>关闭</button><p class="dt-drawer-message" hidden></p><div class="dt-drawer-content"></div></dialog>',{url:'http://localhost/tacit/workbench?case=c&view=overview'})
   const doc=dom.window.document,dialog=doc.querySelector('dialog')!
   doc.documentElement.setAttribute('data-tacit-surface','')
   Object.defineProperty(dialog,'showModal',{value(){this.open=true}})

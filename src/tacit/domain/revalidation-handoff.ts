@@ -1,9 +1,12 @@
 import { domainDigest, type DomainRepository } from './repository.ts'
 import type { DomainRevision } from './contracts.ts'
+import { revalidationContext } from './revalidation-context.ts'
 import { revalidationItems } from './revalidation.ts'
 
 type ReviewItem = ReturnType<typeof revalidationItems>[number]
 type Target = { revisionId: string; ownerId: string; changes: string[] }
+
+export const authorizedReviewNote = '依据当前授权的变化材料，定向复核此确切原对象；保留原key、scope、owner与历史，通过独立核验后才更新结论。'
 
 /** Queue exact components first and let their owner package wait for the component work. */
 export function revalidationHandoff(repository: DomainRepository, caseId: string, items = revalidationItems(repository, caseId)) {
@@ -38,6 +41,41 @@ export function reviewHandoffTargets(revision: DomainRevision | undefined): Targ
 export function handedOffReviews(history: DomainRevision[], goalIndex: number) {
   return history.slice(goalIndex).flatMap(revision => reviewHandoffTargets(revision) ?? [])
 }
+
+export function reviewHandoffMandate(repository: DomainRepository, receipt: DomainRevision) {
+  const event = repository.event('evt-' + domainDigest([receipt.id, 'delegation.submitted']))
+  const mandate = event && repository.mandate(event.mandateId)
+  return mandate?.active && mandate.caseId === receipt.caseId ? mandate : undefined
+}
+
+export function activeReviewHandoffs(repository: DomainRepository, history: DomainRevision[], goalIndex: number) {
+  return history.slice(goalIndex).flatMap(receipt => {
+    const targets = reviewHandoffTargets(receipt)
+    return targets?.length && reviewHandoffMandate(repository, receipt) ? [{ receipt, targets }] : []
+  })
+}
+
+/** The same grant check applies when the Router or the durable queue starts a saved handoff. */
+export function requestHandedOffReview(repository: DomainRepository, receipt: DomainRevision, request: (approvalId: string) => DomainRevision) {
+  try {
+    return repository.store.atomic(() => {
+      const approved = reviewHandoffMandate(repository, receipt)
+      if (!approved) return
+      const result = request(approved.id)
+      const event = repository.event('evt-' + domainDigest([result.id, 'investigation.requested']))
+      const scope = event && revalidationContext(repository, event)
+      if (!event || !scope?.sourceIds.length || repository.mandate(event.mandateId)?.budgetId !== approved.budgetId
+        || !scope.sourceIds.every(repository.sourceScope(approved.id))) throw new ReviewScopeChanged()
+      return result
+    })
+  } catch (error) {
+    if (error instanceof ReviewScopeChanged || error instanceof Error && error.message === 'Revalidation owner exceeds authorized material scope') return
+    throw error
+  }
+}
+
+/** Rolls back an exact request whose sources exceed the saved handoff. */
+class ReviewScopeChanged extends Error {}
 
 export function unassignedHandoffReviews(plan: ReturnType<typeof revalidationHandoff>, authorized: Target[]) {
   const assigned = new Set(authorized.map(target => domainDigest(target)))

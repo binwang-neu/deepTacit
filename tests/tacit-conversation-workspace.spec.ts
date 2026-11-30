@@ -6,7 +6,7 @@ import { workspaceTarget } from '../src/tacit/platform-navigation.ts'
 import { renderCurrentWorkStatus } from '../src/tacit/workbench-status.ts'
 
 let release = () => {}
-const page = '<div class="dt-workspace"><a data-tacit-drawer="来源" href="/tacit/workbench?case=a&view=materials">来源</a><span data-tacit-logo>DT</span></div><dialog class="dt-drawer"><h2 id="dt-drawer-title"></h2><a data-tacit-drawer-full></a><button data-tacit-drawer-close>关闭</button><p class="dt-drawer-message" hidden></p><div class="dt-drawer-content"></div></dialog>'
+const page = '<div class="dt-workspace"><a data-tacit-drawer="来源" href="/tacit/workbench?case=a&view=materials">来源</a><span data-tacit-logo>DT</span></div><dialog class="dt-drawer"><header class="dt-drawer-header"><button data-tacit-drawer-back hidden><span></span></button><h2 id="dt-drawer-title"></h2><button data-tacit-drawer-close>关闭</button></header><a data-tacit-drawer-full></a><p class="dt-drawer-message" hidden></p><div class="dt-drawer-content"></div></dialog>'
 const response = (body = '<form method="post" action="/tacit/delegation/submit"><input type="hidden" name="token" value="fixture-csrf"><input type="hidden" name="expectedRevision" value="7"><textarea name="message"></textarea><button>提交</button></form><a href="/tacit/workbench?case=a&view=results">成果</a>') => new Response('<main data-tacit-detail-view="materials" data-tacit-detail-case="a">' + body + '</main>', { headers: { 'Content-Type': 'text/html' } })
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve() }
 beforeEach(() => {
@@ -26,6 +26,33 @@ test.each(['https://other.example/tacit/workbench?case=a&view=materials', '/taci
   expect(detailTarget(value, window.location)).toBeUndefined()
 })
 
+test('the questions drawer shows only the header back button and restores the review entry on return', async () => {
+  const results = '/tacit/workbench?case=a&view=results#change-impact'
+  const questions = '/tacit/workbench?case=a&view=questions#necessary-questions'
+  document.querySelector<HTMLAnchorElement>('[data-tacit-drawer]')!.href = results
+  vi.mocked(fetch).mockImplementation(async raw => {
+    const view = new URL(String(raw)).searchParams.get('view')
+    const body = view === 'questions' ? '<article id="necessary-questions"><a data-tacit-drawer-parent="成果复核" href="' + results + '">‹ 成果复核</a></article>'
+      : '<article id="change-impact"><a href="' + questions + '">查看需要补充的问题</a></article>'
+    return new Response('<main data-tacit-detail-view="' + view + '" data-tacit-detail-case="a">' + body + '</main>',
+      { headers: { 'Content-Type': 'text/html' } })
+  })
+  const navigate = vi.fn()
+  release = attachConversationWorkspace(document, false, {}, navigate).cleanup
+  document.querySelector<HTMLAnchorElement>('[data-tacit-drawer]')!.click(); await flush()
+  const content = document.querySelector('.dt-drawer-content')!
+  content.querySelector('a')!.click(); await flush()
+  expect(navigate).toHaveBeenLastCalledWith(questions)
+  const back = document.querySelector<HTMLButtonElement>('.dt-drawer-header > [data-tacit-drawer-back]')!
+  expect(back.hidden).toBe(false)
+  expect(back.textContent).toBe('成果复核')
+  expect(content.querySelector('a')).toBeNull()
+  back.click()
+  await vi.waitFor(() => expect(navigate).toHaveBeenLastCalledWith(results))
+  expect(document.querySelector('dialog')?.open).toBe(true)
+  expect(document.activeElement).toBe(content.querySelector('a'))
+})
+
 test('opening a material bookmark restores its drawer, fragment and category over the overview', async () => {
   const detail = '/tacit/workbench?case=a&view=materials&sourceCategory=links&source=article'
   window.history.replaceState(null, '', detail + '#material-preview')
@@ -35,11 +62,42 @@ test('opening a material bookmark restores its drawer, fragment and category ove
   await flush()
   expect(window.location.search).toBe('?case=a&view=overview')
   expect(document.querySelector('dialog')?.open).toBe(true)
-  expect(document.querySelector('#dt-drawer-title')?.textContent).toBe('信息源')
+  expect(document.querySelector('#dt-drawer-title')?.textContent).toBe('材料预览')
   expect(fetch).toHaveBeenCalledWith(window.location.origin + detail + '&panel=1', expect.objectContaining({ method: 'GET' }))
   expect(navigate).toHaveBeenLastCalledWith(detail + '#material-preview')
   document.querySelector<HTMLButtonElement>('[data-tacit-drawer-close]')!.click()
   expect(navigate).toHaveBeenLastCalledWith('/tacit/workbench?case=a&view=overview')
+})
+
+test.each([
+  ['progress&session=worker', 'progress', '当前工作'],
+  ['work&selected=exact&fromReview=1', 'results#change-impact', '成果复核'],
+  ['questions#necessary-questions', 'results#change-impact', '成果复核'],
+  ['materials&sourceCategory=links', 'materials', '全部信息源'],
+  ['materials&sourceCategory=feishu&sourceChat=oc_team', 'materials&sourceCategory=feishu', '飞书会话'],
+])('direct drawer %s has one back button to its parent', async (target, destination, label) => {
+  const base = '/tacit/workbench?case=a&view=', detail = base + target, parent = base + destination
+  const detailUrl = new URL(detail, window.location.href); detailUrl.hash = ''
+  window.history.replaceState(null, '', detail)
+  const main = document.createElement('main'); main.dataset.tacitInitialDetail = detail; document.body.prepend(main)
+  vi.mocked(fetch).mockImplementation(async raw => {
+    const url = new URL(String(raw)), params = url.searchParams
+    params.delete('panel')
+    const session = params.get('session'), view = params.get('view')!
+    return new Response('<main data-tacit-detail-view="' + view + '" data-tacit-detail-case="a"' + (session ? ' data-tacit-detail-session="' + session + '"' : '') + '>' +
+      (url.href === detailUrl.href ? '<a data-tacit-drawer-parent="' + label + '" href="' + parent + '">‹ ' + label + '</a>' : '') +
+      '<section data-tacit-live-status><h2>页面内容</h2></section></main>', { headers: { 'Content-Type': 'text/html' } })
+  })
+  const navigate = vi.fn()
+  release = attachConversationWorkspace(document, false, {}, navigate).cleanup
+  await flush()
+  const back = document.querySelector<HTMLButtonElement>('.dt-drawer-header > [data-tacit-drawer-back]')!
+  expect(back.hidden).toBe(false)
+  expect(back.textContent).toBe(label)
+  expect(document.querySelector('dialog a[data-tacit-drawer-parent]')).toBeNull()
+  back.click()
+  await vi.waitFor(() => expect(navigate).toHaveBeenLastCalledWith(parent))
+  expect(back.hidden).toBe(true)
 })
 
 test('drawer fetch is a single same-case authenticated GET, preserving native write payloads and draft across close', async () => {
@@ -62,6 +120,91 @@ test('drawer fetch is a single same-case authenticated GET, preserving native wr
   expect(document.querySelector('dialog textarea')).toBe(field)
   expect(field.value).toBe('未提交的纠正')
   expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+test('nested drawers return one step, restoring the previous disclosure and scroll without leaving the workbench', async () => {
+  const results = '/tacit/workbench?case=a&view=results#change-impact'
+  const original = '/tacit/workbench?case=a&view=work&selected=exact&fromReview=1#work-context'
+  const resultsBody = '<article id="change-impact"><details><summary>受影响条目</summary><div class="coverage-gap-scroll"><a href="' + original + '">原结果</a></div></details></article>'
+  const transport = vi.mocked(fetch)
+  transport.mockImplementation(async raw => {
+    const view = new URL(String(raw)).searchParams.get('view')
+    if (view === 'materials') return response('<a href="' + results + '">成果</a>')
+    return new Response('<main data-tacit-detail-view="' + view + '" data-tacit-detail-case="a">' +
+      (view === 'results' ? resultsBody : '<article id="work-context">原结果详情</article>') + '</main>', { headers: { 'Content-Type': 'text/html' } })
+  })
+  const navigate = vi.fn()
+  release = attachConversationWorkspace(document, false, {}, navigate).cleanup
+  const dialog = document.querySelector('dialog')!, content = dialog.querySelector<HTMLElement>('.dt-drawer-content')!
+  const back = dialog.querySelector<HTMLButtonElement>('[data-tacit-drawer-back]')!
+  document.querySelector<HTMLAnchorElement>('[data-tacit-drawer]')!.click(); await flush()
+  expect(back.hidden).toBe(true)
+  content.querySelector('a')!.click(); await flush()
+  content.querySelector('details')!.open = true; content.scrollTop = 126; content.querySelector('.coverage-gap-scroll')!.scrollTop = 85
+  content.querySelector('a')!.click(); await flush()
+  expect(navigate).toHaveBeenLastCalledWith(original)
+  expect(back.hidden).toBe(false)
+  expect(back.textContent).toBe('成果复核')
+  back.click()
+  await vi.waitFor(() => expect(navigate).toHaveBeenLastCalledWith(results))
+  expect(content.querySelector('details')?.open).toBe(true)
+  expect(content.scrollTop).toBe(126)
+  expect(content.querySelector('.coverage-gap-scroll')!.scrollTop).toBe(85)
+  expect(document.activeElement).toBe(content.querySelector('a'))
+  expect(dialog.open).toBe(true)
+  window.history.forward()
+  await vi.waitFor(() => expect(navigate).toHaveBeenLastCalledWith(original))
+  expect(content.querySelector('#work-context')?.textContent).toBe('原结果详情')
+})
+
+test('browser Back closes the first drawer and Forward restores an unsent draft', async () => {
+  const navigate = vi.fn()
+  release = attachConversationWorkspace(document, false, {}, navigate).cleanup
+  document.querySelector<HTMLAnchorElement>('[data-tacit-drawer]')!.click(); await flush()
+  const dialog = document.querySelector('dialog')!, draft = dialog.querySelector('textarea')!
+  draft.value = '未发送的内容'
+  window.history.back()
+  await vi.waitFor(() => expect(dialog.open).toBe(false))
+  expect(navigate).toHaveBeenLastCalledWith('/tacit/workbench?case=a')
+  window.history.forward()
+  await vi.waitFor(() => expect(dialog.open).toBe(true))
+  expect(dialog.querySelector('textarea')).toBe(draft)
+  expect(draft.value).toBe('未发送的内容')
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+test('session detail keeps the work drawer open and returns to the same task, scroll and disclosures', async () => {
+  const progress = '/tacit/workbench?case=a&view=progress'
+  const detail = progress + '&session=worker'
+  document.querySelector('[data-tacit-drawer]')?.setAttribute('href', progress)
+  const transport = vi.mocked(fetch).mockImplementation(async raw => {
+    const session = new URL(String(raw)).searchParams.get('session')
+    const body = session ? '<article><a data-tacit-drawer-parent="当前工作" href="' + progress + '">‹ 当前工作</a><h2 id="work-session-heading" tabindex="-1">本次任务</h2></article>'
+      : '<section data-tacit-live-status><ul class="wb-activities"><li><details><summary>历史任务</summary><a data-tacit-session-detail data-tacit-drawer="会话详情" href="' + detail + '">查看会话详情</a></details></li></ul></section>'
+    return new Response('<main data-tacit-detail-view="progress" data-tacit-detail-case="a"' + (session ? ' data-tacit-detail-session="worker"' : '') + '>' + body + '</main>',
+      { headers: { 'Content-Type': 'text/html' } })
+  })
+  const navigate = vi.fn()
+  release = attachConversationWorkspace(document, false, {}, navigate).cleanup
+  document.querySelector<HTMLAnchorElement>('[data-tacit-drawer]')!.click(); await flush()
+  const dialog = document.querySelector('dialog')!, content = dialog.querySelector<HTMLElement>('.dt-drawer-content')!
+  const list = content.querySelector('.wb-activities')!, disclosure = list.querySelector('details')!, entry = list.querySelector('a')!
+  disclosure.open = true; content.scrollTop = 120; list.scrollTop = 88
+  entry.click(); await flush()
+  expect(dialog.open).toBe(true)
+  expect(navigate).toHaveBeenLastCalledWith(detail)
+  expect(document.activeElement).toBe(content.querySelector('h2'))
+  const back = dialog.querySelector<HTMLButtonElement>('[data-tacit-drawer-back]')!
+  expect(back.textContent).toBe('当前工作')
+  expect(content.querySelector('[data-tacit-drawer-parent]')).toBeNull()
+  back.click()
+  await vi.waitFor(() => expect(navigate).toHaveBeenLastCalledWith(progress))
+  expect(content.querySelector('.wb-activities')).toBe(list)
+  expect(disclosure.open).toBe(true)
+  expect(content.scrollTop).toBe(120)
+  expect(list.scrollTop).toBe(88)
+  expect(document.activeElement).toBe(entry)
+  expect(transport).toHaveBeenCalledTimes(2)
 })
 
 test.each([
@@ -145,7 +288,7 @@ test('review controls refresh with GET and open and return from questions in the
   const controls = '<form method="get" data-tacit-refresh-progress><button type="submit">刷新复核进度</button></form><a href="' + questions + '">查看需要补充的问题 →</a>'
   const transport = vi.mocked(fetch)
   transport.mockResolvedValueOnce(panel('results', controls)).mockResolvedValueOnce(panel('results', '<p>复核中 2 项</p>' + controls))
-    .mockResolvedValueOnce(panel('questions', '<article id="necessary-questions"><a data-tacit-drawer="成果待复核" href="' + results + '">← 返回成果复核</a></article>'))
+    .mockResolvedValueOnce(panel('questions', '<article id="necessary-questions"><a data-tacit-drawer-parent="成果复核" href="' + results + '">‹ 成果复核</a></article>'))
     .mockResolvedValueOnce(panel('results', controls))
   const navigate = vi.fn()
   release = attachConversationWorkspace(document, false, {}, navigate).cleanup
@@ -159,8 +302,8 @@ test('review controls refresh with GET and open and return from questions in the
   expect(navigate).toHaveBeenLastCalledWith(results)
   content.querySelector('a')!.click(); await flush()
   expect(navigate).toHaveBeenLastCalledWith(questions)
-  content.querySelector('a')!.click(); await flush()
-  expect(navigate).toHaveBeenLastCalledWith(results)
+  dialog.querySelector<HTMLButtonElement>('[data-tacit-drawer-back]')!.click()
+  await vi.waitFor(() => expect(navigate).toHaveBeenLastCalledWith(results))
   expect(dialog.open).toBe(true)
   expect(transport).toHaveBeenCalledTimes(4)
 })
@@ -336,7 +479,6 @@ test('output tabs, search, responsive conversation and knowledge reuse preserve 
     expect(document.querySelector('[data-tacit-output-tab="knowledge"]')!.getAttribute('aria-selected')).toBe('true')
   } finally { cleanup(); document.removeEventListener('submit', submitted) }
 })
-
 
 test('the supplement filter follows evidence gaps independently of verification status', () => {
   document.body.innerHTML = '<div class="dt-workspace"><div class="dt-results"><button data-tacit-output-tab="knowledge">知识</button><button data-knowledge-filter="all">全部</button><button data-knowledge-filter="partial">局部待补充</button>' +

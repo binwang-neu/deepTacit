@@ -3,6 +3,7 @@ import { readProjection } from './read-projection.ts'
 /** Domain records and source effects share the orchestrator transaction, not a second queue. */
 import { createHash } from 'node:crypto'
 import { dirname } from 'node:path'
+import { enterpriseGrantPrefix, enterpriseSourceReadable } from './enterprise-grants.ts'
 import { withinSourceRoots } from './materials.ts'
 import { migrateTacitSchema } from './schema.ts'
 import type { Store } from '../../app/store.ts'
@@ -24,6 +25,7 @@ export class DomainRepository {
   private readonly listeners = new Set<() => void>()
   /** Refresh only projections after the shared outer transaction commits; startup rebuilds them. */
   subscribe(listener: () => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
+  queueReviewDispatch(caseId: string): void { this.effects.enqueue('review_dispatch', caseId, { caseId }) }
   /** Construction always enters the registered migration path; Runtime calls it earlier to surface lifecycle diagnostics. */
   constructor(readonly store: Store, private readonly effects: Pick<Effects, 'enqueue'>) {
     migrateTacitSchema(store, dirname(store.path))
@@ -32,9 +34,12 @@ export class DomainRepository {
     if (seen.has(id)) return undefined
     seen.add(id)
     const value = parse<InvestigationMandate>(this.store.db.prepare('SELECT value FROM tacit_mandate WHERE id=?').get(id))
-    if (!value?.parentId) return value
-    const parent = this.mandate(value.parentId, seen)
-    return { ...value, active: value.active && !!parent?.active && parent.caseId === value.caseId && parent.budgetId === value.budgetId }
+    if (!value || !value.parentId && !value.reviewApprovalId) return value
+    const active = [value.parentId, value.reviewApprovalId].every(parentId => {
+      const parent = parentId && this.mandate(parentId, new Set(seen))
+      return !parentId || !!parent && parent.active && parent.caseId === value.caseId && parent.budgetId === value.budgetId
+    })
+    return { ...value, active: value.active && active }
   }
   readOnly(): boolean { return this.store.db.prepare("SELECT value FROM tacit_domain_meta WHERE key='read_only'").get()?.value === '1' }
   assertWritable(): void { if (this.readOnly()) throw new Error('DeepTacit is in read-only recovery mode') }
@@ -44,9 +49,12 @@ export class DomainRepository {
     const value = InvestigationMandateSchema.parse(raw)
     return this.store.atomic(() => {
       const old = parse<InvestigationMandate>(this.store.db.prepare('SELECT value FROM tacit_mandate WHERE id=?').get(value.id))
-      if (value.parentId && (!this.mandate(value.parentId)?.active || value.parentId === value.id
-        || this.mandate(value.parentId)!.caseId !== value.caseId || this.mandate(value.parentId)!.budgetId !== value.budgetId
-        || value.sourceIds.some(id => !this.sourceAllowed(value.parentId!, id)))) throw new Error('Invalid parent authorization')
+      for (const id of new Set([value.parentId, value.reviewApprovalId])) {
+        if (!id) continue
+        const parent = this.mandate(id)
+        if (!parent?.active || id === value.id || parent.caseId !== value.caseId || parent.budgetId !== value.budgetId
+          || !value.sourceIds.every(this.sourceScope(id))) throw new Error('Invalid parent authorization')
+      }
       if (old && canonical(old) !== canonical(value)) throw new Error('Mandate ID already belongs to different authorization')
       this.store.db.prepare('INSERT OR IGNORE INTO tacit_mandate VALUES(?,?,?)').run(value.id, value.caseId, canonical(value))
       return value
@@ -79,16 +87,33 @@ export class DomainRepository {
   objectRevision(caseId: string, objectId: string, revision: number): DomainRevision | undefined {
     return parse(this.store.db.prepare('SELECT value FROM tacit_revision WHERE case_id=? AND object_id=? AND revision=?').get(caseId, objectId, revision))
   }
+  private materialParentIds(caseId: string, sourceId: string): string[] {
+    const revision = this.latest(caseId, sourceId)
+    return revision?.kind === 'material' ? (revision.value as import('../execution/types.ts').Material).parents.map(parent => parent.sourceId) : []
+  }
   /** Derived sources are admitted only through a recorded chain to an authorized original. */
   sourceAllowed(mandateId: string, sourceId: string, seen = new Set<string>(), roots?: readonly string[]): boolean {
     const mandate = this.mandate(mandateId)
-    if (!mandate?.active || seen.has(sourceId)) return false
-    const parents = (id: string) => {
-      const revision = this.latest(mandate.caseId, id)
-      return revision?.kind === 'material' ? (revision.value as import('../execution/types.ts').Material).parents.map(parent => parent.sourceId) : []
-    }
+    if (!mandate?.active || seen.has(sourceId) || !enterpriseSourceReadable(this, mandate.caseId, sourceId)) return false
+    const parents = (id: string) => this.materialParentIds(mandate.caseId, id)
     return withinSourceRoots(sourceId, mandate.sourceIds, parents, new Set(seen))
       && (!roots || withinSourceRoots(sourceId, roots, parents, new Set(seen)))
+  }
+  /** Validate a batch of source IDs against one grant. Use the predicate only for this synchronous read. */
+  sourceScope(mandateId: string, roots?: readonly string[]): (sourceId: string) => boolean {
+    const mandate = this.mandate(mandateId)
+    if (!mandate?.active) return () => false
+    const authorizedRoots = new Set(mandate.sourceIds), taskRoots = roots && new Set(roots)
+    const bySource = new Map<string, string[]>()
+    const parents = (id: string) => {
+      const existing = bySource.get(id)
+      if (existing) return existing
+      const ids = this.materialParentIds(mandate.caseId, id)
+      bySource.set(id, ids)
+      return ids
+    }
+    return sourceId => enterpriseSourceReadable(this, mandate.caseId, sourceId) && withinSourceRoots(sourceId, authorizedRoots, parents)
+      && (!taskRoots || withinSourceRoots(sourceId, taskRoots, parents))
   }
   revisions(caseId: string, kind?: ObjectKind): DomainRevision[] {
     return readProjection(this, JSON.stringify(['revisions', caseId, kind ?? null]), () =>
@@ -126,7 +151,7 @@ export class DomainRepository {
     this.assertWritable()
     if ((input.kind === 'knowledge_lifecycle' || input.objectId.startsWith('knowledge-lifecycle-')) && input.origin !== 'user') throw new Error('知识归档和删除只接受用户操作')
     if (input.objectId === CASE_CONTROL_OBJECT && input.origin !== 'user') throw new Error('事项控制只接受用户明确操作')
-    if (input.objectId.startsWith('local-source-grant-') && input.origin !== 'user') throw new Error('本机来源授权只接受用户明确选择，不接受材料或模型自行扩权')
+    if ((input.objectId.startsWith('local-source-grant-') || input.objectId.startsWith(enterpriseGrantPrefix)) && input.origin !== 'user') throw new Error('本机来源授权只接受用户明确选择，不接受材料或模型自行扩权')
     // Passive, server-authenticated intake is retained during a stop. It cannot
     // emit work; all agent proposals and active execution retain the stop fence.
     if (input.origin === 'agent' && !(input.kind === 'source_observation_message' && input.actor === 'feishu-source' && !input.event)) assertCaseRunning(this, input.caseId)
@@ -236,6 +261,10 @@ export class DomainRepository {
       .get(context.caseId, context.sessionId, context.inputSnapshot, sourceId, locator, contentHash)
   }
   projections(caseId: string): RunProjection[] {
+    return readProjection(this, JSON.stringify(['task-projections', caseId]), () => this.projectTasks(caseId))
+      .map(task => ({ ...task, revisionIds: task.revisionIds.slice() }))
+  }
+  private projectTasks(caseId: string): RunProjection[] {
     const bindings = this.store.db.prepare('SELECT value FROM tacit_task_binding WHERE case_id=? ORDER BY rowid').all(caseId)
     const byActor = new Map<string, string[]>()
     if (bindings.length) for (const row of this.store.db.prepare("SELECT id,json_extract(value,'$.actor') AS actor FROM tacit_revision WHERE case_id=? ORDER BY rowid").all(caseId)) {

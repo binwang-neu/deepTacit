@@ -11,6 +11,8 @@ import type { Store } from './store.ts'
 export interface EffectPayloads {
   /** Ingest an immutable source event after its domain transaction commits; key is the event ID. */
   source_ingest: { source: string; eventId: string }
+  /** Recheck an already authorized DeepTacit review queue; key is the case ID. */
+  review_dispatch: { caseId: string }
   /** Build an Eval's candidate card and relay it to the main Session; the key is the Eval ID. */
   assessment: { triggerId: string }
   /** Launch a pending Assignment; the key is the Assignment ID. */

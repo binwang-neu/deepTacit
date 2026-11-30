@@ -100,7 +100,7 @@ export function skillGraph(repository: DomainRepository, caseId: string, candida
       const source = add({ id: revision.id, title: material.title, kind: 'material', label: '材料 · r' + revision.revision, lane: 3,
         meta: latest.get(revision.objectId)?.id === revision.id ? '固定原件 · 非业务结论' : '引用的历史原件 · 请核对变更', search: revision.id,
         detail: '<p class="eyebrow">证据材料</p><h3>' + e(material.title) + '</h3>' + paragraph('确切材料修订', revision.id) + paragraph('内容摘要', material.hash) +
-          '<a href="' + e('/tacit/api/material?' + new URLSearchParams({ case: caseId, revision: revision.id })) + '">打开该修订固定原件</a>' +
+          '<a class="button secondary" target="_blank" rel="noopener" href="' + e('/tacit/api/material?' + new URLSearchParams({ case: caseId, revision: revision.id })) + '">打开该修订固定原件</a>' +
           '<h4>本包引用的原文</h4>' + selectedRules.flatMap(rule => rule.citations.filter(c => c.materialRevisionId === revision.id).map(c =>
             '<blockquote><p class="meta">' + e(rule.id + ' · ' + c.regionId) + '</p><p>' + e(c.quote) + '</p></blockquote>')).join('') })
       edge(id, source, '引用原文', paragraph('原文位置', region.locator) + paragraph('引用', citation.quote) + paragraph('材料修订', revision.id))
