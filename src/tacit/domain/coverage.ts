@@ -2,7 +2,7 @@ import { enterpriseSourceReadable } from './enterprise-grants.ts'
 /** Operational read/gap projection over Harness receipts. No fetching, task state or implicit retry. */
 import type { DomainRepository } from './repository.ts'
 import { domainDigest } from './repository.ts'
-import type { TaskBinding } from './contracts.ts'
+import type { InvestigationMandate, TaskBinding } from './contracts.ts'
 import type { CallReservation } from './budget.ts'
 import { caseMaterials, materialPages, materialSetSnapshot, withinSourceRoots } from './materials.ts'
 import { caseImpact } from './impact.ts'
@@ -23,25 +23,45 @@ export function investigationCoverage(repository: DomainRepository, caseId: stri
     return repository.store.db.prepare(table === 'tacit_model_call' ? "SELECT value FROM tacit_model_call WHERE json_extract(value,'$.caseId')=? ORDER BY id"
       : 'SELECT value FROM tacit_link_access WHERE case_id=? ORDER BY id').all(caseId).map(row => JSON.parse(String(row.value)))
   }
-  const bindings = repository.store.db.prepare('SELECT value FROM tacit_task_binding WHERE case_id=? ORDER BY rowid').all(caseId)
-    .map(row => JSON.parse(String(row.value)) as TaskBinding).filter(binding => {
-      const ticket = repository.store.tickets.get(binding.ticketId), mandate = repository.mandate(binding.mandateId)
-      return (!scope.sessionId || binding.sessionId === scope.sessionId) && mandate?.caseId === caseId
-        && ticket?.assignments.some(assignment => assignment.id === binding.assignmentId)
-        && binding.inputSnapshot === materialSetSnapshot(all, binding.sourceIds)
-    })
-  const reads = repository.store.db.prepare('SELECT value FROM tacit_read_receipt WHERE case_id=? ORDER BY id').all(caseId)
-    .map(row => JSON.parse(String(row.value)) as ReadReceipt).filter(read => bindings.some(binding =>
-      read.sessionId === binding.sessionId && read.assignmentId === binding.assignmentId && read.ticketId === binding.ticketId
-      && read.inputSnapshot === binding.inputSnapshot && withinSourceRoots(read.sourceId, binding.sourceIds ?? repository.mandate(binding.mandateId)!.sourceIds, parents)
-      && withinSourceRoots(read.sourceId, repository.mandate(binding.mandateId)!.sourceIds, parents)))
-  const calls = (rows('tacit_model_call') as CallReservation[]).filter(call => bindings.some(binding => binding.sessionId === call.sessionId
-    && binding.ticketId === call.ticketId && binding.assignmentId === call.assignmentId))
+  const mandates = new Map<string, InvestigationMandate | undefined>()
+  const assignmentKey = (value: { ticketId?: string; assignmentId?: string }) => JSON.stringify([value.ticketId, value.assignmentId])
+  const assignments = new Map<string, { binding: TaskBinding; allows: (sourceId: string) => boolean }>()
+  const snapshots = new Map<string, string>()
+  for (const row of repository.store.db.prepare('SELECT value FROM tacit_task_binding WHERE case_id=? ORDER BY rowid').all(caseId)) {
+    const binding = JSON.parse(String(row.value)) as TaskBinding
+    if (scope.sessionId && binding.sessionId !== scope.sessionId) continue
+    if (!mandates.has(binding.mandateId)) mandates.set(binding.mandateId, repository.mandate(binding.mandateId))
+    const mandate = mandates.get(binding.mandateId)
+    if (mandate?.caseId !== caseId || !repository.store.tickets.get(binding.ticketId)?.assignments.some(assignment => assignment.id === binding.assignmentId)) continue
+    const snapshotKey = JSON.stringify(binding.sourceIds)
+    if (!snapshots.has(snapshotKey)) snapshots.set(snapshotKey, materialSetSnapshot(all, binding.sourceIds))
+    if (binding.inputSnapshot !== snapshots.get(snapshotKey)) continue
+    const mandateRoots = new Set(mandate.sourceIds), taskRoots = binding.sourceIds ? new Set(binding.sourceIds) : mandateRoots
+    const allowed = new Map<string, boolean>()
+    assignments.set(assignmentKey(binding), { binding, allows: sourceId => {
+      if (!allowed.has(sourceId)) allowed.set(sourceId, withinSourceRoots(sourceId, mandateRoots, parents)
+        && (taskRoots === mandateRoots || withinSourceRoots(sourceId, taskRoots, parents)))
+      return allowed.get(sourceId)!
+    } })
+  }
+  const bindings = [...assignments.values()].map(item => item.binding)
+  const readsBySource = new Map<string, ReadReceipt[]>()
+  for (const row of repository.store.db.prepare('SELECT value FROM tacit_read_receipt WHERE case_id=? ORDER BY id').all(caseId)) {
+    const read = JSON.parse(String(row.value)) as ReadReceipt, assignment = assignments.get(assignmentKey(read))
+    if (!assignment || assignment.binding.sessionId !== read.sessionId || assignment.binding.inputSnapshot !== read.inputSnapshot || !assignment.allows(read.sourceId)) continue
+    const reads = readsBySource.get(read.sourceId)
+    if (reads) reads.push(read)
+    else readsBySource.set(read.sourceId, [read])
+  }
+  const calls = (rows('tacit_model_call') as CallReservation[]).filter(call => {
+    const assignment = assignments.get(assignmentKey(call))
+    return assignment && assignment.binding.sessionId === call.sessionId
+  })
   const changed = new Set(caseImpact(repository, caseId).affected.map(item => item.revisionId))
   const gaps: ReadGap[] = []
   const materials = sources.map(source => {
     const revisionId = repository.latest(caseId, source.id)!.id, pages = materialPages(source)
-    const exact = reads.filter(read => read.sourceId === source.id), image = /^(png|jpg|jpeg|webp|tiff|tif|bmp|gif)$/.test(source.kind)
+    const exact = readsBySource.get(source.id) ?? [], image = /^(png|jpg|jpeg|webp|tiff|tif|bmp|gif)$/.test(source.kind)
     const wasRead = (page: typeof pages[number], sessionId?: string) => exact.some(read => (!sessionId || read.sessionId === sessionId)
       && read.locator === page.locator && read.contentHash === page.hash)
     const readPages = pages.filter(page => wasRead(page)).length, missing = pages.filter(page => !wasRead(page))

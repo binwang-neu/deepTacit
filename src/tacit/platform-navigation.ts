@@ -15,10 +15,17 @@ export function validSourceCategory(params: URLSearchParams): boolean {
   if (chat !== null && (category !== 'feishu' || !/^(?:oc_[a-zA-Z0-9_-]{1,197}|unassigned)$/.test(chat))) return false
   const connector = params.get('sourceConnection')
   if (connector !== null && (category !== 'enterprise' || !['enterprise-oa', 'enterprise-erp'].includes(connector))) return false
+  const detail = params.get('sourceDetail')
+  if (detail !== null && (params.get('view') !== 'materials' || !params.get('case')
+    || !(detail === 'coverage' && category === null || detail === 'reception' && chat !== null && chat !== 'unassigned'))) return false
   return category === null || params.get('view') === 'materials' && Object.hasOwn(sourceCategories, category)
 }
 const queryKeys = new Set(['case', 'result', 'run', 'database', 'project', 'kind', 'status', 'task', 'q', 'view', 'source', 'region', 'page',
-  'trace', 'asOf', 'graphView', 'selected', 'scale', 'recheck', 'candidate', 'package', 'file', 'skillScope', 'panel', 'connection', 'sourceCategory', 'sourceChat', 'sourceConnection', 'session', 'fromReview'])
+  'trace', 'asOf', 'graphView', 'graphRecord', 'selected', 'scale', 'recheck', 'candidate', 'package', 'file', 'skillScope', 'panel', 'connection', 'sourceCategory', 'sourceChat', 'sourceConnection', 'sourceDetail', 'session', 'fromReview'])
+export function validWorkbenchGraphRecord(params: URLSearchParams): boolean {
+  return !params.has('graphRecord') || params.get('graphRecord') === '1' && params.get('view') === 'work'
+    && !!params.get('case') && !!params.get('selected') && !params.has('recheck') && !params.has('fromReview')
+}
 export function validWorkbenchReviewOrigin(params: URLSearchParams): boolean {
   if (!params.has('fromReview')) return true
   const view = params.get('view')
@@ -41,6 +48,7 @@ export function workspaceTarget(value: string): string | undefined {
     if (url.searchParams.has('connection') && (url.pathname !== WORKBENCH || !/^[a-f0-9]{24}$/.test(url.searchParams.get('connection')!))) return
     if (url.searchParams.has('panel') && (url.pathname !== WORKBENCH || url.searchParams.get('panel') !== '1' || !url.searchParams.get('case') || !['materials', 'progress', 'results', 'questions', 'work', 'skills', 'advanced'].includes(url.searchParams.get('view') ?? ''))) return
     if (!validSourceCategory(url.searchParams)) return
+    if (url.searchParams.has('graphRecord') && (url.pathname !== WORKBENCH || !validWorkbenchGraphRecord(url.searchParams))) return
     if (url.searchParams.has('session') && (url.pathname !== WORKBENCH || !validWorkbenchSession(url.searchParams))) return
     if (url.searchParams.has('fromReview') && (url.pathname !== WORKBENCH || !validWorkbenchReviewOrigin(url.searchParams))) return
     if (url.searchParams.has('skillScope') && (url.searchParams.get('view') !== 'skills' || !['all', 'single'].includes(url.searchParams.get('skillScope')!))) return

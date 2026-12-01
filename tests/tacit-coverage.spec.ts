@@ -93,6 +93,19 @@ test('page receipts drive bounded next-read hints; search and investigator reads
   } finally { f.close() }
 })
 
+test('coverage reuses the authorization across receipts for the same assignment', () => {
+  const f = fixture()
+  try {
+    const reader = f.worker()
+    reader.read('source', 0)
+    reader.read('source', 1)
+    const mandate = vi.spyOn(f.repository, 'mandate')
+    const result = investigationCoverage(f.repository, 'case', { sessionId: reader.sessionId })
+    expect(result.materials.find(item => item.sourceId === 'source')).toMatchObject({ state: 'text_read', readPages: 2 })
+    expect(mandate.mock.calls.filter(([id]) => id === 'mandate')).toHaveLength(1)
+  } finally { f.close() }
+})
+
 test('selected derived subtrees remain authorized without leaking siblings, foreign cases or cyclic sources', async () => {
   const f = fixture()
   try {

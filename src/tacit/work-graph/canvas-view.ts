@@ -59,25 +59,47 @@ export function workRecordView(repository: DomainRepository, caseId: string, rev
   return '<article id="work-record"><h2>记录与依据</h2><p>此链接未指向本事项中可查看的记录。可在事项总览的成果图谱中查找。</p></article>'
 }
 
-/** Existing business projection and inspector, rendered by the shared relation canvas. */
-export function workCanvasView(repository: DomainRepository, graph: GraphView, params: URLSearchParams, currentKnowledgeOnly = false): string {
+function visibleCanvas(repository: DomainRepository, graph: GraphView, currentKnowledgeOnly: boolean) {
   const canvas = workCanvas(repository, graph)
   if (currentKnowledgeOnly) {
     canvas.nodes = canvas.nodes.filter(node => node.kind !== 'knowledge' || knowledgeLifecycle(repository, graph.caseId, node.revision.objectId).state === 'active')
     const visible = new Set(canvas.nodes.map(node => node.id))
     canvas.edges = canvas.edges.filter(edge => visible.has(edge.from) && visible.has(edge.to))
   }
+  return canvas
+}
+
+/** The overview requests the exact visible record and just its directly linked evidence. */
+export function workbenchGraphRecord(repository: DomainRepository, caseId: string, id: string): string {
+  const canvas = visibleCanvas(repository, workGraph(repository, caseId, { offset: 0, limit: 100 }), true)
+  const edge = canvas.edges.find(item => item.id === id)
+  const record = edge?.record ?? canvas.nodes.find(item => item.id === id)
+  if (!record) return '<article id="work-record"><h2>记录与依据</h2><p>此记录已不在当前图谱中，请刷新事项后再试。</p></article>'
+  const related = new Set<string>()
+  for (const item of canvas.edges) {
+    if (item.from === id) related.add(item.to)
+    if (item.to === id) related.add(item.from)
+  }
+  return '<article id="work-record" data-graph-detail="' + e(id) + '">' + inspector(record, caseId, edge) + '</article>' +
+    '<div data-graph-related-panels hidden>' + canvas.nodes.filter(item => related.has(item.id)).map(item =>
+      '<section data-work-panel="' + e(item.id) + '">' + inspector(item, caseId) + '</section>').join('') + '</div>'
+}
+
+/** Existing business projection and inspector, rendered by the shared relation canvas. */
+export function workCanvasView(repository: DomainRepository, graph: GraphView, params: URLSearchParams, currentKnowledgeOnly = false): string {
+  const canvas = visibleCanvas(repository, graph, currentKnowledgeOnly)
   if (!canvas.nodes.length) return '<p class="wb-empty">尚未形成可显示的图谱。可发起调查，让 Agent 核读材料并提交候选。</p>'
   return relationCanvasView({
     nodes: canvas.nodes.map(node => ({ id: node.id, title: node.title, kind: node.kind, label: recordLabel(node) + ' · r' + node.revision.revision,
       lane: node.kind === 'trace' ? 0 : node.kind === 'event' ? 1 : node.kind === 'material' ? 3 : 2,
       search: node.revision.objectId, meta: node.freshness === 'needs_revalidation' ? '依据变化 · 待复核' : basis[node.basis] + (node.kind === 'material' ? '' : node.machineVerified ? ' · 已独立核验' : ' · 待核验'),
-      detail: inspector(node, graph.caseId) })),
-    edges: canvas.edges.map(edge => ({ ...edge, detail: inspector(edge.record, graph.caseId, edge) })), warnings: canvas.warnings,
-  }, params, { id: 'work-explorer', compactControls: currentKnowledgeOnly, label: '成果关系图谱', lanes: ['业务轨迹', '工作事件', knowledgeGraphLaneLabel, '证据材料'],
+      detail: currentKnowledgeOnly ? '' : inspector(node, graph.caseId) })),
+    edges: canvas.edges.map(edge => ({ ...edge, detail: currentKnowledgeOnly ? '' : inspector(edge.record, graph.caseId, edge) })), warnings: canvas.warnings,
+  }, params, { id: 'work-explorer', compactControls: currentKnowledgeOnly, deferredDetails: currentKnowledgeOnly, label: '成果关系图谱', lanes: ['业务轨迹', '工作事件', knowledgeGraphLaneLabel, '证据材料'],
     help: '实线：业务关系记录，成立与否须核读证据和核验状态；虚线：归属、引用、依赖或原件来源映射。位置与远近不代表时间或因果。点击节点或连线核读依据；画布可滚动浏览。',
     href: extra => {
       const query = new URLSearchParams({ case: graph.caseId, view: 'work' })
+      if (currentKnowledgeOnly) query.set('graphRecord', '1')
       for (const key of ['trace', 'asOf', 'page']) if (params.get(key)) query.set(key, params.get(key)!)
       for (const [key, value] of Object.entries(extra)) query.set(key, value)
       return '/tacit/workbench?' + query + '#work-record'

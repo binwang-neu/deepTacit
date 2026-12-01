@@ -65,7 +65,7 @@ export function delegationEnvironment(repository: DomainRepository, caseId: stri
         '<p data-source-reason>' + e(live?.reason ?? (value.state === 'active' ? '尚未检查当前连接，请查看运行管理；保存的授权不代表正在接收新消息。' : value.reason)) + '</p><p class="meta">' + e(coverage) + '；已保存原件、分类依据和历史版本保留。</p>' +
         (!readOnly ? ['active', 'paused', 'disconnected'].filter(state => state !== value.state).map(state => '<form method="post" action="/tacit/observation/state">' + hidden('token', token) + hidden('key', randomUUID()) + hidden('caseId', caseId) + hidden('objectId', revision.objectId) + hidden('expectedRevision', revision.revision) + hidden('state', state) + '<button class="secondary">' + e(({ active: '继续观察', paused: '暂停观察', disconnected: '断开来源' })[state as 'active' | 'paused' | 'disconnected']) + '</button></form>').join('') : '') + '</article>'
     }).join('') + (!readOnly && receipts ? '<form method="post" action="/tacit/observation/reconnect">' + hidden('token', token) + hidden('caseId', caseId) + '<button class="secondary">重试连接</button><p class="meta">自动重连会持续尝试；此操作只检查原连接，不恢复已停止事项、不批准模型费用。</p></form><details><summary>代理不可用时修复连接</summary><form method="post" action="/tacit/observation/repair-direct">' + hidden('token', token) + hidden('caseId', caseId) + '<p>先验证当前应用可否直连飞书；验证成功后仅切换飞书连接路线，保留原网络配置，不恢复事项或改变费用授权。</p><button class="secondary">验证并使用飞书直连</button></form></details>' : '') + '</section>' : '') + '</section>'
-  return selectedChat ? '<details class="wb-source-origins"><summary>持续收件设置</summary>' + content + '</details>' : content
+  return content
 }
 
 export function delegationSettings(repository: DomainRepository, caseId: string, token: string, readOnly: boolean) {

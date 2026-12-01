@@ -10,19 +10,20 @@ export interface RelationEdge {
 export interface RelationGroup { id: string; title: string; meta: string; nodeIds: string[] }
 export interface RelationCanvas { nodes: RelationNode[]; edges: RelationEdge[]; warnings: string[]; groups?: RelationGroup[] }
 export function relationCanvasView(canvas: RelationCanvas, params: URLSearchParams, options: {
-  id: string; label: string; lanes: string[]; help: string; compactControls?: boolean; context?: Record<string, string>; href: (extra: Record<string, string>) => string
+  id: string; label: string; lanes: string[]; help: string; compactControls?: boolean; deferredDetails?: boolean; context?: Record<string, string>; href: (extra: Record<string, string>) => string
 }): string {
   if (!canvas.nodes.length) return '<p class="wb-empty">尚无可显示的关系记录。</p>'
   const mode = params.get('graphView') === 'list' ? 'list' : 'canvas'
   const scale = Math.min(1.5, Math.max(.25, Number(params.get('scale')) || .75))
   const records = new Map([...canvas.nodes, ...canvas.edges].map(record => [record.id, record]))
+  const nodesById = new Map(canvas.nodes.map(node => [node.id, node]))
   const selected = records.has(params.get('selected') ?? '') ? params.get('selected')! : canvas.nodes[0]!.id
   const href = (extra: Record<string, string>) => e(options.href({ graphView: mode, scale: String(scale), selected, ...extra }))
   const positions = new Map<string, { x: number; y: number; width: number }>(), rows = options.lanes.map(() => 0)
   const boxes: { id: string; title: string; meta: string; y: number; height: number; nodeIds: string[] }[] = []
   let groupBottom = 48
   for (const group of canvas.groups ?? []) {
-    const members = group.nodeIds.map(id => canvas.nodes.find(node => node.id === id)).filter((node): node is RelationNode => !!node && node.lane === 0)
+    const members = group.nodeIds.map(id => nodesById.get(id)).filter((node): node is RelationNode => !!node && node.lane === 0)
     if (!members.length) continue
     const top = groupBottom
     for (const [index, node] of members.entries()) positions.set(node.id, { x: index ? 42 : 24, y: top + 46 + index * 108, width: index ? 216 : 234 })
@@ -50,11 +51,12 @@ export function relationCanvasView(canvas: RelationCanvas, params: URLSearchPara
     boxes.map(box => '<g class="wg-skill-group" data-skill-group="' + e(box.id) + '" role="group" aria-label="' + e(box.title + ' · ' + box.meta) + '"><title>' + e(box.title + ' · ' + box.meta) + '</title><rect x="12" y="' + box.y + '" width="262" height="' + box.height + '" rx="14"/><text x="24" y="' + (box.y + 19) + '">' + e(clip(box.title, 23)) + '</text><text class="wg-group-meta" x="24" y="' + (box.y + 35) + '">' + e(clip(box.meta, 28)) + '</text></g>').join('') +
     canvas.edges.map((edge, index) => {
       const from = positions.get(edge.from)!, to = positions.get(edge.to)!
-      const sameLane = canvas.nodes.find(node => node.id === edge.from)!.lane === canvas.nodes.find(node => node.id === edge.to)!.lane, right = !sameLane && to.x > from.x
+      const fromNode = nodesById.get(edge.from)!, toNode = nodesById.get(edge.to)!
+      const sameLane = fromNode.lane === toNode.lane, right = !sameLane && to.x > from.x
       const x1 = from.x + (right || sameLane ? from.width : 0), x2 = to.x + (right ? 0 : to.width), y1 = from.y + 48, y2 = to.y + 48
       const bend = sameLane ? from.x + 260 + index % 3 * 12 : (x1 + x2) / 2
       const path = `M${x1},${y1} C${bend},${y1} ${bend},${y2} ${x2},${y2}`
-      return '<a class="wg-edge ' + edge.type + (edge.id === selected ? ' is-selected' : '') + '" data-work-select="' + e(edge.id) + '" data-from="' + e(edge.from) + '" data-to="' + e(edge.to) + '" href="' + href({ selected: edge.id }) + '" aria-label="' + e(edge.label + '：' + canvas.nodes.find(n => n.id === edge.from)!.title + ' → ' + canvas.nodes.find(n => n.id === edge.to)!.title) + '"><title>' + e(edge.label) + '</title><path class="wg-edge-hit" d="' + path + '"/><path class="wg-edge-line" d="' + path + '" marker-end="url(#wg-arrow)"/>' + ('<text x="' + (sameLane ? bend : (x1 + x2) / 2) + '" y="' + ((y1 + y2) / 2 - 6) + '">' + e(edge.label) + '</text>') + '</a>'
+      return '<a class="wg-edge ' + edge.type + (edge.id === selected ? ' is-selected' : '') + '" data-work-select="' + e(edge.id) + '" data-from="' + e(edge.from) + '" data-to="' + e(edge.to) + '" href="' + href({ selected: edge.id }) + '" aria-label="' + e(edge.label + '：' + fromNode.title + ' → ' + toNode.title) + '"><title>' + e(edge.label) + '</title><path class="wg-edge-hit" d="' + path + '"/><path class="wg-edge-line" d="' + path + '" marker-end="url(#wg-arrow)"/>' + ('<text x="' + (sameLane ? bend : (x1 + x2) / 2) + '" y="' + ((y1 + y2) / 2 - 6) + '">' + e(edge.label) + '</text>') + '</a>'
     }).join('') +
     canvas.nodes.map(node => {
       const p = positions.get(node.id)!, lines = wrap(node.title)
@@ -69,9 +71,9 @@ export function relationCanvasView(canvas: RelationCanvas, params: URLSearchPara
     (canvas.warnings.map(warning => '<p class="notice">' + e(warning) + '</p>').join('')) +
     '<div class="wg-body"><div class="wg-surface"><div class="wg-viewport" data-work-viewport tabindex="0" aria-label="关系画布，可横向和纵向滚动"' + (mode === 'list' ? ' hidden' : '') + '>' + drawing + '</div><div class="wg-list" data-work-list' + (mode !== 'list' ? ' hidden' : '') + '>' +
     (canvas.groups ?? []).map(group => '<details class="wg-group-list" data-skill-list-group="' + e(group.id) + '" open><summary>' + e(group.title + ' · ' + group.meta) + '</summary>' +
-      group.nodeIds.map(id => canvas.nodes.find(node => node.id === id)).filter((node): node is RelationNode => !!node).map(node => '<p><a data-work-select="' + e(node.id) + '" href="' + href({ selected: node.id, graphView: 'list' }) + '">' + e(node.label + ' · ' + node.title) + '</a></p>').join('') + '</details>').join('') +
+      group.nodeIds.map(id => nodesById.get(id)).filter((node): node is RelationNode => !!node).map(node => '<p><a data-work-select="' + e(node.id) + '" href="' + href({ selected: node.id, graphView: 'list' }) + '">' + e(node.label + ' · ' + node.title) + '</a></p>').join('') + '</details>').join('') +
     canvas.nodes.filter(node => !(canvas.groups ?? []).some(group => group.nodeIds.includes(node.id))).map(node => '<details><summary>' + e(node.label) + ' · ' + e(node.title) + '</summary><p class="meta">' + e(node.meta) + '</p><a class="button secondary" data-work-select="' + e(node.id) + '" href="' + href({ selected: node.id, graphView: 'list' }) + '">在侧栏核读证据与版本 →</a></details>').join('') +
     canvas.edges.map(edge => '<details><summary>关系 · ' + e(edge.label) + '</summary><a class="button secondary" data-work-select="' + e(edge.id) + '" href="' + href({ selected: edge.id, graphView: 'list' }) + '">核读该关系的依据 →</a></details>').join('') + '</div></div>' +
     '<aside class="wg-inspector" aria-label="图谱证据侧栏" tabindex="-1"><p class="wg-inspector-label">依据与版本 <span>只读 · 不调用 AI</span></p><div data-work-announcement class="wg-sr" role="status" aria-live="polite"></div>' +
-    [...records].map(([id, record]) => '<section data-work-panel="' + e(id) + '"' + (selected !== id ? ' hidden' : '') + '>' + record.detail + '</section>').join('') + '</aside></div></section>'
+    (options.deferredDetails ? '' : [...records].map(([id, record]) => '<section data-work-panel="' + e(id) + '"' + (selected !== id ? ' hidden' : '') + '>' + record.detail + '</section>').join('')) + '</aside></div></section>'
 }

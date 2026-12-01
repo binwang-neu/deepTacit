@@ -69,6 +69,20 @@ test('opening a material bookmark restores its drawer, fragment and category ove
   expect(navigate).toHaveBeenLastCalledWith('/tacit/workbench?case=a&view=overview')
 })
 
+test('a saved reading-coverage bookmark opens the deferred details', async () => {
+  const old = '/tacit/workbench?case=a&view=materials'
+  const detail = old + '&sourceDetail=coverage'
+  window.history.replaceState(null, '', old + '#read-coverage')
+  const main = document.createElement('main'); main.dataset.tacitInitialDetail = old; document.body.prepend(main)
+  vi.mocked(fetch).mockResolvedValueOnce(response('<article id="read-coverage">读取缺口</article>'))
+  const navigate = vi.fn()
+  release = attachConversationWorkspace(document, false, {}, navigate).cleanup
+  await flush()
+  expect(fetch).toHaveBeenCalledWith(window.location.origin + detail + '&panel=1', expect.objectContaining({ method: 'GET' }))
+  expect(navigate).toHaveBeenLastCalledWith(detail + '#read-coverage')
+  expect(document.querySelector('dialog #read-coverage')).not.toBeNull()
+})
+
 test.each([
   ['progress&session=worker', 'progress', '当前工作'],
   ['work&selected=exact&fromReview=1', 'results#change-impact', '成果复核'],
@@ -363,6 +377,48 @@ test('graph records open exact local evidence in the drawer without fetching or 
   expect(document.querySelector('[data-tacit-drawer-full]')).toBeNull()
   expect(document.querySelector('dialog')!.classList.contains('dt-graph-drawer')).toBe(false)
   expect(document.querySelector('[data-work-explorer]')!.contains(document.querySelector('dialog'))).toBe(false)
+})
+
+test('graph fetches only the selected record and ignores an older response after switching to a link', async () => {
+  const recordUrl = (id: string) => '/tacit/workbench?case=a&view=work&graphRecord=1&selected=' + id
+  const graph = document.createElement('section')
+  graph.setAttribute('data-work-explorer', '')
+  graph.innerHTML = `<svg>
+    <a class="wg-node trace" data-node="t" data-tacit-drawer data-graph-record="t" href="${recordUrl('t')}"><text>轨迹</text></a>
+    <a class="wg-node event" data-node="e"><text>事件</text></a>
+    <a data-from="t" data-to="e"></a>
+    <a data-tacit-drawer data-graph-record="te" href="${recordUrl('te')}"><text>连线</text></a>
+    <a data-tacit-drawer data-graph-record="new" href="${recordUrl('new')}"><text>新选中记录</text></a>
+    <a data-tacit-drawer data-graph-record="next" href="${recordUrl('next')}"><text>下一条记录</text></a></svg>`
+  document.querySelector('.dt-workspace')!.append(graph)
+  release = attachConversationWorkspace(document).cleanup
+  const panel = (id: string, title: string, related = '') => new Response(
+    `<main data-tacit-detail-view="work" data-tacit-detail-case="a"><article data-graph-detail="${id}"><h3>${title}</h3></article><div data-graph-related-panels hidden>${related}</div></main>`,
+    { headers: { 'Content-Type': 'text/html' } })
+  let finishOlder!: (response: Response) => void
+  vi.mocked(fetch)
+    .mockResolvedValueOnce(panel('t', '轨迹记录', '<section data-work-panel="e"><h3>关联事件</h3><h4>内容</h4><p>原文内容</p></section>'))
+    .mockResolvedValueOnce(panel('te', '连线记录'))
+    .mockImplementationOnce(() => new Promise(resolve => { finishOlder = resolve }))
+    .mockResolvedValueOnce(panel('next', '最新选中依据'))
+  const click = (id: string) => graph.querySelector('[data-graph-record="' + id + '"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+  const content = document.querySelector('.dt-drawer-content')!
+  expect(graph.querySelector('[data-work-panel]')).toBeNull()
+  expect(fetch).not.toHaveBeenCalled()
+  click('t')
+  expect(graph.querySelector('dialog[open].dt-graph-drawer')).not.toBeNull()
+  await flush()
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(window.location.origin + recordUrl('t') + '&panel=1', expect.objectContaining({ method: 'GET' }))
+  expect(content.querySelector('[data-graph-trace-content]')?.textContent).toContain('原文内容')
+  expect(content.querySelector('[data-graph-related-panels]')).toBeNull()
+  click('te'); await flush()
+  expect(content.textContent).toContain('连线记录')
+  click('new'); click('next'); await flush()
+  const olderRequest = vi.mocked(fetch).mock.calls[2]?.[1]
+  expect(olderRequest?.signal?.aborted).toBe(true)
+  finishOlder(panel('new', '已取消的轨迹'))
+  await flush()
+  expect(content.textContent).toContain('最新选中依据')
 })
 
 test('trace drawer surfaces cited context and exact related records without filling unknown identities or unrelated projects', () => {

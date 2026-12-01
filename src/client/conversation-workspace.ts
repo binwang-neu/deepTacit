@@ -124,6 +124,8 @@ function drawerLabel(url: URL, label?: string | null): string {
   if (view === 'results' && url.hash === '#change-impact') return '成果复核'
   if (view === 'questions') return '待补充问题'
   if (view === 'materials') {
+    if (params.get('sourceDetail') === 'coverage') return '材料读取与缺口'
+    if (params.get('sourceDetail') === 'reception') return '持续收件设置'
     if (params.has('source')) return '材料预览'
     if (params.has('sourceChat')) return '群材料'
     const category = params.get('sourceCategory') as keyof typeof sourceCategories | null
@@ -140,6 +142,10 @@ export function detailTarget(raw: string, location: Location): URL | undefined {
       || !Object.hasOwn(drawerTitles, url.searchParams.get('view') ?? '')
       || url.searchParams.get('case') !== new URL(location.href).searchParams.get('case') || !url.searchParams.get('case')) return
     url.searchParams.delete('panel')
+    // Older reading-coverage bookmarks pointed into the sources landing page.
+    if (url.hash === '#read-coverage' && url.searchParams.get('view') === 'materials'
+      && !url.searchParams.has('sourceCategory') && !url.searchParams.has('sourceDetail'))
+      url.searchParams.set('sourceDetail', 'coverage')
     return url
   } catch { return }
 }
@@ -313,7 +319,7 @@ export function attachOutputWorkspace(document: Document) {
 }
 
 /** Keep exact node details and expose all directly recorded connections. */
-function completeGraphDetail(detail: HTMLElement, graph: Element, id: string, trace: boolean) {
+function completeGraphDetail(detail: HTMLElement, graph: Element, id: string, trace: boolean, panelRoot: Element = graph) {
   const document = detail.ownerDocument
   const section = document.createElement('section'); section.setAttribute('data-graph-trace-content', '')
   const heading = (text: string) => { const h = document.createElement('h4'); h.textContent = text; section.append(h) }
@@ -335,13 +341,13 @@ function completeGraphDetail(detail: HTMLElement, graph: Element, id: string, tr
     const other = edge.dataset.from === id ? edge.dataset.to : edge.dataset.to === id ? edge.dataset.from : undefined
     if (other) related.add(other)
   }
-  const panels = Array.from(graph.querySelectorAll<HTMLElement>('[data-work-panel]'))
+  const panels = new Map(Array.from(panelRoot.querySelectorAll<HTMLElement>('[data-work-panel]'), panel => [panel.dataset.workPanel, panel]))
   for (const [kind, label] of [['trace', '关联业务轨迹'], ['event', '关联工作事件'], ['decision', '关联决策'], ['knowledge', '关联知识'], ['material', '引用材料与原件'], ['relation', '关联关系记录']]) {
     const nodes = Array.from(graph.querySelectorAll<HTMLElement>('[data-node]')).filter(node => node.classList.contains(kind!) && related.has(node.dataset.node!))
     if (!nodes.length) continue
     heading(label!)
     for (const node of nodes) {
-      const panel = panels.find(panel => panel.dataset.workPanel === node.dataset.node)
+      const panel = panels.get(node.dataset.node)
       if (!panel) continue
       const item = document.createElement('article'), title = document.createElement('strong')
       title.textContent = panel.querySelector('h3')?.textContent ?? '关联记录'; item.append(title)
@@ -510,15 +516,17 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
   }
   const load = async (url: URL, label: string, refresh = false) => {
     const next = url.href
+    const page = currentPage
+    const graph = url.searchParams.has('graphRecord') && page?.graphLink?.isConnected ? page.graphLink.closest('[data-work-explorer]') : undefined
     if (!refresh) {
-      restoreDrawer()
+      if (graph) openGraphDrawer(graph)
+      else restoreDrawer()
       release(); release = () => {}; clearTimeout(cue)
       displayedPage = undefined
       title.textContent = label; clearHint()
       content.innerHTML = '<p class="dt-drawer-loading" role="status">正在读取已保存的内容…</p>'
       if (!dialog.open) dialog.showModal()
     }
-    const page = currentPage
     flight?.abort()
     const request = new AbortController(); flight = request; target = next
     url = new URL(next); url.hash = ''; url.searchParams.set('panel', '1')
@@ -557,6 +565,13 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
       const scroll = content.scrollTop
       if (refresh) { release(); clearTimeout(cue) }
       content.replaceChildren(...Array.from(main.childNodes).map(node => document.importNode(node, true)))
+      const relatedPanels = content.querySelector('[data-graph-related-panels]')
+      const graphDetail = content.querySelector<HTMLElement>('[data-graph-detail]')
+      if (graph && graphDetail && relatedPanels && graphDetail.dataset.graphDetail === url.searchParams.get('selected')) {
+        graphDetail.classList.add('wg-inspector')
+        completeGraphDetail(graphDetail, graph, graphDetail.dataset.graphDetail!, page?.graphLink?.classList.contains('trace') ?? false, relatedPanels)
+      }
+      relatedPanels?.remove()
       if (!hasDirectoryPicker) for (const button of content.querySelectorAll<HTMLButtonElement>('[data-tacit-directory-picker]')) { button.hidden = true; button.disabled = true; const hint = document.createElement('p'); hint.className = 'muted'; hint.textContent = '可在上方粘贴授权目录的完整路径。'; button.after(hint) }
       displayedPage = page
       updateBack()
@@ -612,7 +627,8 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
     }
     if (page.savedContent) {
       flight?.abort(); flight = undefined; release(); clearTimeout(cue)
-      restoreDrawer()
+      if (graph) openGraphDrawer(graph)
+      else restoreDrawer()
       target = page.url.href; title.textContent = page.label; displayedPage = page
       clearHint()
       content.replaceChildren(...page.savedContent); page.savedContent = undefined
@@ -624,7 +640,7 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
       ;(returned?.isConnected ? returned : closeButton).focus({ preventScroll: true })
       return
     }
-    if (!graph || !page.graphLink) {
+    if (!graph || !page.graphLink || page.url.searchParams.has('graphRecord')) {
       if (flight && target === page.url.href) return
       void load(page.url, page.label)
       return
@@ -825,9 +841,8 @@ export function attachConversationWorkspace(document: Document, hasDirectoryPick
   document.addEventListener('keydown', graphKeys)
   child.addEventListener('popstate', popped)
   const entry = document.querySelector<HTMLElement>('main[data-tacit-initial-detail]')?.dataset.tacitInitialDetail
-  const initial = entry && detailTarget(entry, child.location)
+  const initial = entry && detailTarget(entry + child.location.hash, child.location)
   if (initial) {
-    initial.hash = child.location.hash
     const overview = WORKBENCH + '?' + new URLSearchParams({ case: initial.searchParams.get('case')!, view: 'overview' })
     child.history.replaceState(child.history.state, '', overview)
     visit(initial, drawerLabel(initial), undefined, true)

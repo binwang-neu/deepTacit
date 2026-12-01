@@ -344,7 +344,16 @@ test('work graph API and forms preserve Harness admission, role, CSRF and readon
     expect(reopenedDocument.querySelector('[data-work-explorer]')).toBeNull()
     expect(reopenedDocument.querySelector('#work-record h3')?.textContent).toBe('合成轨迹')
     const overview = new JSDOM((await f.request('/tacit/workbench?case=graph-c&view=overview')).body).window.document
-    expect(overview.querySelector('[data-output-graph="knowledge"] [data-node="' + trace.id + '"]')).not.toBeNull()
+    const graph = overview.querySelector('[data-output-graph="knowledge"]')!
+    const node = graph.querySelector('[data-node="' + trace.id + '"]')!
+    expect(node).not.toBeNull()
+    expect(graph.querySelector('[data-work-panel]')).toBeNull()
+    const graphDetail = new URL(node.getAttribute('href')!, 'http://local')
+    expect(graphDetail.searchParams.get('graphRecord')).toBe('1')
+    graphDetail.searchParams.set('panel', '1')
+    const exactGraphRecord = await f.request(graphDetail.pathname + graphDetail.search)
+    expect(exactGraphRecord.status).toBe(200)
+    expect(new JSDOM(exactGraphRecord.body).window.document.querySelector('#work-record h3')?.textContent).toBe('合成轨迹')
     expect((await f.request('/tacit/workbench?case=graph-c&view=work&selected=a&selected=b')).status).toBe(400)
     const page = new JSDOM((await f.request('/tacit/workbench?case=graph-c&view=work')).body).window.document
     expect(page.querySelector('[data-work-explorer]')).toBeNull()
@@ -727,7 +736,11 @@ test('coverage pages expose bounded gap lists and explicit, protected, idempoten
     expect(listed.body).not.toContain('/private/raw'); expect(listed.body).not.toContain('私有正文')
     expect(JSON.parse(listed.body).gaps).toHaveLength(2)
     expect((await f.request('/tacit/api/coverage?case=production')).body).toBe(listed.body)
-    const html = await f.request('/tacit/workbench?case=production&view=materials'), doc = new JSDOM(html.body).window.document
+    const sources = await f.request('/tacit/workbench?case=production&view=materials&panel=1')
+    const sourcesDoc = new JSDOM(sources.body).window.document
+    expect(sourcesDoc.querySelector('#read-coverage')).toBeNull()
+    const coverageLink = sourcesDoc.querySelector('a[href*="sourceDetail=coverage"]')!.getAttribute('href')!
+    const html = await f.request(coverageLink), doc = new JSDOM(html.body).window.document
     expect(f.store.db.prepare('SELECT total_changes() n').get()!.n).toBe(changes)
     expect(doc.querySelector('#read-coverage .coverage-gap-scroll[tabindex="0"]')).not.toBeNull()
     expect(html.body).toContain('.coverage-gap-scroll{max-height:320px;overflow-y:auto;')
@@ -740,7 +753,7 @@ test('coverage pages expose bounded gap lists and explicit, protected, idempoten
     expect((await f.request('/tacit/links/refresh', 'POST', fields, { origin: 'https://example.com' })).status).toBe(400)
     const saved = await f.request('/tacit/links/refresh', 'POST', fields)
     expect(saved.status).toBe(303)
-    expect(saved.headers.location).toBe('/tacit/workbench?case=production&view=materials#read-coverage')
+    expect(saved.headers.location).toBe('/tacit/workbench?case=production&view=materials&sourceDetail=coverage#read-coverage')
     expect((await f.request('/tacit/links/refresh', 'POST', fields)).headers.location).toBe(saved.headers.location)
     expect(f.store.db.prepare('SELECT COUNT(*) n FROM tacit_link_attempt').get()!.n).toBe(1)
     expect(f.store.db.prepare('SELECT COUNT(*) n FROM tacit_domain_event').get()!.n).toBe(1)
@@ -750,6 +763,43 @@ test('coverage pages expose bounded gap lists and explicit, protected, idempoten
     f.store.db.prepare("INSERT INTO tacit_domain_meta VALUES('read_only','1')").run()
     expect((await f.request('/tacit/links/refresh', 'POST', fields)).status).toBe(400)
     expect((await f.request('/tacit/api/coverage?case=production')).status).toBe(200)
+  } finally { f.close() }
+})
+
+test('Feishu group materials defer saved reception details and preserve the return link', async () => {
+  const f = fixture()
+  try {
+    const caseId = 'group-materials', chatId = 'oc_listed', otherChat = 'oc_other', messageId = 'om_source'
+    const write = (objectId: string, kind: import('../src/tacit/domain/contracts.ts').ObjectKind, value: unknown) => f.repository.write({
+      key: objectId, caseId, objectId, kind, expectedRevision: 0, inputSnapshot: 'fixture', actor: 'human', origin: 'user', value,
+    })
+    const addGroup = (chat: string, identity: string) => {
+      const source = write(chat, 'material', { id: chat, title: '材料 ' + chat, hash: domainDigest(chat), kind: 'txt',
+        blob: 'fixture', paths: [], parents: [], regions: [], warnings: [], links: [], images: [], attachments: [],
+        importedAt: '2026-11-06', coverage: 'complete', remote: { version: 1, provider: 'feishu', chatId: chat, messageId } })
+      write('watch-' + chat, 'source_observation', { schema: 'deeptacit.source-observation.v2', provider: 'feishu', chatId: chat,
+        anchor: messageId, delegationRevisionId: 'fixture', state: 'paused', identity, reason: '已授权',
+        coverage: 'received-events-only; history-is-permission-dependent', coverageState: 'unknown', verifiedMaterialRevisionId: source.id })
+    }
+    Object.assign(f.runtime, { sources: { instance: () => undefined } })
+    write(caseId, 'case', { title: '飞书群材料', objective: '验证信息源', scope: '' })
+    addGroup(chatId, '本群机器人')
+    addGroup(otherChat, '其他群机器人')
+    const group = '/tacit/workbench?case=' + caseId + '&view=materials&sourceCategory=feishu&sourceChat=' + chatId
+    const groupPage = await f.request(group + '&panel=1')
+    expect(groupPage.status).toBe(200)
+    expect(groupPage.body).toContain('材料 ' + chatId)
+    expect(groupPage.body).not.toContain('材料 ' + otherChat)
+    expect(groupPage.body).not.toContain('data-source-observation=')
+    const doc = new JSDOM(groupPage.body).window.document
+    const href = doc.querySelector('a[href*="sourceDetail=reception"]')!.getAttribute('href')!
+    expect(href).toBe(group + '&sourceDetail=reception')
+    const detail = await f.request(href + '&panel=1')
+    expect(detail.status).toBe(200)
+    const details = new JSDOM(detail.body).window.document
+    expect(details.querySelector('[data-tacit-drawer-parent]')?.getAttribute('href')).toBe(group)
+    expect(details.querySelector('[data-source-observation]')?.textContent).toContain('本群机器人')
+    expect(detail.body).not.toContain('其他群机器人')
   } finally { f.close() }
 })
 test('historical entry opens the platform and ambiguous IDs preserve database selection', async () => {
