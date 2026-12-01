@@ -63,7 +63,8 @@ export class Setup {
       }
     })()
     this.feishuRecovery = operation
-    void operation.finally(() => { if (this.feishuRecovery === operation) this.feishuRecovery = undefined })
+    const clear = () => { if (this.feishuRecovery === operation) this.feishuRecovery = undefined }
+    void operation.then(clear, clear)
     return operation
   }
   /** Resolve deployment accounts and apply the worker environment, recording `SetupError` failures in `problem`/`feishuProblem` and rethrowing unexpected errors. */

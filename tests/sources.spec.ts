@@ -1119,6 +1119,17 @@ describe('feishu event consumer', () => {
     expect(health.feishu?.state).toBe('ready')
     controller.abort(); await running; store.close()
   }, 20000)
+  it('retries a failed Feishu event loop after a temporary settings read error', async () => {
+    writeFileSync(join(dir, 'events'), event('om_after_error', 'oc_dm', 'p2p') + '\n')
+    const { ctx, health, store } = consumerSource(cli('events'))
+    const config = vi.spyOn(ctx, 'config').mockImplementationOnce(() => { throw new Error('temporary settings read error') })
+    try {
+      running = runFeishu(ctx, controller.signal)
+      await vi.waitFor(() => expect(health.feishu?.detail).toContain('automatic retry scheduled'), until)
+      await vi.waitFor(() => expect(store.triggers.get(feishuTriggerId('om_after_error'))).toBeDefined(), until)
+      expect(health.feishu?.state).toBe('ready')
+    } finally { controller.abort(); await running; config.mockRestore(); store.close() }
+  }, 20000)
   it('drops the events it reads once the Source is off', async () => {
     writeFileSync(join(dir, 'events'), event('om_9', 'oc_group', 'group') + '\n')
     const { ctx, health, store, turnOff } = consumerSource(cli('late'))

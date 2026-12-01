@@ -15,8 +15,22 @@ import { KV } from '../kv.ts'
 import { cursorAt, POLL_HORIZON_MS, polled, pollThreads as pollEach } from './poll.ts'
 import type { FeishuConfig } from './feishu.ts'
 
-export const runFeishu = (ctx: SourceContext, signal: AbortSignal): Promise<unknown> =>
-  Promise.allSettled([watch, backfillLoop, chatNamesLoop].map(loop => loop(ctx, signal)))
+export function runFeishu(ctx: SourceContext, signal: AbortSignal): Promise<unknown> {
+  const supervise = async (loop: typeof watch, entry?: 'feishu' | 'history') => {
+    let retry: number | undefined
+    while (!signal.aborted) {
+      const began = Date.now()
+      try { await loop(ctx, signal); return }
+      catch {
+        if (signal.aborted) return
+        if (entry) ctx.report(entry, { state: 'error', detail: 'Feishu background loop failed; automatic retry scheduled', at: new Date().toISOString() })
+        retry = consumerRetry(retry, Date.now() - began)
+        await delay(retry, undefined, { signal }).catch(() => {})
+      }
+    }
+  }
+  return Promise.allSettled([supervise(watch, 'feishu'), supervise(backfillLoop, 'history'), supervise(chatNamesLoop)])
+}
 const enabled = (ctx: SourceContext): FeishuConfig | undefined => ctx.config<FeishuConfig>(SOURCE)
 const bot = (ctx: SourceContext): FeishuBot => {
   const resolved = ctx.deployment.feishu
@@ -68,13 +82,18 @@ async function watch(ctx: SourceContext, signal: AbortSignal): Promise<void> {
       continue
     }
     const running = new AbortController()
-    const check = setInterval(() => { if (!enabled(ctx)) running.abort() }, 5000)
+    let settingsUnreadable = false
+    const check = setInterval(() => {
+      try { if (!enabled(ctx)) running.abort() }
+      catch { settingsUnreadable = true; running.abort() }
+    }, 5000)
     const stop = () => running.abort()
     signal.addEventListener('abort', stop, { once: true })
     const began = Date.now()
     try { await consume(ctx, running.signal) }
     catch (error) { if (!running.signal.aborted) ctx.report('feishu', { state: 'error', detail: String(error) }) }
     finally { clearInterval(check); signal.removeEventListener('abort', stop) }
+    if (settingsUnreadable) throw new Error('Feishu settings temporarily unavailable')
     if (running.signal.aborted) continue
     retry = consumerRetry(retry, Date.now() - began)
     await delay(retry, undefined, { signal }).catch(() => {})
@@ -111,7 +130,16 @@ async function consume(ctx: SourceContext, signal: AbortSignal): Promise<void> {
       LARKSUITE_CLI_NO_SKILLS_NOTIFIER: '1' } })
   const stdout = createInterface({ input: child.stdout }); const stderr = createInterface({ input: child.stderr })
   let chain = Promise.resolve(); let diagnostic = ''; let ready = false
-  const stop = (): void => { child.stdin.end(); child.kill('SIGTERM') }
+  let forceStop: ReturnType<typeof setTimeout> | undefined
+  const stop = () => {
+    if (forceStop || child.exitCode !== null || child.signalCode !== null) return
+    forceStop = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    }, 5000)
+    child.stdin.end(); child.kill('SIGTERM')
+  }
+  const pipeFailed = () => { diagnostic = 'Feishu event consumer pipe failed'; stop() }
+  child.stdin.on('error', pipeFailed); stdout.on('error', pipeFailed); stderr.on('error', pipeFailed)
   signal.addEventListener('abort', stop, { once: true })
   const timeout = setTimeout(() => { diagnostic = 'Feishu event consumer did not become ready within 45 seconds'; stop() }, 45_000)
   stderr.on('line', (line: string) => {
@@ -135,11 +163,12 @@ async function consume(ctx: SourceContext, signal: AbortSignal): Promise<void> {
   })
   try {
     await new Promise<void>((resolve, reject) => {
-      child.once('error', reject)
+      child.on('error', error => { if (child.pid === undefined) reject(error); else pipeFailed() })
       const exited = (code: number | null) => new Error(`Feishu event consumer exited (${code}, ready=${ready}): ${eventDiagnostic(diagnostic)}`)
       child.once('close', (code) => signal.aborted ? resolve() : reject(exited(code)))
+      if (signal.aborted) stop()
     })
-  } finally { clearTimeout(timeout); signal.removeEventListener('abort', stop); stdout.close(); stderr.close(); await chain }
+  } finally { clearTimeout(timeout); clearTimeout(forceStop); signal.removeEventListener('abort', stop); stdout.close(); stderr.close(); await chain }
 }
 
 /** Refreshes the map of joined chats (`chat_id -> name`); throws on failure so the previously stored list remains intact. */
