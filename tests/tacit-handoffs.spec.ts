@@ -11,6 +11,7 @@ import { BudgetLedger } from '../src/tacit/domain/budget.ts'
 import { DomainCommands } from '../src/tacit/domain/commands.ts'
 import { DomainWorkspace } from '../src/tacit/domain/workspace.ts'
 import { delegationResultSummary } from '../src/tacit/domain/workbench-results.ts'
+import { delegationConversation } from '../src/tacit/domain/delegation-view.ts'
 import { domainTools } from '../src/tacit/domain/tools.ts'
 import { domainTrigger } from '../src/tacit/domain/source.ts'
 import { caseOutcomes } from '../src/tacit/domain/outcomes.ts'
@@ -557,6 +558,75 @@ test('publication cannot reuse a verifier record from a different input snapshot
       inputSnapshot: 'different-snapshot', actor: verifier.sessionId, origin: 'legacy', value: valid.value })
     await expect(f.main('tacit_publish', { key: 'publish', caseId: 'case', candidateRevisionId: f.candidate.id, expectedRevision: 0 })).rejects.toThrow(/different input snapshot/)
     expect(caseOutcomes(f.repository, 'case').items[0]!.publication.publishable).toBe(false)
+  } finally { f.close() }
+})
+
+test('publication records a conversation handoff before the coordinator makes another model call', async () => {
+  const f = await fixture(true)
+  try {
+    const verifier = await f.start(f.candidateEvent, 'verifier'); await verifier.read()
+    await verifier.run('tacit_verify', f.verifyInput)
+    const command = { key: 'publish-with-handoff', caseId: 'case', candidateRevisionId: f.candidate.id, expectedRevision: 0 }
+    const published = await f.main('tacit_publish', command) as DomainRevision
+    await expect(f.main('tacit_publish', command)).resolves.toEqual(published)
+    const handoffs = f.repository.revisions('case').filter(item => item.kind === 'delegation_message'
+      && (item.value as { action?: string }).action === 'publication')
+    expect(handoffs).toHaveLength(1)
+    expect(handoffs[0]!.value).toMatchObject({ role: 'assistant', resultRevisionId: published.id,
+      text: expect.stringContaining('投料') })
+    expect(f.ledger.calls('case')).toHaveLength(0)
+    const mandateId = currentDelegation(f.repository, 'case')!.value.mandateId
+    const budgetId = f.repository.mandate(mandateId)!.budgetId
+    const attribution = { callId: 'after-delivery', caseId: 'case', sessionId: 'main', budgetId }
+    f.ledger.reserve(attribution, 10, 5)
+    f.ledger.dispatch(attribution.callId, 'fixture', 'fixture')
+    f.ledger.unknown(attribution.callId, { reason: 'response stream interrupted' })
+    const workCase = new DomainWorkspace(f.runtime, f.repository, f.ledger).workCase('workspace', 'case')!
+    expect(delegationConversation(f.repository, 'case', 'csrf', workCase)).toContain('已完成独立核验并发布本轮成果。')
+    expect(f.ledger.call(attribution.callId)).toMatchObject({ state: 'unknown' })
+    expect(f.ledger.call(attribution.callId)!.retryAuthorization).toBeUndefined()
+  } finally { f.close() }
+})
+
+test('an independent verifier records an uncovered prerequisite before a corrected decision guide can pass', async () => {
+  const f = await fixture()
+  try {
+    const citations = f.verifyInput.citations
+    const output = structuredClone(f.propose.output)
+    output.knowledge.push({ key: 'feeding-guide', title: '怎样确定可以投料', statement: '核对工艺单后才可判断能否投料。',
+      kind: 'requirement', scope: { process: '投料', product: '', stage: '', node: '', batch: '', sopVersion: '' }, citations,
+      counterEvidence: [], uncertainty: '实际工艺单以本轮记录为准。', relation: 'new', relatedKey: '', verification: 'candidate',
+      discovery: { schema: 'deeptacit.knowledge-discovery.v1', method: 'material_explicit', rationale: '原文将工艺单列为准备条件。',
+        premises: [{ id: 'requirement', statement: '投料需工艺单。', citations }], alternatives: [], counterexamples: [],
+        search: [{ query: '投料', outcome: '找到工艺单要求。', citations }], boundaries: ['适用于工艺单要求覆盖的投料。'], openQuestions: [],
+        application: { question: '我现在能投料吗？', branches: [
+          { id: 'ready', kind: 'normal', when: '已有工艺单且已核对', decision: '可按工艺单操作', next: '按工艺单投料', citations },
+          { id: 'missing', kind: 'missing_input', when: '工艺单缺失', decision: '待补输入', next: '取得工艺单', citations },
+        ] } } })
+    const submit = async (expectedRevision: number) => {
+      const candidate = await f.investigator.run('tacit_propose', { ...f.propose, key: 'guide-' + expectedRevision, expectedRevision, output }) as DomainRevision
+      const verifier = await f.start(f.eventFor(candidate, 'candidate.submitted'), 'verifier'); await verifier.read()
+      return { candidate, submitReview: (verdict: 'supported' | 'insufficient', applicationCoverage?: object) => verifier.run('tacit_verify', {
+        ...f.verifyInput, key: 'guide-review-' + expectedRevision + '-' + verdict, candidateRevisionId: candidate.id, verdict,
+        checks: [...f.verifyInput.checks, { group: 'knowledge', key: 'feeding-guide', verdict, reasoning: '独立核对工艺单要求和操作场景。', citations,
+          reasoningAssessment: { schema: 'deeptacit.reasoning-assessment.v1', evidenceBasis: 'business_material', scopeRationale: '限本轮投料。',
+            premiseChecks: [{ id: 'requirement', verdict: 'supported', rationale: '已核读工艺单要求。', citations }], alternativeChecks: [], counterexampleChecks: [],
+            caseComparisons: [{ description: '原文要求工艺单。', outcome: 'supports', citations }], counterexampleSearch: [{ query: '投料', result: '发现工艺单要求。', citations }],
+            applicationChecks: output.knowledge[0]!.discovery!.application!.branches.map(branch => ({ id: branch.id, verdict: 'supported', rationale: '与工艺单要求一致。', citations })),
+            ...(applicationCoverage ? { applicationCoverage } : {}) } }] }) }
+    }
+    const first = await submit(1)
+    await expect(first.submitReview('supported')).rejects.toThrow(/coverage/)
+    const pending = { scenario: '已取得工艺单，尚未核对。', nextAction: '执行工艺单核对并按结果判断。', citations }
+    await expect(first.submitReview('supported', { ...pending, verdict: 'missing' })).rejects.toThrow(/coverage/)
+    await expect(first.submitReview('insufficient', { ...pending, verdict: 'missing' })).resolves.toMatchObject({ value: { verdict: 'insufficient' } })
+    expect(caseOutcomes(f.repository, 'case').items.find(item => item.candidateRevisionId === first.candidate.id)?.publication.publishable).toBe(false)
+    output.knowledge[0]!.discovery!.application!.branches.push({ id: 'check', kind: 'normal', when: '工艺单已取得但尚未核对',
+      decision: '先核对，等待结果后再判断能否投料', next: pending.nextAction, citations })
+    const corrected = await submit(2)
+    await expect(corrected.submitReview('supported', { ...pending, verdict: 'covered', pendingBranchId: 'ready', completedBranchId: 'ready' })).rejects.toThrow(/coverage/)
+    await expect(corrected.submitReview('supported', { ...pending, verdict: 'covered', pendingBranchId: 'check', completedBranchId: 'ready' })).resolves.toMatchObject({ value: { verdict: 'supported' } })
+    expect(caseOutcomes(f.repository, 'case').items.find(item => item.candidateRevisionId === corrected.candidate.id)?.publication.publishable).toBe(true)
   } finally { f.close() }
 })
 

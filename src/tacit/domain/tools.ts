@@ -286,7 +286,7 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
         name: role, note: skillReview || skillTrial ? '通过专用工具获取固定输入，不接受主会话附加业务答案' : reason, reason: skillReview || skillTrial ? '显式授权的独立技能任务' : reason, rules: ['case-investigation'], ...runtime.engine.candidate(triggerId)?.evalId
           ? { evalId: runtime.engine.candidate(triggerId)!.evalId } : {} })
       return result
-    }), delegationRoutingBasis(runtime, triggerId)) }), tool({ name: 'tacit_publish', description: 'Publish an independently verified exact candidate revision. This never confirms expert knowledge.',
+    }), delegationRoutingBasis(runtime, triggerId)) }), tool({ name: 'tacit_publish', description: 'Publish an independently verified exact candidate revision and save its delivery message in the delegation conversation. This never confirms expert knowledge.',
     schema: z.object({ key, caseId: id, candidateRevisionId: id, expectedRevision: z.number().int().min(0) }).strict(),
     execute: async ({ key, caseId, candidateRevisionId, expectedRevision }) => runtime.store.atomic(() => {
       const candidate = repository.revision(candidateRevisionId)!
@@ -296,8 +296,21 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
         .get(caseId, candidate.objectId, candidate.revision)
       const mandateId = event && JSON.parse(String(event.value)).mandateId
       if (!mandateId || !repository.mandate(mandateId)?.active) throw new Error('Publication authorization revoked')
-      return repository.write({ key, caseId, objectId: 'publication-' + candidate.objectId, kind: 'publication', expectedRevision,
+      const published = repository.write({ key, caseId, objectId: 'publication-' + candidate.objectId, kind: 'publication', expectedRevision,
         inputSnapshot: candidate.inputSnapshot, actor: agent.id, origin: 'agent', value })
+      const delegation = currentDelegation(repository, caseId)
+      const messageId = 'publication-message-' + published.id
+      if (delegation && !repository.latest(caseId, messageId)) {
+        const { knowledge, artifacts, matters, limitations } = value.output
+        const highlights = [...knowledge, ...artifacts, ...matters].slice(0, 3).map(item => '「' + item.title + '」').join('、')
+        const boundary = limitations[0]?.slice(0, 200)
+        const text = '已完成独立核验并发布本轮成果。' + (highlights ? '本轮包括' + highlights + '。' : '')
+          + (boundary ? '\n适用限制：' + boundary : '') + '\n可在「成果」查看完整结论与原文依据。'
+        repository.write({ key: messageId, caseId, objectId: messageId, kind: 'delegation_message', expectedRevision: 0,
+          inputSnapshot: delegation.revision.id, actor: agent.id, origin: 'agent',
+          value: { schema: 'deeptacit.delegation-message.v1', role: 'assistant', action: 'publication', text: safeText(text), resultRevisionId: published.id } })
+      }
+      return published
     }) })]
   const descriptor = repository.taskDescriptor(ticket.id)
   if (descriptor?.role === 'skill_consumer')
@@ -496,13 +509,29 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
         return { sourceId, sourceHash: source.hash, units, nextRead: index < source.regions.length ? { sourceId, regionId: source.regions[index]!.id, offset } : null }
       })
     } }),
-  tool({ name: 'tacit_search', description: 'Search authorized source text. Results are navigation hints; read regions before citing them.',
-    schema: z.object({ query: z.string().trim().min(1).max(200), limit: z.number().int().min(1).max(50).default(20) }).strict(),
-    execute: async ({ query, limit }) => ({ matches: scopedMaterials().flatMap(source => source.regions.flatMap(region => {
-      const offset = region.text.indexOf(query)
-      return offset < 0 ? [] : [{ sourceId: source.id, regionId: region.id, locator: region.locator,
-        offset: Math.floor(offset / 8000) * 8000, excerpt: safeText(region.text.slice(Math.max(0, offset - 100), offset + query.length + 200)) }]
-    })).slice(0, limit) }) }),
+  tool({ name: 'tacit_search', description: 'Search authorized source text. For cross-material comparisons, use comparison to return one matching region per material. Optional terms must co-occur in the same region. Use nextOffset with the same query and terms. Results are navigation hints; read regions before citing them.',
+    schema: z.object({ query: z.string().trim().min(1).max(200), limit: z.number().int().min(1).max(50).default(20),
+      comparison: z.object({ terms: z.array(z.string().trim().min(1).max(200)).max(4).optional(), offset: z.number().int().min(0).optional() }).strict().optional(),
+    }).strict(),
+    execute: async ({ query, limit, comparison }) => {
+      const matches = []
+      const start = comparison?.offset ?? 0, terms = comparison?.terms ?? []
+      let index = 0
+      for (const source of scopedMaterials()) {
+        for (const region of source.regions) {
+          const offset = region.text.indexOf(query)
+          if (offset < 0 || !terms.every(term => region.text.includes(term))) continue
+          if (index++ >= start) {
+            if (matches.length === limit) return { matches, nextOffset: start + limit }
+            matches.push({ sourceId: source.id, regionId: region.id, locator: region.locator,
+              offset: Math.floor(offset / 8000) * 8000, excerpt: safeText(region.text.slice(Math.max(0, offset - 100), offset + query.length + 200)) })
+          }
+          if (comparison) break
+          if (matches.length === limit) return { matches }
+        }
+      }
+      return comparison ? { matches, nextOffset: null } : { matches }
+    } }),
   tool({ name: 'tacit_attachment', description: 'Locate an attachment named in an authorized source within the approved local material directory, or provide query copied exactly from the source region at locator to search an institutional number/title reference across filenames without requiring an attachment export; optionally snapshot one returned candidateId and parse it. Filename matches remain unverified identities. Then read original content and compare source/time/version; acquisition is not model reading. No arbitrary path, shell, new channel or credentials.',
     schema: z.object({ sourceId: id, locator: id, query: z.string().trim().min(4).max(160).optional(), action: z.enum(['locate', 'acquire']).default('locate'), candidateId: id.optional() }).strict(),
     execute: async ({ sourceId, locator, query, action, candidateId }, signal) => {
@@ -653,7 +682,7 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
       if (!verificationEvidenceCurrent(repository, candidate, scope.sourceIds)) throw new Error('Candidate has unresolved evidence changes; investigate before verification')
       if (verdict !== 'insufficient' && !citations.length) throw new Error('Verification verdict requires evidence')
       if (verdict !== 'insufficient') mustReadGraph((candidate.value as { graphRevisionIds?: string[] }).graphRevisionIds ?? [])
-      validateChecks(candidateOutput(candidate), verdict, checks)
+      validateChecks(candidateOutput(candidate), verdict, checks, { requireApplicationCoverage: true })
       const sources = scopedMaterials(binding), argumentsToReview = candidateOutput(candidate).knowledge.filter(finding => finding.discovery)
       if (argumentsToReview.length) mustHaveRead({ matters: [], knowledge: argumentsToReview, artifacts: [], questions: [], limitations: ['独立核读论证及反证'] }, binding, sources)
       citations = [...citations, ...checks.flatMap(check => [...check.citations, ...assessmentCitations(check.reasoningAssessment)])]

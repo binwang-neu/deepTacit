@@ -106,6 +106,26 @@ test('coverage reuses the authorization across receipts for the same assignment'
   } finally { f.close() }
 })
 
+test('comparison search pages through distinct authorized materials and requires context terms in the same region', async () => {
+  const f = fixture()
+  try {
+    const regions = (...texts: string[]) => texts.map((text, index) => ({ id: 'p' + index, locator: 'paragraph:' + index, text }))
+    f.material('source', { regions: regions('本轮计划', '本轮常规证据', '本轮常规证据副本') })
+    f.material('other', { regions: regions('本轮后续更正证据') })
+    f.material('private', { regions: regions('本轮私有证据') })
+    const worker = f.worker(['source', 'other'])
+    const comparison = { query: '本轮', limit: 1, comparison: { terms: ['证据'] } }
+    expect(await worker.run('tacit_search', comparison)).toMatchObject({
+      matches: [{ sourceId: 'source', regionId: 'p1' }], nextOffset: 1,
+    })
+    expect(await worker.run('tacit_search', { ...comparison, comparison: { ...comparison.comparison, offset: 1 } })).toMatchObject({
+      matches: [{ sourceId: 'other', regionId: 'p0' }], nextOffset: null,
+    })
+    expect(await worker.run('tacit_search', { query: '本轮', limit: 1 })).toMatchObject({ matches: [{ sourceId: 'source', regionId: 'p0' }] })
+    expect(investigationCoverage(f.repository, 'case', { sessionId: worker.sessionId }).summary.textRead).toBe(0)
+  } finally { f.close() }
+})
+
 test('selected derived subtrees remain authorized without leaking siblings, foreign cases or cyclic sources', async () => {
   const f = fixture()
   try {

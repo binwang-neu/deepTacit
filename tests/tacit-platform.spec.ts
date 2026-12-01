@@ -29,6 +29,8 @@ import { domainHttp } from '../src/tacit/domain/http.ts'
 import { initialWorkspaceTarget, platformLink, workspaceTarget, workspaceDocumentEntry } from '../src/tacit/platform-navigation.ts'
 import { JSDOM } from 'jsdom'
 import type { Finding, Material } from '../src/tacit/execution/types.ts'
+import { bindDiscovery } from '../src/tacit/domain/discovery.ts'
+import { argumentFixture, discoveryRefs } from './fixtures/tacit/discovery.ts'
 
 test('skill API and workbench requests enforce origin, CSRF, selected current knowledge and readonly without model requests', async () => {
   const f = fixture()
@@ -442,6 +444,42 @@ test('decision tables improve the reading view of the bound revision without cha
     const updated = write('rule', 'knowledge', { ...finding, title: '更新后的知识' }, 1)
     expect((await detail(updated.id)).querySelector('.dt-knowledge-decision')).toBeNull()
     expect((await detail(original.id)).querySelector('.dt-knowledge-decision')).toBeNull()
+  } finally { f.close() }
+})
+
+test('a saved decision guide shows actionable branches and fixed evidence while clearly awaiting verification', async () => {
+  const f = fixture()
+  try {
+    const caseId = 'decision-guide'
+    const write = (objectId: string, kind: import('../src/tacit/domain/contracts.ts').ObjectKind, value: unknown) =>
+      f.repository.write({ key: objectId, caseId, objectId, kind, expectedRevision: 0, inputSnapshot: 'fixture',
+        actor: 'fixture', origin: 'user', value })
+    write(caseId, 'case', { title: '判断场景', objective: '验证判断条件', scope: '' })
+    const material = write('source', 'material', { id: 'source', title: '确切原件', kind: 'txt', hash: 'fixed', paths: [], parents: [],
+      regions: [{ id: 'r', locator: 'line:1', text: discoveryRefs.map(ref => ref.quote).join('；') }] })
+    const finding: Finding = { key: 'review', title: '核对本轮人员范围', statement: '按本轮人员核对。', kind: 'inference',
+      scope: { process: '测试', product: '', stage: '', node: '', batch: '', sopVersion: '' }, citations: [discoveryRefs[1]!],
+      counterEvidence: [], uncertainty: '需取得实际名单。', relation: 'new', relatedKey: '', verification: 'candidate',
+      discovery: { ...argumentFixture(), application: { question: '本轮核对谁？', branches: [
+        { id: 'chosen', kind: 'normal', when: '取得本轮名单', decision: '按实际名单核对', next: '核对相关人员的记录', citations: [discoveryRefs[1]!] },
+        { id: 'unknown', kind: 'missing_input', when: '没有本轮名单', decision: '范围待确认', next: '取得本轮名单再判断', citations: [discoveryRefs[1]!] },
+      ] } },
+    }
+    const revision = write('finding', 'knowledge', bindDiscovery(f.repository, caseId, finding))
+    const target = '/tacit/workbench?case=' + caseId + '&view=work&panel=1&selected=' + revision.id
+    const response = await f.request(target)
+    expect(response.status).toBe(200)
+    const document = new JSDOM(response.body).window.document
+    const decision = document.querySelector('#knowledge-application')!
+    expect(decision.textContent).toContain('判断待核验')
+    expect(decision.querySelector('caption')?.textContent).toBe('本轮核对谁？')
+    expect(decision.querySelectorAll('tbody tr')).toHaveLength(2)
+    expect(decision.textContent).toContain('取得本轮名单再判断')
+    expect(decision.querySelector('tbody tr a[href*="revision=' + material.id + '"]')).not.toBeNull()
+    const overview = new JSDOM((await f.request('/tacit/workbench?case=' + caseId)).body).window.document
+    const use = overview.querySelector('[data-knowledge-object="finding"] .quick-use')
+    expect(use?.getAttribute('data-tacit-use-knowledge')).toContain('本轮核对谁？')
+    expect(use?.getAttribute('data-tacit-use-knowledge')).toContain(revision.id)
   } finally { f.close() }
 })
 

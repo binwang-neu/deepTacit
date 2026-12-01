@@ -33,6 +33,36 @@ test('derived origin and support are orthogonal; premises, alternatives and real
     expect(() => assertReasoningSupported(record, bad)).toThrow()
 })
 
+test('a decision guide needs independently supported decisions for the exact scenarios', () => {
+  const record: ReturnType<typeof argumentFixture> = {
+    ...argumentFixture(),
+    application: {
+      question: '本轮应核对哪些人员？',
+      branches: [
+        { id: 'ready', kind: 'normal', when: '已取得本轮实际名单', decision: '只检查本轮实际选定人员', next: '按名单核对记录', citations: [discoveryRefs[1]!] },
+        { id: 'missing', kind: 'missing_input', when: '未取得本轮实际名单', decision: '核对范围待确认', next: '取得本轮名单后重判', citations: [discoveryRefs[1]!] },
+      ],
+    },
+  }
+  const assessment = assessmentFixture()
+  const malformed = structuredClone(record)
+  malformed.application!.branches[1]!.id = malformed.application!.branches[0]!.id
+  const finding = { key: 'decision', title: record.application!.question, statement: '按本轮实际名单核对。', kind: 'inference',
+    scope: { process: '测试', product: '', stage: '', node: '', batch: '', sopVersion: '' },
+    citations: discoveryRefs, counterEvidence: [], uncertainty: '实际名单按各轮取得。', relation: 'new', relatedKey: '', verification: 'candidate' }
+  expect(FindingSchema.safeParse({ ...finding, discovery: record }).success).toBe(true)
+  expect(FindingSchema.safeParse({ ...finding, discovery: malformed }).success).toBe(false)
+  expect(discoveryCitations(record)).toContainEqual(record.application!.branches[1]!.citations[0])
+  expect(() => assertReasoningSupported(record, assessment)).toThrow(/decision scenarios/)
+  const complete = { ...assessment, applicationChecks: record.application!.branches.map(branch =>
+    ({ id: branch.id, verdict: 'supported' as const, rationale: '已按该条件核对判断和下一步', citations: branch.citations })) }
+  expect(() => assertReasoningSupported(record, complete)).not.toThrow()
+  expect(() => assertReasoningSupported(record, { ...complete, applicationChecks: [complete.applicationChecks[0]!] })).toThrow(/decision scenarios/)
+  expect(() => assertReasoningSupported(record, { ...complete, applicationChecks: complete.applicationChecks.map(check =>
+    check.id === 'missing' ? { ...check, verdict: 'unresolved' as const } : check) })).toThrow(/decision scenarios/)
+  expect(() => assertReasoningSupported(argumentFixture(), assessment)).not.toThrow()
+})
+
 test('discovery citations are version-bound, validated as originals and enter the existing impact graph', () => {
   const f = skillFixture({ modern: true })
   try {
@@ -283,7 +313,7 @@ test('unresolved runtime premises are allowed only with a concrete guard; unknow
 })
 
 
-test('actual investigation tools require nested argument reads, bind versions, preserve CAS and keep old knowledge immutable', async () => {
+test('actual investigation tools require decision-branch reads, bind versions, preserve CAS and keep old knowledge immutable', async () => {
   const f = skillFixture({ modern: true })
   try {
     const text = discoveryRefs.map(item => item.quote).join('；'), material = f.write('source', 'material', { ...f.source.value as Material,
@@ -301,7 +331,10 @@ test('actual investigation tools require nested argument reads, bind versions, p
     const tools = domainTools(f.runtime, f.repository, {} as never, { id: binding.sessionId } as never, ticket)
     const run = (name: string, raw: unknown) => { const tool = tools.find(item => item.name === name)!; return tool.execute(tool.schema.parse(raw), f.runtime.lifetime) }
     const finding: Finding = { ...f.knowledge.value as Finding, kind: 'inference', discovery: argumentFixture(), citations: discoveryRefs }
-    finding.discovery!.counterexamples[0]!.citations = [{ sourceId: 'source', regionId: 'hidden', quote: '特定轮次中未选岗位不参与' }]
+    finding.discovery!.application = { question: '本轮核对范围是什么？', branches: [
+      { id: 'chosen', kind: 'normal', when: '已有本轮选定名单', decision: '按实际名单核对', next: '核查本轮已选人员的记录', citations: [discoveryRefs[1]!] },
+      { id: 'exclude', kind: 'exception', when: '岗位未选入本轮', decision: '不作为本轮缺项', next: '记录本轮排除范围', citations: [{ sourceId: 'source', regionId: 'hidden', quote: '特定轮次中未选岗位不参与' }] },
+    ] }
     const output: Output = { matters: [], knowledge: [finding], artifacts: [], questions: [], limitations: ['合成协议测试，不是试点真实业务'] }
     const raw = { key: 'new-argument', objectId: 'argument-result', expectedRevision: 0, output }
     await run('tacit_read', { sourceId: 'source', regionId: 'r' })
@@ -311,6 +344,7 @@ test('actual investigation tools require nested argument reads, bind versions, p
     const candidate = await run('tacit_propose', raw) as import('../src/tacit/domain/contracts.ts').DomainRevision
     const value = candidate.value as { output: Output }
     expect(value.output.knowledge[0]!.discovery!.evidenceVersions![0]!.materialRevisionId).toBe(material.id)
+    expect(value.output.knowledge[0]!.discovery!.application).toEqual(finding.discovery!.application)
     expect(await run('tacit_propose', raw)).toEqual(candidate)
     const corrected = structuredClone(output); corrected.knowledge[0]!.statement = '反例使规则适用范围收窄'; corrected.knowledge[0]!.relation = 'corrects'; corrected.knowledge[0]!.relatedKey = finding.key
     await expect(run('tacit_propose', { ...raw, key: 'stale-cas', output: corrected })).rejects.toThrow(/Revision conflict/)

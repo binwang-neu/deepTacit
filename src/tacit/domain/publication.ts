@@ -18,7 +18,7 @@ export function claimTargets(output: Output) {
     ...graphItems(output.workGraph).map(item => ({ group: 'graph' as const, key: item.key })),
     ...output.questions.filter(item => item.answer).map(item => ({ group: 'answers' as const, key: item.key })) ]
 }
-export function validateChecks(output: Output, verdict: string, checks: ClaimCheck[]): ClaimCheck[] {
+export function validateChecks(output: Output, verdict: string, checks: ClaimCheck[], options?: { requireApplicationCoverage: boolean }): ClaimCheck[] {
   const targets = new Set(claimTargets(output).map(target => target.group + ':' + target.key)), seen = new Set<string>()
   for (const raw of checks) {
     const check = ClaimCheckSchema.parse(raw), key = check.group + ':' + check.key
@@ -26,7 +26,8 @@ export function validateChecks(output: Output, verdict: string, checks: ClaimChe
     if (check.verdict !== 'insufficient' && !check.citations.length) throw new Error('A claim verdict requires independently read evidence')
     if (check.group === 'knowledge' && check.verdict === 'supported') {
       const finding = output.knowledge.find(item => item.key === check.key)!
-      if (finding.discovery) assertReasoningSupported(finding.discovery, check.reasoningAssessment, (finding.rule?.requiredInputs ?? []).map(input => input.split(/[：:]/, 1)[0]!.trim()))
+      if (finding.discovery) assertReasoningSupported(finding.discovery, check.reasoningAssessment,
+        (finding.rule?.requiredInputs ?? []).map(input => input.split(/[：:]/, 1)[0]!.trim()), options)
     }
     seen.add(key)
   }

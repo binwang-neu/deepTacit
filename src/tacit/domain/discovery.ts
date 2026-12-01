@@ -7,6 +7,19 @@ import { isDeepStrictEqual } from 'node:util'
 
 const text = z.string().trim().min(1).max(3000), id = z.string().trim().min(1).max(160)
 const citations = z.array(CitationSchema).max(20)
+const guidance = z.string().trim().min(1).max(600)
+const application = z.object({
+  question: z.string().trim().min(1).max(240).describe('The concrete decision a user needs to make with this knowledge'),
+  branches: z.array(z.object({
+    id, kind: z.enum(['normal', 'exception', 'missing_input']),
+    when: guidance, decision: guidance, next: guidance, citations: citations.min(1).max(5),
+  }).strict()).min(2).max(12),
+}).strict().superRefine(({ branches }, ctx) => {
+  if (new Set(branches.map(branch => branch.id)).size !== branches.length)
+    ctx.addIssue({ code: 'custom', path: ['branches'], message: 'Decision scenario IDs must be unique' })
+  if (!branches.some(branch => branch.kind === 'normal') || !branches.some(branch => branch.kind !== 'normal'))
+    ctx.addIssue({ code: 'custom', path: ['branches'], message: 'Include a normal decision and an evidence-backed exception or missing-input branch' })
+})
 export const DiscoverySchema = z.object({ schema: z.literal('deeptacit.knowledge-discovery.v1'),
   method: z.enum(['material_explicit', 'cross_material_derivation', 'case_induction']),
   rationale: text.describe('Concise reviewable argument connecting evidence to the rule, not a confidence claim'),
@@ -15,6 +28,7 @@ export const DiscoverySchema = z.object({ schema: z.literal('deeptacit.knowledge
   counterexamples: z.array(z.object({ id, observation: text, effect: z.enum(['limits', 'refutes', 'unresolved']), citations }).strict()).max(20),
   search: z.array(z.object({ query: text, outcome: text, citations }).strict()).min(1).max(20),
   boundaries: z.array(text).min(1).max(20), openQuestions: z.array(text).max(20),
+  application: application.optional(),
   evidenceVersions: z.array(z.object({ sourceId: id, materialRevisionId: z.string().min(1).max(200), sourceHash: z.string().min(1).max(200) }).strict()).max(200).optional(),
 }).strict().superRefine((record, ctx) => {
   if (record.premises.some(item => (item.role === 'runtime_input') !== !!item.inputKey)) ctx.addIssue({ code: 'custom', message: 'Runtime premises require an explicit input key; core premises cannot masquerade as runtime inputs' })
@@ -25,7 +39,8 @@ export const DiscoverySchema = z.object({ schema: z.literal('deeptacit.knowledge
 })
 export type Discovery = z.infer<typeof DiscoverySchema>
 export function discoveryCitations(record?: Discovery) {
-  return record ? [...record.premises, ...record.alternatives, ...record.counterexamples, ...record.search].flatMap(item => item.citations) : []
+  return record ? [...record.premises, ...record.alternatives, ...record.counterexamples, ...record.search, ...record.application?.branches ?? []]
+    .flatMap(item => item.citations) : []
 }
 /** Versions are bound by the server after normal evidence/authorization/read checks. */
 export function bindDiscovery(repository: DomainRepository, caseId: string, finding: Finding): Finding {
@@ -42,26 +57,47 @@ export function bindDiscovery(repository: DomainRepository, caseId: string, find
 }
 
 const itemCheck = z.object({ id, verdict: z.enum(['supported', 'bounded', 'unresolved', 'refuted']), rationale: text, citations }).strict()
+const prerequisiteScenario = { scenario: guidance, nextAction: guidance, citations: citations.min(1) }
+const applicationCoverage = z.discriminatedUnion('verdict', [
+  z.object({ verdict: z.literal('covered'), ...prerequisiteScenario, pendingBranchId: id, completedBranchId: id }).strict(),
+  z.object({ verdict: z.literal('missing'), ...prerequisiteScenario }).strict(),
+  z.object({ verdict: z.literal('not_applicable'), rationale: guidance, citations: citations.min(1) }).strict(),
+]).describe('Use independent source evidence to test the most consequential prerequisite when actual inputs are available but the required operation is still pending. Match a distinct actionable branch before and after the operation, report missing with the needed action, or explain why this decision has no such prerequisite. The scenario itself is not source evidence.')
 export const ReasoningAssessment = z.object({ schema: z.literal('deeptacit.reasoning-assessment.v1'),
   premiseChecks: z.array(itemCheck).min(1).max(20), alternativeChecks: z.array(itemCheck).max(20).describe('supported means evidence justifies ruling out the alternative for this rule; bounded means the alternative is confined by explicit scope. An unresolved or favored competing explanation cannot support the rule.'),
   counterexampleChecks: z.array(itemCheck).max(20).describe('Assess whether the current rule accounts for each counterexample within its stated boundary; do not certify an unchanged refuted rule.'),
   caseComparisons: z.array(z.object({ description: text, outcome: z.enum(['supports', 'limits', 'refutes']), citations: citations.min(1) }).strict()).min(1).max(20),
   counterexampleSearch: z.array(z.object({ query: text, result: text, citations }).strict()).min(1).max(20),
+  applicationChecks: z.array(itemCheck).max(12).optional().describe('Independently check each application branch by exact ID, with original evidence for its condition, decision and next step'),
+  applicationCoverage: applicationCoverage.optional(),
   scopeRationale: text, evidenceBasis: z.enum(['business_material', 'model_agreement', 'synthetic_only']),
 }).strict()
 export type ReasoningAssessment = z.infer<typeof ReasoningAssessment>
 export function assessmentCitations(assessment?: ReasoningAssessment) {
   return assessment ? [...assessment.premiseChecks, ...assessment.alternativeChecks, ...assessment.counterexampleChecks,
-    ...assessment.caseComparisons, ...assessment.counterexampleSearch].flatMap(item => item.citations) : []
+    ...assessment.caseComparisons, ...assessment.counterexampleSearch, ...assessment.applicationChecks ?? [],
+    ...(assessment.applicationCoverage ? [assessment.applicationCoverage] : [])].flatMap(item => item.citations) : []
 }
 /** Structural and reference checks supplement independent semantic review; they cannot prove business truth. */
-export function assertReasoningSupported(record: Discovery, assessment?: ReasoningAssessment, guardedInputs: readonly string[] = []) {
+export function assertReasoningSupported(record: Discovery, assessment?: ReasoningAssessment, guardedInputs: readonly string[] = [],
+  { requireApplicationCoverage = false } = {}) {
   if (record.counterexamples.some(item => item.effect === 'refutes')) throw new Error('A refuted rule needs a new narrowed or corrected knowledge revision before support')
   if (!assessment || assessment.evidenceBasis !== 'business_material') throw new Error('Inference support requires independent business evidence and a reasoning assessment')
   const exact = (items: { id: string }[], checks: ReasoningAssessment['premiseChecks']) => items.length === checks.length
     && new Set(checks.map(item => item.id)).size === checks.length && items.every(item => checks.some(check => check.id === item.id))
   if (!exact(record.premises, assessment.premiseChecks) || !exact(record.alternatives, assessment.alternativeChecks)
     || !exact(record.counterexamples, assessment.counterexampleChecks)) throw new Error('Assess every exact premise, alternative and counterexample')
+  const branches = record.application?.branches ?? [], branchChecks = assessment.applicationChecks ?? []
+  if (!exact(branches, branchChecks) || branchChecks.some(check => check.verdict !== 'supported' || !check.citations.length))
+    throw new Error('Assess and support all decision scenarios with independently read evidence. Preserve unsupported scenarios as insufficient or contradicted.')
+  const coverage = assessment.applicationCoverage
+  if (record.application && requireApplicationCoverage && !coverage)
+    throw new Error('Decision guide coverage is required. Test the scenario with inputs available and a required operation pending, or explain why it does not apply.')
+  if (coverage?.verdict === 'missing')
+    throw new Error('Decision guide coverage has a missing scenario. Submit insufficient and retain the independent scenario and required action.')
+  if (coverage?.verdict === 'covered' && (coverage.pendingBranchId === coverage.completedBranchId
+    || ![coverage.pendingBranchId, coverage.completedBranchId].every(id => branches.some(branch => branch.id === id))))
+    throw new Error('Decision guide coverage must identify distinct existing branches for the pending operation and its completion.')
   const unresolvedPremises = assessment.premiseChecks.filter(item => { const premise = record.premises.find(premise => premise.id === item.id)!; return !item.citations.length
     || item.verdict !== 'supported' && !(item.verdict === 'bounded' && premise.role === 'runtime_input' && guardedInputs.includes(premise.inputKey!)) })
   const unresolvedAlternatives = assessment.alternativeChecks.filter(item => !['supported', 'bounded'].includes(item.verdict) || !item.citations.length)
