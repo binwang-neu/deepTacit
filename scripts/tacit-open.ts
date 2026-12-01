@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { lockSync } from 'proper-lockfile'
 import { workspaceTarget, WORKBENCH } from '../src/tacit/platform-navigation.ts'
+import { legacySupervisorRunning, supervisorLocked } from './tacit-host-supervisor.ts'
 
 export interface BrowserEntry { schema: 'deeptacit.browser-entry.v1'; origin: string; loginUrl: string; pid: number; inputRoot: string; trialInputRoots: string }
 export function readBrowserEntry(state: string, port: number): BrowserEntry | undefined {
@@ -64,23 +65,30 @@ export async function openMain(args: string[]) {
     let entry = readBrowserEntry(state, port)
     if (!entry || !await verifyBrowserEntry(entry)) {
       const listener = await listenerState(port)
-      if (listener === 'listening') throw new Error('DT 端口仍在监听，但已认证的工作台请求未能完成。请稍后重试；不会重启或打断任务。')
-      if (listener === 'unknown') throw new Error('暂时无法确认 DT 是否已停止。请稍后重试；不会重复启动。')
-      if (values['no-start'] || values.check) throw new Error('DeepTacit 服务尚未启动。')
-      const log = join(directory, 'launcher.log'), { openSync, closeSync } = await import('node:fs')
-      const descriptor = openSync(log, 'a', 0o600); chmodSync(log, 0o600)
-      try {
-        const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'scripts/tacit-host.ts', '--state', state, '--port', String(port),
-          '--input-root', entry?.inputRoot ?? resolve('业务数据'), '--watchdog'], { cwd: resolve('.'), detached: true, stdio: ['ignore', descriptor, descriptor],
-          env: { ...process.env, ...entry?.trialInputRoots ? { DEEPTACIT_TRIAL_INPUT_ROOTS: entry.trialInputRoots } : {} } })
-        await new Promise<void>((ok, fail) => { child.once('spawn', ok); child.once('error', () => fail(new Error('无法启动 DeepTacit，请检查本机运行环境。'))) }); child.unref()
-      } finally { closeSync(descriptor) }
-      const deadline = Date.now() + 25000
-      for (;;) {
+      if (listener === 'listening') {
+        await new Promise(resolve => setTimeout(resolve, 350))
         entry = readBrowserEntry(state, port)
-        if (entry && await verifyBrowserEntry(entry)) break
-        if (Date.now() >= deadline) throw new Error('服务仍在准备，请稍后重新打开启动入口；现有服务不会被强制结束。')
-        await new Promise(resolve => setTimeout(resolve, 300))
+        if (!entry || !await verifyBrowserEntry(entry)) throw new Error('DT 端口仍在监听，但已认证的工作台请求未能完成。请稍后重试；不会重启或打断任务。')
+      } else {
+        if (listener === 'unknown') throw new Error('暂时无法确认 DT 是否已停止。请稍后重试；不会重复启动。')
+        if (supervisorLocked(state) || legacySupervisorRunning(directory))
+          throw new Error('DeepTacit 监护进程仍在恢复服务，请稍后重试。不会启动第二个进程。')
+        if (values['no-start'] || values.check) throw new Error('DeepTacit 服务尚未启动。')
+        const log = join(directory, 'launcher.log'), { openSync, closeSync } = await import('node:fs')
+        const descriptor = openSync(log, 'a', 0o600); chmodSync(log, 0o600)
+        try {
+          const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'scripts/tacit-host.ts', '--state', state, '--port', String(port),
+            '--input-root', entry?.inputRoot ?? resolve('业务数据'), '--watchdog'], { cwd: resolve('.'), detached: true, stdio: ['ignore', descriptor, descriptor],
+            env: { ...process.env, ...entry?.trialInputRoots ? { DEEPTACIT_TRIAL_INPUT_ROOTS: entry.trialInputRoots } : {} } })
+          await new Promise<void>((ok, fail) => { child.once('spawn', ok); child.once('error', () => fail(new Error('无法启动 DeepTacit，请检查本机运行环境。'))) }); child.unref()
+        } finally { closeSync(descriptor) }
+        const deadline = Date.now() + 25000
+        for (;;) {
+          entry = readBrowserEntry(state, port)
+          if (entry && await verifyBrowserEntry(entry)) break
+          if (Date.now() >= deadline) throw new Error('服务仍在准备，请稍后重新打开启动入口；现有服务不会被强制结束。')
+          await new Promise(resolve => setTimeout(resolve, 300))
+        }
       }
     }
     if (values.check) { console.log(JSON.stringify({ ready: true, authenticated: true, origin: entry.origin, taskExecutionChanged: false })); return }

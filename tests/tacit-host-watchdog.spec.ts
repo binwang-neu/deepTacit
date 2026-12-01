@@ -21,11 +21,11 @@ function fixture() {
   const state = join(root, 'state'), profile = join(state + '.host', 'harness', 'profiles', 'deeptacit')
   mkdirSync(profile, { recursive: true })
   writeFileSync(join(profile, 'package.json'), JSON.stringify({ dependencies: { deeptacit: 'link:' + resolve('.') } }))
-  const children: (EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: ReturnType<typeof vi.fn>; pid: number; exitCode: number | null; signalCode: string | null })[] = []
+  const children: (EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: ReturnType<typeof vi.fn>; killed: boolean; pid: number | undefined; exitCode: number | null; signalCode: string | null })[] = []
   mocks.spawn.mockImplementation(() => {
     const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(),
       pid: 9000 + children.length, exitCode: null as number | null, signalCode: null as string | null,
-      kill: vi.fn() })
+      kill: vi.fn(), killed: false })
     child.kill.mockImplementation(() => { child.exitCode = 0; child.emit('exit', 0); return true })
     children.push(child); return child
   })
@@ -75,6 +75,68 @@ test('three failed probes recover a hung host even if graceful termination retur
   expect(f.children).toHaveLength(2)
 })
 
+test('monitoring ignores missing startup output and a temporary failure to write supervisor status', async () => {
+  const f = fixture(), status = join(f.state + '.host', 'supervisor.json')
+  mkdirSync(status)
+  const fetch = vi.fn(async () => new Response(null, { status: 401 }))
+  vi.stubGlobal('fetch', fetch)
+  const running = hostMain(['--state', f.state, '--watchdog'])
+  await vi.advanceTimersByTimeAsync(10000)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(f.children[0]!.kill).not.toHaveBeenCalled()
+  rmSync(status, { recursive: true })
+  await vi.advanceTimersByTimeAsync(10000)
+  expect(fetch).toHaveBeenCalledTimes(2)
+  process.emit('SIGTERM'); await running
+})
+
+test('a temporary child spawn failure uses the existing restart backoff', async () => {
+  const f = fixture(), running = hostMain(['--state', f.state, '--watchdog'])
+  const child = f.children[0]!
+  child.pid = undefined
+  child.emit('error', Object.assign(new Error('temporary process limit'), { code: 'EAGAIN' }))
+  await vi.advanceTimersByTimeAsync(999)
+  expect(f.children).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(f.children).toHaveLength(2)
+  process.emit('SIGTERM'); await running
+})
+
+test('one supervisor owns the same state until shutdown, even without a diagnostic status file', async () => {
+  const f = fixture(), status = join(f.state + '.host', 'supervisor.json')
+  mkdirSync(status)
+  const args = ['--state', f.state, '--watchdog'], running = hostMain(args)
+  const duplicate = hostMain(args).catch((error: unknown) => error)
+  try {
+    expect(f.children).toHaveLength(1)
+    expect(await duplicate).toMatchObject({ message: expect.stringContaining('监护进程') })
+  } finally {
+    process.emit('SIGTERM')
+    await Promise.all([running, duplicate])
+  }
+  const reopened = hostMain(args)
+  try { expect(f.children).toHaveLength(2) }
+  finally { process.emit('SIGTERM'); await reopened }
+})
+
+test('repeated crashes switch to slow recovery and operator stop cancels a pending restart', async () => {
+  const f = fixture(), running = hostMain(['--state', f.state, '--watchdog'])
+  for (const wait of [1000, 5000, 15000, 60000]) {
+    const count = f.children.length, child = f.children.at(-1)!
+    child.exitCode = 1; child.emit('exit', 1)
+    await vi.advanceTimersByTimeAsync(wait - 1)
+    expect(f.children).toHaveLength(count)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(f.children).toHaveLength(count + 1)
+  }
+  const child = f.children.at(-1)!
+  child.exitCode = 1; child.emit('exit', 1)
+  await vi.advanceTimersByTimeAsync(1000)
+  process.emit('SIGTERM'); await running
+  await vi.advanceTimersByTimeAsync(120000)
+  expect(f.children).toHaveLength(5)
+})
+
 test('a responsive confirmation probe cancels a restart after three liveness timeouts', async () => {
   const f = fixture(), fetch = vi.fn().mockRejectedValue(new Error('probe timed out'))
   fetch.mockRejectedValueOnce(new Error('probe timed out')).mockRejectedValueOnce(new Error('probe timed out'))
@@ -98,6 +160,34 @@ function executionStore(state: string) {
     CREATE TABLE tacit_task_binding (ticket_id TEXT, session_id TEXT);`)
   return db
 }
+
+test.each([false, true])('the forced-stop grace period protects unsettled work with operator stop = %s', async operatorStop => {
+  const f = fixture(), db = executionStore(f.state)
+  try {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('unreachable')))
+    const running = hostMain(['--state', f.state, '--watchdog'])
+    const child = f.children[0]!
+    child.kill.mockImplementation((signal: string) => {
+      child.killed = true
+      if (signal === 'SIGKILL') { child.signalCode = signal; child.emit('exit', null) }
+      return true
+    })
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(child.kill.mock.calls).toEqual([['SIGTERM']])
+    db.prepare('INSERT INTO tacit_model_call VALUES (?,?)').run('new-call', 'dispatched')
+    if (operatorStop) process.emit('SIGTERM')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(child.kill.mock.calls).toEqual([['SIGTERM']])
+    db.prepare('UPDATE tacit_model_call SET state=?').run('settled')
+    await vi.advanceTimersByTimeAsync(6000)
+    const finalSignal = child.kill.mock.lastCall?.[0]
+    if (child.signalCode === null) { child.exitCode = 0; child.emit('exit', 0) }
+    if (!operatorStop) process.emit('SIGTERM')
+    await running
+    expect(finalSignal).toBe('SIGKILL')
+    expect(f.children).toHaveLength(operatorStop ? 1 : 2)
+  } finally { db.close() }
+})
 
 test('work claimed while the final watchdog probe is pending prevents a restart', async () => {
   const f = fixture(), db = executionStore(f.state)

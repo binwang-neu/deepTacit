@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { mkdtempSync, rmSync, statSync, readFileSync, writeFileSync, chmodSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, statSync, readFileSync, writeFileSync, chmodSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { runInNewContext } from 'node:vm'
+import { lockSync } from 'proper-lockfile'
 import type { Context } from '@deepseek-ai/cordis'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import { installBrowserEntry } from '../src/tacit/domain/browser-entry.ts'
@@ -138,7 +139,33 @@ test('an existing but unauthenticated service is never restarted and an outdated
 test('a live TCP listener with timed-out HTTP still blocks a duplicate host start', async () => {
   const http = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new DOMException('timed out', 'TimeoutError'))
   await expect(openMain(['--state', state, '--port', String(port), '--prepare'])).rejects.toThrow('DT 端口仍在监听')
-  expect(http).toHaveBeenCalledTimes(1)
+  expect(http).toHaveBeenCalledTimes(2)
+})
+
+test('the launcher retries a transient authenticated check against the same listening host', async () => {
+  const http = vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new DOMException('timed out', 'TimeoutError'))
+  const print = vi.spyOn(console, 'log').mockImplementation(() => {})
+  await openMain(['--state', state, '--port', String(port), '--check', '--no-start'])
+  expect(http).toHaveBeenCalledTimes(3)
+  expect(JSON.parse(print.mock.calls[0]![0])).toMatchObject({ ready: true, authenticated: true, taskExecutionChanged: false })
+})
+
+test.each(['recovering_slow', 'restart_deferred_model_call_unsettled', 'restart_deferred_harness_step_unsettled', 'restart_deferred_execution_state_unreadable'])(
+  '%s keeps the launcher from starting a second owner for an older supervisor', async status => {
+  await new Promise<void>(resolve => server.close(() => resolve()))
+  writeFileSync(join(state + '.host', 'supervisor.json'), JSON.stringify({ status, supervisorPid: process.pid,
+    at: new Date().toISOString() }), { mode: 0o600 })
+  await expect(openMain(['--state', state, '--port', String(port), '--check', '--no-start'])).rejects.toThrow('监护进程仍在恢复服务')
+})
+
+test('a supervisor lock prevents a new owner while its diagnostic status file is missing', async () => {
+  await new Promise<void>(resolve => server.close(() => resolve()))
+  mkdirSync(state)
+  const unlock = lockSync(state + '.supervisor', { realpath: false, stale: 30_000 })
+  try {
+    await expect(openMain(['--state', state, '--port', String(port), '--check', '--no-start'])).rejects.toThrow('监护进程仍在恢复服务')
+  } finally { unlock() }
+  await expect(openMain(['--state', state, '--port', String(port), '--check', '--no-start'])).rejects.toThrow('服务尚未启动')
 })
 
 test('the recovery worker is served to authenticated local browsers without using the token exchange route', async () => {
