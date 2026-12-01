@@ -96,6 +96,7 @@ export function workCanvasView(repository: DomainRepository, graph: GraphView, p
       detail: currentKnowledgeOnly ? '' : inspector(node, graph.caseId) })),
     edges: canvas.edges.map(edge => ({ ...edge, detail: currentKnowledgeOnly ? '' : inspector(edge.record, graph.caseId, edge) })), warnings: canvas.warnings,
   }, params, { id: 'work-explorer', compactControls: currentKnowledgeOnly, deferredDetails: currentKnowledgeOnly, label: '成果关系图谱', lanes: ['业务轨迹', '工作事件', knowledgeGraphLaneLabel, '证据材料'],
+    spacing: { column: 72, row: 44 },
     help: '实线：业务关系记录，成立与否须核读证据和核验状态；虚线：归属、引用、依赖或原件来源映射。位置与远近不代表时间或因果。点击节点或连线核读依据；画布可滚动浏览。',
     href: extra => {
       const query = new URLSearchParams({ case: graph.caseId, view: 'work' })

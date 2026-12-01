@@ -80,6 +80,25 @@ test('canvas uses exact membership, knowledge dependencies and original citation
   } finally { f.close() }
 })
 
+test('the results canvas leaves room between cards and includes the last column in fit-to-width', () => {
+  const f = fixture()
+  try {
+    const nextEvent = f.write('event-2', 'work_event', f.event.value)
+    const dom = new JSDOM(workCanvasView(f.repository, workGraph(f.repository, 'c'), new URLSearchParams(), true))
+    try {
+      const svg = dom.window.document.querySelector('svg[data-work-svg]')!
+      const card = (id: string) => svg.querySelector(`[data-node="${id}"] > rect`)!
+      const attr = (element: Element, name: string) => Number(element.getAttribute(name))
+      const trace = card(f.trace.id), [first, second] = [card(f.event.id), card(nextEvent.id)].sort((a, b) => attr(a, 'y') - attr(b, 'y'))
+      const last = card(f.source.id)
+      expect(attr(first!, 'x') - attr(trace, 'x') - attr(trace, 'width')).toBe(72)
+      expect(attr(second!, 'y') - attr(first!, 'y') - attr(first!, 'height')).toBe(44)
+      expect(attr(svg, 'data-width')).toBeGreaterThan(attr(last, 'x') + attr(last, 'width'))
+      expect(attr(svg, 'width')).toBe(attr(svg, 'data-width') * 0.75)
+    } finally { dom.window.close() }
+  } finally { f.close() }
+})
+
 test('the canvas displays up to 1000 nodes and omits edges to nodes beyond that limit', () => {
   const f = fixture()
   try {
