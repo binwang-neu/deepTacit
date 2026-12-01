@@ -717,7 +717,8 @@ test('stale verified follow-up prepares the current revision and accepts exactly
     const progress = new JSDOM(renderWorkbenchStatus(status)).window.document
     expect(progress.querySelector('a[href*="recheck="]')).toBeNull()
     expect(progress.querySelector('.dt-work-revalidation-link')?.getAttribute('href')).toBe('/tacit/workbench?case=c&view=results#change-impact')
-    expect(retry.closest('details')?.open).toBe(false)
+    expect(retry.closest('details')).toBeNull()
+    expect(retry.closest('.wb-revalidation-item')).toBe(list.querySelector('.wb-revalidation-item'))
     const viewer = workbenchState(f.runtime, f.repository, new BudgetLedger(f.store), 'c', true, undefined, false)
     expect(renderWorkbenchStatus(workbenchStatus(viewer, 'c'))).not.toContain('dt-revalidation-links')
     const view = new JSDOM(workGraphSection(f.repository, 'c', 'csrf', query)).window.document

@@ -541,7 +541,10 @@ test('the workbench and protected JSON API accept exact-version human answers, p
     originalPanel.searchParams.set('panel', '1')
     expect(new JSDOM((await f.request(originalPanel.pathname + originalPanel.search)).body).window.document
       .querySelector('[data-tacit-drawer-parent="成果复核"]')?.getAttribute('href')).toBe('/tacit/workbench?case=production&view=results#change-impact')
-    const prepareLink = impactPage.querySelector<HTMLAnchorElement>('#change-impact a.button[href$="#work-revalidation"]')!.getAttribute('href')!
+    const prepareAction = impactPage.querySelector<HTMLAnchorElement>('#change-impact > [role=region] .wb-revalidation-item > .wb-actions a.button[href$="#work-revalidation"]')!
+    expect(prepareAction.textContent).toBe('复核此项 →')
+    expect(prepareAction.closest('details')).toBeNull()
+    const prepareLink = prepareAction.getAttribute('href')!
     const preparedResponse = await f.request(prepareLink)
     expect(preparedResponse.status).toBe(200)
     const preparedPage = new JSDOM(preparedResponse.body).window.document
