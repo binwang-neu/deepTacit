@@ -375,6 +375,18 @@ test('source categories follow saved provenance, including inherited attachments
   } finally { store.close() }
 })
 
+test.each(['enterprise-oa', 'enterprise-erp'])('%s detail uses the shared drawer parent for its only back control', connection => {
+  const store = localStore(), repo = new DomainRepository(store, { enqueue() {} })
+  try {
+    const page = doc(savedMaterials(repo, 'case', new URLSearchParams({ sourceCategory: 'enterprise', sourceConnection: connection }),
+      { enterprise: () => '<h2>连接详情</h2>' }))
+    const back = Array.from(page.querySelectorAll('a[href]')).filter(link =>
+      link.getAttribute('href') === '/tacit/workbench?case=case&view=materials&sourceCategory=enterprise')
+    expect(back).toHaveLength(1)
+    expect(back[0]?.getAttribute('data-tacit-drawer-parent')).toBe('企业系统')
+  } finally { store.close() }
+})
+
 test('Feishu group navigation keeps receipts, original revisions and searches scoped to the selected chat', () => {
   const store = localStore(), repo = new DomainRepository(store, { enqueue() {} })
   try {

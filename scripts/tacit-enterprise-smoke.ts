@@ -133,7 +133,7 @@ try {
   await initial.frame.getByRole('link', { name: /OA 审批/ }).click()
   for (const connector of ['enterprise-oa', 'enterprise-erp']) {
     if (connector === 'enterprise-erp') {
-      await initial.frame.getByRole('link', { name: /企业系统/ }).click()
+      await initial.frame.getByRole('button', { name: '返回「企业系统」', exact: true }).click()
       await initial.frame.getByRole('link', { name: /ERP 单据/ }).click()
     }
     await initial.frame.getByRole('button', { name: '测试连接' }).click()

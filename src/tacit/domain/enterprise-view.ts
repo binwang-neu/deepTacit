@@ -5,6 +5,7 @@ import { ConnectorId, connectorIds, connectorKinds, connectorLabels, recordLabel
 import { escape as e } from '../page.ts'
 import { safeText } from '../data-policy.ts'
 import type { Material } from '../execution/types.ts'
+import { uiIcon } from './conversation-icons.ts'
 import { enterpriseMeta } from './enterprise-evidence.ts'
 import { enterpriseGrants } from './enterprise-grants.ts'
 import { enterpriseObservation } from './enterprise-observation.ts'
@@ -20,7 +21,8 @@ export function enterpriseSources(runtime: Runtime, repository: DomainRepository
   const selected = ConnectorId.safeParse(connector)
   if (!selected.success) return '<section class="wb-source-index"><h2>企业系统</h2><nav>' + connectorIds.map(id => {
     const status = activeConnector(runtime, id) ? '已启用' : runtime.sources.kind(id) ? '未启用' : '未安装'
-    return '<a class="wb-source-category" href="' + e(link(id)) + '"><span><strong>' + connectorLabels[id] + '</strong><small>' + status + '</small></span></a>'
+    return '<a class="wb-source-category" href="' + e(link(id)) + '">' + uiIcon(id === 'enterprise-oa' ? 'file' : 'inbox')
+      + '<span><strong>' + connectorLabels[id] + '</strong></span><small class="wb-source-status">' + status + '</small>' + uiIcon('chevron') + '</a>'
   }).join('') + '</nav></section>'
   const id = selected.data, connection = activeConnector(runtime, id), online = !!connection
   const probeResult = enterpriseMeta<{ state: string; at: string; generation?: number }>(repository, enterpriseProbeKey(id))

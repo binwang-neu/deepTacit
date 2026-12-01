@@ -295,7 +295,7 @@ export function attachOutputWorkspace(document: Document) {
         // Append to an existing unsent message. Selecting knowledge never sends it or overwrites a draft.
         field.value = [field.value, button.dataset.tacitUseKnowledge].filter(Boolean).join('\n\n')
         field.dispatchEvent(new child.Event('input', { bubbles: true }))
-        if (button.hasAttribute('data-tacit-supplement-in-chat')) button.closest<HTMLDialogElement>('dialog.dt-drawer')?.close()
+        button.closest<HTMLDialogElement>('dialog.dt-drawer')?.close()
         toggleChat(true, true)
       }
     }

@@ -14,10 +14,10 @@ import { KV } from '../../kv.ts'
 import { viewUrl, workbenchDrawerParent } from './workbench-view.ts'
 const categoryInfo = {
   local: ['file', '文件夹、单个文件和内嵌附件'],
-  links: ['link', '网页、视频和材料中引用的网址'],
-  feishu: ['chat', '会话消息、转发内容和附件'],
-  enterprise: ['inbox', '按已授权 OA、ERP 连接查看单据'],
-  other: ['inbox', '粘贴的文字、人工补充及其他记录'],
+  links: ['globe', '网页、视频和材料中引用的网址'],
+  feishu: ['feishu', '会话消息、转发内容和附件'],
+  enterprise: ['building', '按已授权 OA、ERP 连接查看单据'],
+  other: ['clipboard', '粘贴的文字、人工补充及其他记录'],
 } as const
 
 function locatorCategory(path: string): SourceCategory {
@@ -180,7 +180,7 @@ export function savedMaterials(repository: DomainRepository, caseId: string, par
     if (!connection) return back + view
     group = group.filter(row => (row.value as Material).enterprise?.connector === connection)
     if (chosen && (chosen.value as Material).enterprise?.connector !== connection) chosen = undefined
-    backLink = '<a class="wb-source-back" href="' + e(categoryUrl('enterprise')) + '">← 企业系统</a>' + view
+    backLink = workbenchDrawerParent(categoryUrl('enterprise'), '企业系统') + view
     title = '连接材料'
   }
   const matches = group.filter(row => (row.value as Material).title.toLowerCase().includes(query.toLowerCase()))

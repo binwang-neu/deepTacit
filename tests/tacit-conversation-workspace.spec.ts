@@ -527,6 +527,12 @@ test('output tabs, search, responsive conversation and knowledge reuse preserve 
     expect(drawer.open).toBe(false)
     expect(document.activeElement).toBe(draft)
     expect(draft.value).toBe('未发送目标\n\n引用知识 r2\n\n补充知识 r2')
+    drawer.open = true
+    drawer.innerHTML = '<button type="button" data-tacit-use-knowledge="按判断表核对 r2">在对话中核对适用性</button>'
+    drawer.querySelector('button')!.click()
+    expect(drawer.open).toBe(false)
+    expect(document.activeElement).toBe(draft)
+    expect(draft.value).toBe('未发送目标\n\n引用知识 r2\n\n补充知识 r2\n\n按判断表核对 r2')
     expect(submitted).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled()
     document.querySelector('[data-tacit-output-panel="knowledge"]')!.insertAdjacentHTML('beforeend', '<article data-knowledge-state="verified" data-knowledge-search="不存在"></article>')
     await flush()

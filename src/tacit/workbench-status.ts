@@ -65,9 +65,10 @@ export function renderWorkbenchStatus(status: WorkbenchStatus, now = Date.now())
       (history.unknownCount ? e(history.unknownCount) + ' 笔调用的结果或费用尚待核对。' + (history.authorizedUnknownCount ? '其中 ' + e(history.authorizedUnknownCount) + ' 笔已有继续授权，原未知记录保留。' : '') : '') +
       (history.terminalCount ? e(history.terminalCount) + ' 笔调用曾返回未完成或失败。' : '') +
       '这些记录不会撤销已完成任务或已保存成果。</p>' +
-      (history.coordinatorSessionId ? '<p>主 Agent 等待恢复：后续任务派发前需核对其未知调用并明确授权继续；不影响已完成任务的结果。' +
-        workbenchSessionLink(status.caseId, history.coordinatorSessionId, '查看协调会话详情 →') + '</p>' : '') +
-      '<a class="button secondary" href="' + e(diagnostics) + '">核对调用记录与费用 →</a></aside>' : '') +
+      (history.coordinatorSessionId ? '<p>主 Agent 等待恢复：后续任务派发前需核对其未知调用并明确授权继续；不影响已完成任务的结果。</p>' : '') +
+      '<div class="wb-actions">' +
+      (history.coordinatorSessionId ? workbenchSessionLink(status.caseId, history.coordinatorSessionId, '查看协调会话详情 →') : '') +
+      '<a class="button secondary" href="' + e(diagnostics) + '">核对调用记录与费用 →</a></div></aside>' : '') +
     (status.hasSkills ? '<p class="wb-skill-assurance">Skill 核验与发布单独记录，任务完成不代表验收通过。<a class="button secondary" href="' + e(WORKBENCH + '?' + new URLSearchParams({ case: status.caseId, view: 'advanced' }) + '#business-skills') + '">查看 Skill 核验与发布状态 →</a></p>' : '') +
     (!status.configured ? '<p>模型服务尚未配置。可以先保存事项和准备材料；AI 处理需管理员在运行管理中配置模型引用。</p>' : '') +
     continuationLink(status) +

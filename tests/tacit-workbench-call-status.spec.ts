@@ -51,7 +51,7 @@ test('two completed retests remain completed despite stopped verifier and coordi
   expect(status.activities.map(item => item.state)).toEqual(['completed', 'completed', 'stopped'])
   const document = new JSDOM(renderWorkbenchStatus(status)).window.document
   expect(document.querySelector('[aria-label="历史模型调用"]')?.textContent).toContain('后续任务派发前')
-  expect(document.querySelector('[aria-label="历史模型调用"] > a')?.getAttribute('href')).toContain('view=progress#model-call-history')
+  expect(document.querySelector('[aria-label="历史模型调用"] a[href$="#model-call-history"]')?.getAttribute('href')).toContain('view=progress#model-call-history')
   expect(document.querySelector('.wb-status-title')?.textContent).not.toContain('中断')
   expect(f.project()).toEqual(state); expect(snapshot()).toBe(before)
   expect(() => f.ledger.reserve({ callId: 'unauthorized-retry', budgetId: 'budget', caseId: 'case', sessionId: 'main' }, 10, 5)).toThrow('unresolved provider result')
@@ -164,6 +164,10 @@ test('new history contract remains optional, validates counts and escapes coordi
   const document = new JSDOM(renderWorkbenchStatus({ ...status, callHistory: history, hasSkills: true })).window.document
   expect(document.querySelector('[onclick]')).toBeNull()
   expect(document.body.textContent).toContain('其中 1 笔已有继续授权')
+  const historyActions = document.querySelector('.wb-call-history > .wb-actions')!
+  expect(historyActions.previousElementSibling?.textContent).toContain('主 Agent 等待恢复')
+  expect(document.querySelector('.wb-call-history p a')).toBeNull()
+  expect(Array.from(historyActions.querySelectorAll('a'), link => link.textContent)).toEqual(['查看协调会话详情 →', '核对调用记录与费用 →'])
   expect(document.body.textContent).toContain('任务完成不代表验收通过')
   expect(document.querySelector('.wb-skill-assurance a')?.getAttribute('href')).toContain('view=advanced#business-skills')
   for (const patch of [{ unknownCount: -1 }, { authorizedUnknownCount: 3 }, { terminalCount: 0.5 }, { coordinatorSessionId: '' }])
