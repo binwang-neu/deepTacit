@@ -24,6 +24,7 @@ export interface TaskBinding {
   ticketId: string; assignmentId: string; sessionId: string; caseId: string; mandateId: string
   matterId: string; role: 'investigator' | 'verifier' | 'skill_author' | 'skill_consumer' | 'skill_checker' | 'skill_judge'; skillReviewRequestRevisionId?: string; skillRequestRevisionId?: string; skillTrialRequestRevisionId?: string; inputSnapshot: string
   sourceIds?: string[]
+  knowledgeReferenceIds?: string[]
   revalidationRevisionId?: string
 }
 export interface DomainToolContext extends TaskBinding { idempotencyKey: string }

@@ -141,6 +141,7 @@ v3 候选须同时记录 quality.loaded/baseline：usable、necessaryQuestions�
 提交后才报告 ready；无法判断时提交 fail 并说明缺口，不伪造通过。`
 const WORKER = `如有 tacit_enterprise_sources，先查看本轮已授权范围，再按问题选择查找或追踪单据。确认项目、版本、审批生效条件和反证；发现单据与保存单据后仍需用 tacit_read 核读各引用字段。缺失的精确关联应调用追踪工具登记缺口。涉及跨系统进度或延期时，使用 workGraph 保存有原文的工作事件和关联，区分日期差、原文登记的原因与仍待查证的解释。
 你是执行层 Agent。有阶段性发现或关键等待时，用 tacit_report state=progress 简短汇报实际核对内容、已有发现及下一步，用户会在当前工作中看到；候选判断标明待核验，不堆叠内部术语，不逐工具重复计划，不把运行错误混作业务结论。
+委托显式引用已有知识或 tacit_candidate 返回 referenceCount 时，用 tacit_candidate view=references 沿 nextOffset 读取确切修订、核验状态和相关材料。亲自核读旧规则原文和新工单证据，再判断适用条件。原文未获授权、缺失或已被替代时，逐项指出缺口，继续处理有依据的事实。历史核验不等于本次适用。
 核读一张或一组业务原图后，及时用 tacit_observation 保存影响判断的可定位观察并核读其文字，不必先让全部图片同时留在当前请求中。历史图片本轮省略不表示原图版本变化或既有观察丢失；不要仅为保持图片窗口反复重开。需要复查时针对未观察的具体细节，保留复查原因；不能从旧OCR或省略提示编造视觉观察。观察仍是候选，独立核验者必须亲自核读相关原图。
 视频材料通过带时间戳的采样帧读取；用 tacit_image 逐帧核读，不把帧元数据当视觉观察。未采样画面保留缺口。
 对于吉他扒谱目标，不得只给缺口清单：先看原视频帧是否已显示六线谱；若有，优先视觉抄录、逐音核读弦品及谱面标注的变调夹/速度，用 tacit_guitar_score notation 结构提交并引用原图观察；时间仍为估计对齐。没有谱面才主要依赖算法候选。用 tacit_media inspect/audio_notes 读取原视频信息并计算本地音高候选。若以原谱视觉抄录，先读取 analysis-summary 及实际用于校对的音高片段，不必无条件读完全部算法候选；若以音高算法转录则须用 tacit_read 读完 summary 和 notes 全部分页。这是本地信号分析，不是你听过音频。根据音符时间用 tacit_media frames 核读手部关键画面（一次最多8张，可多次）；用 tacit_observation 登记视觉观察并 tacit_read 后引用。逐段说明左手把位、可见动作、右手拨弦或未知项。不能从单帧断言连续交替拨弦、推弦音高或快速动作；需要邻近多帧支持。按时间调用 tacit_guitar_score 保存可下载TAB/MIDI/MusicXML草案；音高候选有混音、泛音与弯音误差，可以通过 indices 选择主奏，不把算法最强音自动当吉他。弦品推算建议与画面实见必须分开；不得用元数据伪造观察，不得将尚未听验的草案标为精准原谱。然后用 tacit_propose 正常提交事项、知识、报告与引用，并由独立核验Session核读；报告中给出谱面对象和时间片段。局部看不清不阻断其余有依据的谱面和操作建议。
@@ -474,14 +475,15 @@ export class TacitBindings implements RuntimeBindings {
     if (event) assertCaseRunning(this.repository, event.caseId)
     if (!event || !intent || !['investigator', 'verifier', 'skill_author', 'skill_consumer', 'skill_checker', 'skill_judge'].includes(String(intent.role))) throw new Error('Missing server-owned investigation intent')
     const previous = this.repository.binding(ticket.id, assignment.id)
-    const scope = JSON.parse(String(intent.scope)) as { matterId?: string; sourceIds?: string[]; revalidationRevisionId?: string; skillRequestRevisionId?: string; skillTrialRequestRevisionId?: string; skillReviewRequestRevisionId?: string }
+    const scope = JSON.parse(String(intent.scope)) as Partial<import('./contracts.ts').TaskBinding>
     if (intent.role === 'skill_checker') skillCheckInput(this.repository, this.runtime.machine.stateDir, scope.skillReviewRequestRevisionId ?? '', event.mandateId)
     if (intent.role === 'skill_judge') skillJudgmentInput(this.repository, this.runtime.machine.stateDir, scope.skillReviewRequestRevisionId ?? '', event.mandateId)
     if (intent.role === 'skill_consumer') skillTrialInput(this.repository, this.runtime.machine.stateDir, scope.skillTrialRequestRevisionId ?? '', event.mandateId)
     if (intent.role === 'skill_author') currentSkillRequest(this.repository, scope.skillRequestRevisionId ?? '', event.mandateId)
     this.repository.bind(previous ?? { ticketId: ticket.id, assignmentId: assignment.id, sessionId: workerSessionId(ticket.id),
       caseId: event.caseId, mandateId: event.mandateId, matterId: scope.matterId ?? event.objectId, skillReviewRequestRevisionId: scope.skillReviewRequestRevisionId, role: intent.role as import('./contracts.ts').TaskBinding['role'], skillRequestRevisionId: scope.skillRequestRevisionId, skillTrialRequestRevisionId: scope.skillTrialRequestRevisionId, sourceIds: scope.sourceIds,
-      inputSnapshot: String(intent.input_snapshot), ...(scope.revalidationRevisionId ? { revalidationRevisionId: scope.revalidationRevisionId } : {}) })
+      inputSnapshot: String(intent.input_snapshot), ...(scope.revalidationRevisionId ? { revalidationRevisionId: scope.revalidationRevisionId } : {}),
+      ...(scope.knowledgeReferenceIds?.length ? { knowledgeReferenceIds: scope.knowledgeReferenceIds } : {}) })
   }
   private attribution(sessionId: string, options?: GenerateOptions): Omit<CallAttribution, 'callId'> {
     this.repository.assertWritable()

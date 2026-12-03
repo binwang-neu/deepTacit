@@ -624,6 +624,7 @@ The current DeepTacit package does not export standalone `./github-watch` or `./
 | `src/tacit/domain/case-control-state.ts` | Durable per-case stop fence and immutable stop/resume snapshots |
 | `src/tacit/domain/coordinator.ts` | Resolves a case's isolated coordinator and its historical shared-session identity for accounting and recovery |
 | `src/tacit/domain/knowledge-lifecycle.ts` | User-owned per-object knowledge organization, recoverable deletion and immutable history. |
+| `src/tacit/domain/knowledge-references.ts` | Resolve explicit user references to exact knowledge revisions. Route their authorized original evidence into investigation and independent verification. |
 | `src/tacit/domain/case-control.ts` | Engine cancellation, native execution confirmation, scoped resume and retained billing history |
 | `src/client/case-control.ts` | Same-origin stop/resume control with immediate feedback and monotonic status updates |
 

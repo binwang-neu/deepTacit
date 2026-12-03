@@ -7,6 +7,7 @@ import { Store } from '../src/app/store.ts'
 import { Engine, type Policy } from '../src/core/index.ts'
 import { workerSessionId } from '../src/executor/dsh.ts'
 import { DomainRepository, domainDigest } from '../src/tacit/domain/repository.ts'
+import { TacitBindings } from '../src/tacit/domain/bindings.ts'
 import { BudgetLedger } from '../src/tacit/domain/budget.ts'
 import { DomainCommands } from '../src/tacit/domain/commands.ts'
 import { DomainWorkspace } from '../src/tacit/domain/workspace.ts'
@@ -38,6 +39,7 @@ async function fixture(delegated = false) {
     assessor: { request() {} }, executor: { start() {}, stop() {}, deliver() {} }, outbox: { send() {}, status: () => undefined, withdraw() {} } })
   const runtime = { store, engine, machine: { stateDir: root }, lifetime: new AbortController().signal, sessions: { relay: vi.fn() } } as unknown as Runtime
   const commands = new DomainCommands(runtime, repository, ledger, root)
+  const bindings = new TacitBindings(); Object.assign(bindings, { runtime, repository })
   let n = 0
   repository.authorize({ id: 'mandate', caseId: 'case', objective: '调查生产', sourceIds: ['source', 'other'],
     operations: ['read', 'propose', 'verify'], budgetId: 'budget', actor: 'human', active: true })
@@ -59,10 +61,10 @@ async function fixture(delegated = false) {
     engine.receive(domainTrigger(event))
     const result = await main('tacit_route', { triggerId: event.id, decision: 'accept', role, title: role, reason: '核读', ...extra }) as { ticketId: string }
     const ticket = store.tickets.get(result.ticketId)!, assignment = ticket.assignments.at(-1)!, sessionId = workerSessionId(ticket.id)
-    const intent = store.db.prepare('SELECT scope,input_snapshot FROM tacit_task_intent WHERE event_id=?').get(event.id)!
-    const scope = JSON.parse(String(intent.scope)) as { matterId: string; sourceIds: string[] }
+    bindings.beforeLaunch(ticket, assignment)
     engine.assignmentStarted(ticket.id, assignment.id)
-    repository.bind({ ...scope, caseId: 'case', mandateId: event.mandateId, role, ticketId: ticket.id, assignmentId: assignment.id, sessionId, inputSnapshot: String(intent.input_snapshot) })
+    const { matterId, sourceIds, revalidationRevisionId } = repository.binding(ticket.id, assignment.id)!
+    const scope = { matterId, sourceIds, ...(revalidationRevisionId ? { revalidationRevisionId } : {}) }
     const tools = domainTools(runtime, repository, {} as never, { id: sessionId } as never, ticket)
     const run = async (name: string, input: unknown) => {
       const tool = tools.find(tool => tool.name === name)!
@@ -92,6 +94,75 @@ test('an exact material read uses the current authorized revision without scanni
     await expect(f.investigator.read()).resolves.toMatchObject({ sourceId: 'source', text: '投料需工艺单' })
     await expect(f.investigator.run('tacit_read', { sourceId: 'other', regionId: 'r' })).rejects.toThrow(/Unknown authorized source/)
     expect(revisions).not.toHaveBeenCalled()
+  } finally { f.close() }
+})
+
+test.each([true, false])('a knowledge-guided material update preserves only authorized rule evidence (authorized: %s)', async allowed => {
+  const f = await fixture(true)
+  try {
+    const original = f.verifyInput.citations[0]!
+    const learned = structuredClone(f.propose.output)
+    learned.knowledge.push({ key: 'feeding-rule', title: '投料前置要求', statement: '投料需工艺单', kind: 'requirement',
+      scope: { process: '投料', product: '', stage: '', node: '', batch: '', sopVersion: '' },
+      citations: [original], counterEvidence: [], uncertainty: '按适用工艺执行', relation: 'new', relatedKey: '', verification: 'candidate' })
+    const prior = await f.investigator.run('tacit_propose', { ...f.propose, key: 'learned-rule', expectedRevision: 1, output: learned }) as DomainRevision
+    const reference = f.repository.revisions('case', 'knowledge')[0]!
+    const unrelated = f.repository.write({ key: 'external-rule', caseId: 'another-case', objectId: 'private-rule', kind: 'knowledge',
+      expectedRevision: 0, inputSnapshot: 'external', actor: 'agent', origin: 'agent', value: { ...learned.knowledge[0],
+        statement: '另一个事项的判断', citations: [{ ...original, sourceId: 'other' }] } })
+    const oldVerifier = await f.start(f.eventFor(prior, 'candidate.submitted'), 'verifier')
+    await oldVerifier.read()
+    await oldVerifier.run('tacit_verify', { ...f.verifyInput, key: 'learned-check', candidateRevisionId: prior.id,
+      checks: [...f.verifyInput.checks, { group: 'knowledge', key: 'feeding-rule', verdict: 'supported', reasoning: '原文规定投料前置条件', citations: [original] }] })
+    const request = f.commands.delegate({ key: 'use-rule', caseId: 'case', expectedRevision: f.repository.latest('case', 'case')!.revision,
+      actor: 'human', message: '核对新工单是否具备投料条件。\n引用知识修订：' + reference.id + '\n引用知识修订：' + unrelated.id + '\n我的目标：确认本工单' })
+    f.material('new-order', '本批工单已登记')
+    const current = f.repository.latest('case', 'case')!
+    const previous = f.repository.mandate((current.value as { mandateId: string }).mandateId)!
+    const grant = f.repository.authorize({ ...previous, id: 'new-order-intake', sourceIds: [...allowed ? ['source'] : [], 'other', 'new-order'] })
+    const intake = f.repository.write({ key: grant.id, caseId: 'case', objectId: 'case', kind: 'case', expectedRevision: current.revision,
+      inputSnapshot: materialSnapshot(f.repository, 'case'), actor: 'source', origin: 'agent',
+      value: { ...current.value as object, mandateId: grant.id, changedSourceIds: ['new-order'] },
+      event: { kind: 'material.changed', mandateId: grant.id, source: 'material', actor: 'source', summary: '新工单已导入' } })
+    const update = f.eventFor(intake, 'material.changed')
+    const actions = await f.main('tacit_delegation', { eventId: f.eventFor(request, 'delegation.submitted').id }) as
+      { nextActions: { arguments: { triggerId: string; sourceIds?: string[] } }[] }
+    const action = actions.nextActions.find(item => item.arguments.triggerId === update.id)!
+    expect(action.arguments.sourceIds).toEqual(['new-order'])
+    const reviewer = await f.start(update, 'investigator', { sourceIds: action.arguments.sourceIds })
+    const expectedScope = allowed ? ['new-order', 'source'] : ['new-order']
+    expect(reviewer.scope.sourceIds).toEqual(expectedScope)
+    await expect(reviewer.run('tacit_read', { sourceId: 'other', regionId: 'r' })).rejects.toThrow(/Unknown authorized source/)
+    const readReferences = async (worker: typeof reviewer) => {
+      const result = await worker.run('tacit_candidate', { view: 'references' }) as { text: string }
+      const [local, external] = JSON.parse(result.text)
+      expect(external).toEqual({ revisionId: unrelated.id, status: 'unavailable' })
+      return local
+    }
+    if (!allowed) {
+      expect(await readReferences(reviewer)).toEqual({ revisionId: reference.id, status: 'evidence_unavailable' })
+      await expect(reviewer.read()).rejects.toThrow(/Unknown authorized source/)
+      return
+    }
+    const boundReference = { revisionId: reference.id, status: 'available', assurance: 'verified',
+      finding: { statement: '投料需工艺单' }, sourceIds: ['source'] }
+    expect(await readReferences(reviewer)).toMatchObject(boundReference)
+    await reviewer.read()
+    await reviewer.run('tacit_read', { sourceId: 'new-order', regionId: 'r' })
+    const order = { sourceId: 'new-order', regionId: 'r', quote: '本批工单已登记' }
+    const citations = [original, order]
+    const review = await reviewer.run('tacit_propose', { key: 'order-review', objectId: 'candidate-order-review', expectedRevision: 0,
+      output: { ...f.propose.output, matters: [{ ...f.propose.output.matters[0], citations }] } }) as DomainRevision
+    const verifier = await f.start(f.eventFor(review, 'candidate.submitted'), 'verifier')
+    expect(verifier.scope.sourceIds).toEqual(expectedScope)
+    expect(await readReferences(verifier)).toMatchObject(boundReference)
+    const verify = { ...f.verifyInput, key: 'order-check', candidateRevisionId: review.id, citations, checks: [{ ...f.verifyInput.checks[0], citations }] }
+    await expect(verifier.run('tacit_verify', verify)).rejects.toThrow(/Read each cited region/)
+    await verifier.read()
+    await verifier.run('tacit_read', { sourceId: 'new-order', regionId: 'r' })
+    await expect(verifier.run('tacit_verify', verify)).resolves.toMatchObject({ value: { verdict: 'supported' } })
+    f.commands.revoke('case', grant.id)
+    await expect(reviewer.run('tacit_candidate', { view: 'references' })).rejects.toThrow(/No active authorized task/)
   } finally { f.close() }
 })
 
