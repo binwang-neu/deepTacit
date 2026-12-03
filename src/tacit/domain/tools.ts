@@ -56,7 +56,7 @@ import { mediaTools } from '../media/tools.ts'
 import { revalidationContext, revalidationVerificationContext, revalidationDependencyIndex, reviewableRevalidationCandidate, reviewableRevalidationVerification, revalidationChangeDigest, unchangedRevalidationCurrent, verificationEvidenceCurrent } from './revalidation-context.ts'
 import { unchangedRevalidation } from './contracts.ts'
 import { withReadProjection } from './read-projection.ts'
-import { currentReferenceSource, taskReferenceEvidence, taskReferenceIds, taskReferences, type TaskReferences } from './task-references.ts'
+import { currentReferenceSource, reportComparisonMatter, taskReferenceEvidence, taskReferenceIds, taskReferences, type TaskReferences } from './task-references.ts'
 export { caseMaterials, materialSnapshot } from './materials.ts'
 
 const id = z.string().min(1).max(200), key = z.string().min(1).max(200)
@@ -95,7 +95,8 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
         if (revision?.kind === 'skill_suite') return { hiddenRubric: true, notice: 'Frozen rubric is restricted to independent judges.' }
         return handoffPage(revision ?? null, offset, limit)
       }
-      const requestRole = ({ 'skill.requested': 'skill_author', 'skill.check_requested': 'skill_checker',
+      const comparisonMatterId = event.kind === 'investigation.requested' ? reportComparisonMatter(revision) : undefined
+      const requestRole = comparisonMatterId ? 'investigator' : ({ 'skill.requested': 'skill_author', 'skill.check_requested': 'skill_checker',
         'skill.trial_requested': 'skill_consumer', 'skill.judgment_requested': 'skill_judge' } as Record<string, string>)[event.kind]
       if (requestRole) {
         const { value: _value, ...metadata } = revision ?? { value: undefined }
@@ -105,7 +106,7 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
           routing: { role: requestRole, triggerId: event.id, scope: 'inherit_exact_request',
             notice: 'Route this saved request through tacit_route. Current authorization, pinned version and independence are checked at dispatch. Do not create a replacement request.' },
           retrieval: { tool: 'tacit_event', arguments: { eventId, view: 'revision', offset: 0, limit: 6000 } },
-          coverageNotComputed: true, notice: 'Routing metadata only. Whole-case material coverage is not a prerequisite for dispatching this exact Skill request; the independent worker must read its authorized evidence.' }
+          coverageNotComputed: true, notice: 'Routing metadata only. Dispatch this exact request without supplying matterId or sourceIds. The worker must read its authorized evidence.' }
       }
       const followUp = revision?.kind === 'answer' ? revision.value as HumanAnswer : undefined
       const impact = caseImpact(repository, event.caseId)
@@ -255,6 +256,11 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
         || matterId && matterId !== followUp.matterId || sourceIds && canonical([...new Set(sourceIds)].sort()) !== canonical(followUp.sourceIds)))
         throw new Error('人工补充仅允许对最新回答的关联事项及材料进行调查')
       const existingIntent = runtime.store.db.prepare('SELECT role,scope FROM tacit_task_intent WHERE event_id=?').get(triggerId)
+      const comparisonMatterId = event.kind === 'investigation.requested' ? reportComparisonMatter(eventRevision) : undefined
+      const comparisonSources = comparisonMatterId ? repository.mandate(event.mandateId)!.sourceIds : undefined
+      if (decision !== 'ignore' && comparisonMatterId && (role !== 'investigator' || decision === 'attach'
+        || matterId && matterId !== comparisonMatterId || sourceIds && canonical([...new Set(sourceIds)].sort()) !== canonical(comparisonSources)))
+        throw new Error('Report comparison requires its own investigation with the exact requested material scope')
       const acceptsReferences = decision !== 'ignore' && role === 'investigator' && !revalidation && !followUp && !continuation && !subject
       const goal = acceptsReferences && delegated && ['delegation.submitted', 'material.changed', 'investigation.requested'].includes(event.kind)
         ? delegationGoal(repository, event.caseId)?.value.objective : undefined
@@ -262,7 +268,7 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
         ? (eventRevision.value as { workRequest?: { note?: string } }).workRequest?.note : undefined
       const inherited = subject?.value as TaskReferences | undefined
       const references = referenceScope(existingIntent ? JSON.parse(String(existingIntent.scope)) as TaskReferences : {
-        knowledgeReferenceIds: inherited?.knowledgeReferenceIds ?? taskReferenceIds(goal ?? '', 'knowledgeReferenceIds'),
+        knowledgeReferenceIds: inherited?.knowledgeReferenceIds ?? taskReferenceIds((comparisonMatterId ? requestNote : goal) ?? '', 'knowledgeReferenceIds'),
         reportReferenceIds: inherited?.reportReferenceIds ?? taskReferenceIds(requestNote ?? goal ?? '', 'reportReferenceIds'),
       })
       if (decision === 'attach') {
@@ -287,17 +293,17 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
       if (role === 'verifier' && event.kind !== 'candidate.submitted') throw new Error('Verification needs a specific candidate revision')
       const incoming = (references.knowledgeReferenceIds || references.reportReferenceIds) && event.kind === 'material.changed'
         && (eventRevision?.value as { changedSourceIds?: string[] } | undefined)?.changedSourceIds
-      const roots = revalidation?.sourceIds ?? followUp?.sourceIds
+      const roots = comparisonSources ?? revalidation?.sourceIds ?? followUp?.sourceIds
         ?? (role === 'verifier' ? lineage?.sourceIds : sourceIds ?? lineage?.sourceIds ?? (incoming || undefined))
       const inEventScope = repository.sourceScope(event.mandateId)
-      const referenceSources = goal !== undefined || requestNote !== undefined
+      const referenceSources = !comparisonSources && (goal !== undefined || requestNote !== undefined)
         ? taskReferenceEvidence(repository, event.caseId, references).flatMap(item => item.sourceIds)
           .filter(id => inEventScope(id) && inCurrentScope(id) && currentReferenceSource(repository, event.caseId, id)) : []
       const scope = { ...(skillReview ? { skillReviewRequestRevisionId: skillReview.revision.id } : {}), ...(skillRequest ? { skillRequestRevisionId: skillRequest.revision.id } : {}),
         ...(revalidation ? { revalidationRevisionId: revalidation.target.id } : {}),
         ...(skillTrial ? { skillTrialRequestRevisionId: skillTrial.revision.id } : {}),
         ...references,
-        matterId: revalidation?.matterId ?? continuation?.matterId ?? skillRequest?.request.matterId ?? followUp?.matterId ?? lineage?.matterId ?? matterId ?? event.objectId,
+        matterId: comparisonMatterId ?? revalidation?.matterId ?? continuation?.matterId ?? skillRequest?.request.matterId ?? followUp?.matterId ?? lineage?.matterId ?? matterId ?? event.objectId,
         sourceIds: skillReview?.request.sourceIds ?? skillTrial?.request.sourceIds ?? skillRequest?.request.sourceIds ?? roots ?? repository.mandate(event.mandateId)!.sourceIds }
       scope.sourceIds = [...new Set([...scope.sourceIds, ...referenceSources])].sort()
       if (!scope.sourceIds.length) throw new Error('尚无授权业务来源；先调查明确来源或提出具体来源问题')

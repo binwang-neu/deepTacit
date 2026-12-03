@@ -9,6 +9,10 @@ import type { DomainRepository } from './repository.ts'
 
 export type TaskReferences = Pick<TaskBinding, 'knowledgeReferenceIds' | 'reportReferenceIds'>
 
+export function reportComparisonMatter(revision?: DomainRevision) {
+  if (revision?.kind === 'case') return (revision.value as { workRequest?: { comparisonMatterId?: string } }).workRequest?.comparisonMatterId
+}
+
 export function taskReferenceIds(goal: string, field: 'knowledgeReferenceIds' | 'reportReferenceIds') {
   const pattern = field === 'knowledgeReferenceIds' ? /^[ \t]*引用知识修订[：:][ \t]*(rev-[a-f0-9]{64})[ \t]*$/gm
     : /^[ \t]*引用报告修订[：:][ \t]*(rev-[a-f0-9]{64})[ \t]*$/gm

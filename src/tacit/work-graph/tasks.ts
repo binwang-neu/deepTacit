@@ -5,6 +5,7 @@ import { WorkPurposeSchema } from './contracts.ts'
 import { domainDigest, type DomainRepository } from '../domain/repository.ts'
 import { materialSnapshot } from '../domain/materials.ts'
 import { revalidationObjective, revalidationTarget } from '../domain/revalidation.ts'
+import { taskReferenceIds } from '../domain/task-references.ts'
 
 export const WorkTaskCommand = z.object({ key: z.string().min(1).max(160), caseId: z.string().min(1).max(200),
   expectedRevision: z.number().int().min(1), actor: z.string().trim().min(1).max(200),
@@ -63,6 +64,8 @@ export function requestWorkTask(repository: DomainRepository, raw: unknown, cont
     if (duplicate) return duplicate
     if (current.revision !== input.expectedRevision) throw new Error('Current case authorization or revision changed')
     const mandateId = 'work-mandate-' + domainDigest([input.caseId, input.key])
+    const comparisonMatterId = input.purpose === 'investigation' && input.sourceIds && taskReferenceIds(input.note, 'reportReferenceIds').length
+      ? 'report-comparison-' + domainDigest([input.caseId, input.key]) : undefined
     const guidance = input.purpose === 'investigation'
       ? '围绕本次使用者、决策和成功条件定向调查，串联更正、检验替代解释与反例。先用授权检索、原图与关联材料解决问题；仅对当前路径确实缺少的事实追问。不得伪造实际执行或生产操作。'
       : '区分需求演变与实际验收轨迹；核读关联材料，缺证据时追问。不得伪造真实实例或生产操作。'
@@ -70,14 +73,15 @@ export function requestWorkTask(repository: DomainRepository, raw: unknown, cont
     const objective = (target
       ? [refinement ? ['定向深化当前知识：' + target.revisionId, '保持原事项、知识key、范围及原owner对象，在确切数字CAS上新增论证修订。',
         '使用tacit_revalidation读取已绑定目标、owner及依赖；仅补充推理依据、前提、替代解释、反例与适用边界，再由独立Session核验。旧支持/失败记录保留。'].join('\n') : revalidationObjective(target), input.purpose, input.note, guidance]
-      : [input.purpose, input.note, guidance, value?.objective ?? '']).join('\n').slice(0, 8000)
+      : [input.purpose, input.note, guidance, comparisonMatterId ? '' : value?.objective ?? '']).join('\n').slice(0, 8000)
     repository.authorize({ id: mandateId, parentId: parent.id,
       ...(reviewApprovalId && reviewApprovalId !== parent.id ? { reviewApprovalId } : {}), caseId: input.caseId, sourceIds: sources,
       operations: ['read', 'propose', 'verify'], budgetId: parent.budgetId, actor: input.actor, objective, active: true })
     return repository.write({ key: 'work-task:' + input.key, caseId: input.caseId, objectId: input.caseId, kind: 'case',
       expectedRevision: input.expectedRevision, inputSnapshot: snapshot, actor: input.actor, origin: 'user',
       value: { ...(current.value as object), mandateId: parent.id, purpose: input.purpose,
-        workRequest: { note: input.note, ...(continuation ? { continuation } : {}), ...(target ? { revalidationRevisionId: target.revisionId, identity: requestIdentity,
+        workRequest: { note: input.note, ...(comparisonMatterId ? { comparisonMatterId } : {}),
+          ...(continuation ? { continuation } : {}), ...(target ? { revalidationRevisionId: target.revisionId, identity: requestIdentity,
           ...(refinement ? { targetPurpose: 'refinement' } : {}),
           ...(retry ? { retryFromResultId: retry.previousResultId } : {}) } : {}) } },
       event: { kind: 'investigation.requested', mandateId, source: 'user', actor: input.actor, summary: objective.slice(0, 2000) } })

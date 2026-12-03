@@ -13,6 +13,7 @@ import { localSourceStatus } from './local-sources.ts'
 import { caseNamingOpportunity } from './case-naming.ts'
 import { observationAcquisition, type Observation } from './observations.ts'
 import { activeReviewHandoffs, readyHandoffReviews, revalidationHandoff, reviewHandoffTargets } from './revalidation-handoff.ts'
+import { reportComparisonMatter } from './task-references.ts'
 
 export function delegationActions(repository: DomainRepository, eventId: string, runtime?: Runtime, ledger?: BudgetLedger) {
   const context = delegationForEvent(repository, eventId, true), caseId = context.event.caseId
@@ -100,6 +101,12 @@ export function delegationActions(repository: DomainRepository, eventId: string,
   const acceptedTriggers = new Set(repository.store.tickets.list().map(ticket => ticket.origin.triggerId))
   const mayRoute = (triggerId: string) => !acceptedTriggers.has(triggerId) && !repository.store.triggers.disposition(triggerId)?.decisionId &&
     (!routeFailures.has(triggerId) || retryableRoute(routeFailures.get(triggerId)!, triggerId))
+  for (const request of current.filter(item => reportComparisonMatter(item))) {
+    const triggerId = 'evt-' + domainDigest([request.id, 'investigation.requested'])
+    if (!repository.event(triggerId) || !mayRoute(triggerId)) continue
+    nextActions.unshift({ tool: 'tacit_route', arguments: { triggerId, decision: 'accept', role: 'investigator',
+      title: '按指定材料范围对照历史报告', reason: '承接明确指定的已发布报告及材料。' }, reason: '报告对照请求已保存，沿用服务端固定范围。' })
+  }
   const enterprise = enterpriseGrants(repository, caseId).filter(({ value }) => value.active && context.mandate.sourceIds.includes(value.rootId))
   if (enterprise.length && context.event.kind === 'delegation.submitted' && context.event.id === actionEventId && mayRoute(actionEventId)
     && context.event.summary !== '继续本委托，从已保存结果衔接；不重跑已完成任务，不恢复未知费用调用。') {

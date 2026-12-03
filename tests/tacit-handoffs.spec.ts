@@ -228,8 +228,18 @@ test('an exact published report is available to both comparison workers within t
     const pinned = f.commands.requestWorkTask({ key: 'bounded-report-comparison', caseId: 'case', purpose: 'investigation',
       expectedRevision: f.repository.latest('case', 'case')!.revision, actor: 'human', sourceIds: ['new-order', 'source'],
       note: '只核读本轮及前轮材料。\n' + referenceLines })
-    const pinnedWorker = await f.start(f.eventFor(pinned, 'investigation.requested'), 'investigator')
+    const pinnedEvent = f.eventFor(pinned, 'investigation.requested')
+    await expect(f.main('tacit_delegation', { eventId: pinnedEvent.id })).resolves.toMatchObject({
+      nextActions: expect.arrayContaining([expect.objectContaining({ tool: 'tacit_route', arguments: expect.objectContaining({
+        triggerId: pinnedEvent.id, decision: 'accept', role: 'investigator' }) })]),
+    })
+    for (const changes of [{ matterId: worker.scope.matterId }, { sourceIds: ['source'] }])
+      await expect(f.main('tacit_route', { triggerId: pinnedEvent.id, decision: 'accept', role: 'investigator',
+        title: '改变历史对照范围', reason: '测试', ...changes })).rejects.toThrow(/exact requested material scope/)
+    const pinnedWorker = await f.start(pinnedEvent, 'investigator')
+    expect(pinnedWorker.scope.matterId).not.toEqual(pinned.caseId)
     expect(pinnedWorker.scope.sourceIds).toEqual(['new-order', 'source'])
+    await expect(pinnedWorker.run('tacit_candidate', {})).resolves.toMatchObject({ submission: { expectedRevision: 0 } })
     await assertReference(pinnedWorker)
 
     const latest = f.repository.latest('case', 'case')!
