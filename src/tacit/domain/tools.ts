@@ -56,10 +56,13 @@ import { mediaTools } from '../media/tools.ts'
 import { revalidationContext, revalidationVerificationContext, revalidationDependencyIndex, reviewableRevalidationCandidate, reviewableRevalidationVerification, revalidationChangeDigest, unchangedRevalidationCurrent, verificationEvidenceCurrent } from './revalidation-context.ts'
 import { unchangedRevalidation } from './contracts.ts'
 import { withReadProjection } from './read-projection.ts'
-import { currentReferenceSource, knowledgeReferenceEvidence, knowledgeReferenceIds, taskKnowledgeReferences } from './knowledge-references.ts'
+import { currentReferenceSource, taskReferenceEvidence, taskReferenceIds, taskReferences, type TaskReferences } from './task-references.ts'
 export { caseMaterials, materialSnapshot } from './materials.ts'
 
 const id = z.string().min(1).max(200), key = z.string().min(1).max(200)
+function referenceScope({ knowledgeReferenceIds, reportReferenceIds }: TaskReferences): TaskReferences {
+  return { ...(knowledgeReferenceIds?.length ? { knowledgeReferenceIds } : {}), ...(reportReferenceIds?.length ? { reportReferenceIds } : {}) }
+}
 function citations(output: Output) {
   return [...output.matters, ...output.knowledge, ...output.artifacts, ...output.questions, ...graphItems(output.workGraph)].flatMap(item => item.citations)
     .concat(output.knowledge.flatMap(item => [...item.counterEvidence, ...discoveryCitations(item.discovery)]), output.questions.flatMap(item => item.answer?.citations ?? []),
@@ -252,12 +255,16 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
         || matterId && matterId !== followUp.matterId || sourceIds && canonical([...new Set(sourceIds)].sort()) !== canonical(followUp.sourceIds)))
         throw new Error('人工补充仅允许对最新回答的关联事项及材料进行调查')
       const existingIntent = runtime.store.db.prepare('SELECT role,scope FROM tacit_task_intent WHERE event_id=?').get(triggerId)
-      const pinnedIds = existingIntent && (JSON.parse(String(existingIntent.scope)) as Pick<import('./contracts.ts').TaskBinding, 'knowledgeReferenceIds'>).knowledgeReferenceIds
-      const inheritedIds = (subject?.value as { knowledgeReferenceIds?: string[] } | undefined)?.knowledgeReferenceIds
-      const goal = decision !== 'ignore' && role === 'investigator' && delegated && !revalidation && !followUp && !continuation && !subject
-        && ['delegation.submitted', 'material.changed', 'investigation.requested'].includes(event.kind)
-        ? delegationGoal(repository, event.caseId) : undefined
-      const referenceIds = existingIntent ? pinnedIds ?? [] : inheritedIds ?? (goal ? knowledgeReferenceIds(goal.value.objective) : [])
+      const acceptsReferences = decision !== 'ignore' && role === 'investigator' && !revalidation && !followUp && !continuation && !subject
+      const goal = acceptsReferences && delegated && ['delegation.submitted', 'material.changed', 'investigation.requested'].includes(event.kind)
+        ? delegationGoal(repository, event.caseId)?.value.objective : undefined
+      const requestNote = acceptsReferences && event.kind === 'investigation.requested' && eventRevision?.kind === 'case'
+        ? (eventRevision.value as { workRequest?: { note?: string } }).workRequest?.note : undefined
+      const inherited = subject?.value as TaskReferences | undefined
+      const references = referenceScope(existingIntent ? JSON.parse(String(existingIntent.scope)) as TaskReferences : {
+        knowledgeReferenceIds: inherited?.knowledgeReferenceIds ?? taskReferenceIds(goal ?? '', 'knowledgeReferenceIds'),
+        reportReferenceIds: inherited?.reportReferenceIds ?? taskReferenceIds(requestNote ?? goal ?? '', 'reportReferenceIds'),
+      })
       if (decision === 'attach') {
         if (!ticketId) throw new Error('Attachment requires a ticket')
         const current = repository.projections(event.caseId).find(item => item.ticketId === ticketId)
@@ -265,8 +272,8 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
         const binding = current.assignmentId && repository.binding(ticketId, current.assignmentId)
         if (!binding || binding.role !== role || binding.mandateId !== event.mandateId || role === 'verifier')
           throw new Error('Task reuse requires the same authorization and investigation role; verification is revision-specific')
-        if (canonical(binding.knowledgeReferenceIds ?? []) !== canonical(referenceIds))
-          throw new Error('Task reuse cannot change explicitly referenced knowledge; create a current investigation task')
+        if (canonical(referenceScope(binding)) !== canonical(references))
+          throw new Error('Task reuse cannot change explicitly referenced knowledge or reports; create a current investigation task')
         if (lineage && (binding.matterId !== lineage.matterId || lineage.sourceIds.some(id => !(binding.sourceIds ?? repository.mandate(binding.mandateId)!.sourceIds).includes(id))))
           throw new Error('Task reuse must preserve the candidate business matter and materials')
         if (binding.inputSnapshot !== materialSnapshot(repository, event.caseId, binding.sourceIds)
@@ -278,16 +285,18 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
       }
       if (decision === 'ignore') return runtime.engine.decide(triggerId, { kind: 'ignore', reason })
       if (role === 'verifier' && event.kind !== 'candidate.submitted') throw new Error('Verification needs a specific candidate revision')
-      const incoming = referenceIds.length && event.kind === 'material.changed' && (eventRevision?.value as { changedSourceIds?: string[] } | undefined)?.changedSourceIds
+      const incoming = (references.knowledgeReferenceIds || references.reportReferenceIds) && event.kind === 'material.changed'
+        && (eventRevision?.value as { changedSourceIds?: string[] } | undefined)?.changedSourceIds
       const roots = revalidation?.sourceIds ?? followUp?.sourceIds
         ?? (role === 'verifier' ? lineage?.sourceIds : sourceIds ?? lineage?.sourceIds ?? (incoming || undefined))
       const inEventScope = repository.sourceScope(event.mandateId)
-      const referenceSources = goal ? knowledgeReferenceEvidence(repository, event.caseId, referenceIds).flatMap(item => item.sourceIds)
-        .filter(id => inEventScope(id) && inCurrentScope(id) && currentReferenceSource(repository, event.caseId, id)) : []
+      const referenceSources = goal !== undefined || requestNote !== undefined
+        ? taskReferenceEvidence(repository, event.caseId, references).flatMap(item => item.sourceIds)
+          .filter(id => inEventScope(id) && inCurrentScope(id) && currentReferenceSource(repository, event.caseId, id)) : []
       const scope = { ...(skillReview ? { skillReviewRequestRevisionId: skillReview.revision.id } : {}), ...(skillRequest ? { skillRequestRevisionId: skillRequest.revision.id } : {}),
         ...(revalidation ? { revalidationRevisionId: revalidation.target.id } : {}),
         ...(skillTrial ? { skillTrialRequestRevisionId: skillTrial.revision.id } : {}),
-        ...(referenceIds.length ? { knowledgeReferenceIds: referenceIds } : {}),
+        ...references,
         matterId: revalidation?.matterId ?? continuation?.matterId ?? skillRequest?.request.matterId ?? followUp?.matterId ?? lineage?.matterId ?? matterId ?? event.objectId,
         sourceIds: skillReview?.request.sourceIds ?? skillTrial?.request.sourceIds ?? skillRequest?.request.sourceIds ?? roots ?? repository.mandate(event.mandateId)!.sourceIds }
       scope.sourceIds = [...new Set([...scope.sourceIds, ...referenceSources])].sort()
@@ -427,7 +436,7 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
       result = { ...result, output: { ...result.output, knowledge: result.output.knowledge.map(finding => bindDiscovery(repository, binding.caseId, bindKnowledgeGraph(finding, graph.resolve))) } }
       mustReadGraph([...graph.revisions.map(item => item.id), ...result.output.knowledge.flatMap(item => item.workGraphRevisionIds ?? [])])
       const same = prior.find(revision => revision.inputSnapshot === binding.inputSnapshot && repository.latest(binding.caseId, revision.objectId)?.id === revision.id
-        && canonical((revision.value as { knowledgeReferenceIds?: string[] }).knowledgeReferenceIds ?? []) === canonical(binding.knowledgeReferenceIds ?? [])
+        && canonical(referenceScope(revision.value as TaskReferences)) === canonical(referenceScope(binding))
         && graphOutputDigest((revision.value as { output: Output }).output) === graphOutputDigest(result.output)
         && domainDigest((revision.value as { evidence: unknown }).evidence) === domainDigest(result.evidence))
       if (same) {
@@ -452,7 +461,7 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
       const candidate = repository.write({ key, caseId: binding.caseId, objectId, kind: 'candidate', expectedRevision,
         inputSnapshot: binding.inputSnapshot, actor: agent.id, origin: 'agent', value: { ...result, inputSourceIds: binding.sourceIds,
           matterId: binding.matterId, componentRevisionIds, ...(binding.revalidationRevisionId ? { revalidationRevisionId: binding.revalidationRevisionId } : {}),
-          ...(binding.knowledgeReferenceIds?.length ? { knowledgeReferenceIds: binding.knowledgeReferenceIds } : {}),
+          ...referenceScope(binding),
           ...(graph.revisions.length ? { graphRevisionIds: graph.revisions.map(item => item.id) } : {}), readReceiptIds,
           coverage: { digest: coverage.digest, summary: coverage.summary, gaps: coverage.gaps } },
         event: { kind: 'candidate.submitted', mandateId: binding.mandateId, source: 'agent', actor: agent.id,
@@ -740,11 +749,12 @@ export function domainTools(runtime: Runtime, repository: DomainRepository, ctx:
         dependencyCount: input.dependencies.length, changeCount: input.changes.length, notice: input.notice,
         retrieval: { tool: 'tacit_revalidation', views: ['target', 'owner', 'dependencyIndex'], fullContextView: 'context', offset: 0, limit: 6000 } }
     }) }),
-  tool({ name: 'tacit_candidate', description: 'Read the exact assigned candidate. Page through claims, workContext and checkTargets for independent review. Use references for explicitly cited historical knowledge and its evidence scope. These views do not count as source evidence.',
+  tool({ name: 'tacit_candidate', description: 'Read the exact assigned candidate. Page through claims, workContext and checkTargets for independent review. Use references for explicitly requested historical knowledge or exact published reports and their evidence scope. These views do not count as source evidence.',
     schema: z.object({ view: z.enum(['summary', 'claims', 'revision', 'workContext', 'checkTargets', 'references']).default('summary'), ...handoffPaging }).strict(), execute: async ({ view, offset, limit }) => {
       const binding = context('read'), event = repository.event(ticket.origin.triggerId)
-      if (view === 'references') return withReadProjection(repository, () => handoffPage(taskKnowledgeReferences(repository, binding), offset, limit))
-      const references = binding.knowledgeReferenceIds?.length ? { referenceCount: binding.knowledgeReferenceIds.length } : {}
+      if (view === 'references') return withReadProjection(repository, () => handoffPage(taskReferences(repository, binding), offset, limit))
+      const referenceCount = (binding.knowledgeReferenceIds?.length ?? 0) + (binding.reportReferenceIds?.length ?? 0)
+      const references = referenceCount ? { referenceCount } : {}
       const revision = event && eventCandidate(repository, event)
       if (!revision) return { candidate: null, ...references, submission: proposalTarget(repository, binding), reason: 'This task has no assigned candidate; use the separate candidate submission target and its CAS, never the caseId.' }
       if (view === 'revision') return handoffPage(revision, offset, limit)

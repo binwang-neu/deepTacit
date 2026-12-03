@@ -166,6 +166,81 @@ test.each([true, false])('a knowledge-guided material update preserves only auth
   } finally { f.close() }
 })
 
+test('an exact published report is available to both comparison workers within the pinned material scope', async () => {
+  const f = await fixture(true)
+  try {
+    const original = f.verifyInput.citations[0]!
+    const report: Output['artifacts'][number] = { key: 'first-report', title: '第一轮审核意见', kind: 'report_draft',
+      content: '历史报告的确切正文：必须核对工艺单。', citations: [original], findingKeys: [], status: 'draft', execution: 'not_run' }
+    const output = { ...f.propose.output, artifacts: [report] }
+    const prior = await f.investigator.run('tacit_propose', { ...f.propose, key: 'prior-report', expectedRevision: 1, output }) as DomainRevision
+    const reference = f.repository.revisions('case', 'artifact').find(item => (item.value as { key?: string }).key === report.key)!
+    const priorVerifier = await f.start(f.eventFor(prior, 'candidate.submitted'), 'verifier')
+    await priorVerifier.read()
+    const verified = await priorVerifier.run('tacit_verify', { ...f.verifyInput, key: 'prior-report-check', candidateRevisionId: prior.id,
+      checks: [...f.verifyInput.checks, { group: 'artifacts', key: report.key, verdict: 'supported', reasoning: '核对原文', citations: [original] }] }) as DomainRevision
+    const published = await f.main('tacit_publish', { key: 'publish-prior-report', caseId: 'case', candidateRevisionId: prior.id, expectedRevision: 0 }) as DomainRevision
+    await f.investigator.run('tacit_propose', { ...f.propose, key: 'unpublished-draft', expectedRevision: 2,
+      output: { ...output, artifacts: [{ ...report, content: '尚未发布的后续草稿。' }] } })
+    const unpublished = f.repository.latest('case', reference.objectId)!
+    const outside = f.repository.write({ key: 'outside-report', caseId: 'other-case', objectId: 'other-report', kind: 'artifact',
+      expectedRevision: 0, inputSnapshot: 'outside', actor: 'agent', origin: 'agent', value: report })
+
+    const referenceLines = [reference.id, unpublished.id, outside.id].map(id => '引用报告修订：' + id).join('\n')
+    const request = f.commands.delegate({ key: 'compare-published-report', caseId: 'case', expectedRevision: f.repository.latest('case', 'case')!.revision,
+      actor: 'human', message: '请按明确范围对照前轮成果。\n' + referenceLines })
+    f.material('new-order', '工艺单尚未提交。')
+    const current = f.repository.latest('case', 'case')!
+    const previous = f.repository.mandate((current.value as { mandateId: string }).mandateId)!
+    const mandate = f.repository.authorize({ ...previous, id: 'compare-report-intake', sourceIds: ['source', 'new-order', 'other'] })
+    const intake = f.repository.write({ key: mandate.id, caseId: 'case', objectId: 'case', kind: 'case', expectedRevision: current.revision,
+      inputSnapshot: materialSnapshot(f.repository, 'case'), actor: 'source', origin: 'agent',
+      value: { ...current.value as object, mandateId: mandate.id, changedSourceIds: ['new-order'] },
+      event: { kind: 'material.changed', mandateId: mandate.id, source: 'material', actor: 'source', summary: '当轮材料入库' } })
+    const action = (await f.main('tacit_delegation', { eventId: f.eventFor(request, 'delegation.submitted').id }) as
+      { nextActions: { arguments: { triggerId: string; sourceIds: string[] } }[] }).nextActions.find(item => item.arguments.triggerId === f.eventFor(intake, 'material.changed').id)!
+    const worker = await f.start(f.eventFor(intake, 'material.changed'), 'investigator', { sourceIds: action.arguments.sourceIds })
+    expect(worker.scope.sourceIds).toEqual(['new-order', 'source'])
+    const assertReference = async (task: typeof worker) => {
+      const page = await task.run('tacit_candidate', { view: 'references' }) as { text: string; nextOffset: number | null }
+      expect(page.nextOffset).toBeNull()
+      expect(JSON.parse(page.text)).toEqual([
+        expect.objectContaining({ revisionId: reference.id, status: 'available', sourceIds: ['source'], report,
+          publicationRevisionId: published.id, candidateRevisionId: prior.id, verificationRevisionId: verified.id, assurance: 'verified_at_publication' }),
+        { revisionId: unpublished.id, status: 'unavailable' }, { revisionId: outside.id, status: 'unavailable' },
+      ])
+      await expect(task.run('tacit_read', { sourceId: 'other', regionId: 'r' })).rejects.toThrow(/Unknown authorized source/)
+    }
+    await assertReference(worker)
+    await worker.read()
+    await worker.run('tacit_read', { sourceId: 'new-order', regionId: 'r' })
+    const citations = [original, { sourceId: 'new-order', regionId: 'r', quote: '工艺单尚未提交。' }]
+    const candidate = await worker.run('tacit_propose', { key: 'comparison', objectId: 'candidate-comparison', expectedRevision: 0,
+      output: { ...f.propose.output, matters: [{ ...f.propose.output.matters[0], citations }] } }) as DomainRevision
+    const verifier = await f.start(f.eventFor(candidate, 'candidate.submitted'), 'verifier')
+    await assertReference(verifier)
+    const review = { ...f.verifyInput, key: 'comparison-check', candidateRevisionId: candidate.id, citations, checks: [{ ...f.verifyInput.checks[0], citations }] }
+    await expect(verifier.run('tacit_verify', review)).rejects.toThrow(/Read each cited region/)
+    await verifier.read()
+    await verifier.run('tacit_read', { sourceId: 'new-order', regionId: 'r' })
+    await expect(verifier.run('tacit_verify', review)).resolves.toMatchObject({ value: { verdict: 'supported' } })
+
+    const pinned = f.commands.requestWorkTask({ key: 'bounded-report-comparison', caseId: 'case', purpose: 'investigation',
+      expectedRevision: f.repository.latest('case', 'case')!.revision, actor: 'human', sourceIds: ['new-order', 'source'],
+      note: '只核读本轮及前轮材料。\n' + referenceLines })
+    const pinnedWorker = await f.start(f.eventFor(pinned, 'investigation.requested'), 'investigator')
+    expect(pinnedWorker.scope.sourceIds).toEqual(['new-order', 'source'])
+    await assertReference(pinnedWorker)
+
+    const latest = f.repository.latest('case', 'case')!
+    f.repository.authorize({ ...mandate, id: 'without-prior-source', sourceIds: ['new-order', 'other'] })
+    f.repository.write({ key: 'restrict-sources', caseId: 'case', objectId: 'case', kind: 'case', expectedRevision: latest.revision,
+      inputSnapshot: latest.inputSnapshot, actor: 'human', origin: 'user', value: { ...latest.value as object, mandateId: 'without-prior-source' } })
+    const restricted = await verifier.run('tacit_candidate', { view: 'references' }) as { text: string }
+    expect(JSON.parse(restricted.text)[0]).toEqual({ revisionId: reference.id, status: 'evidence_unavailable' })
+  } finally { f.close() }
+})
+
 test('proposal failures retain content, identify exact quote paths and commit only local patches through the original evidence gates', async () => {
   const f = await fixture()
   try {
