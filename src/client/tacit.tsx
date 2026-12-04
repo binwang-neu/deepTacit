@@ -249,7 +249,13 @@ export function TacitPanel({ t, openSession, pickDirectory }: { t: T; openSessio
         event.preventDefault(); setControlNotice({ text: '当前为个人工作空间，事项与信息源在此空间内管理。', at: Date.now() }); return
       }
       const remove = element?.closest('[data-tacit-feishu-remove]')
-      if (remove) { event.preventDefault(); remove.closest('[data-tacit-feishu-chip]')?.remove(); return }
+      if (remove) {
+        event.preventDefault()
+        const form = remove.closest('form.wb-delegation-form')
+        remove.closest('[data-tacit-feishu-chip]')?.remove()
+        form?.dispatchEvent(new document.defaultView!.Event('input', { bubbles: true }))
+        return
+      }
       const connect = element?.closest<HTMLAnchorElement>('a[data-tacit-feishu-connect]')
       if (connect && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
         const url = new URL(connect.href, child.location.href), safe = workspaceTarget(url.pathname + url.search)

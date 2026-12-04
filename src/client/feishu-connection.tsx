@@ -16,8 +16,9 @@ export function attachConnectionSource(form: HTMLFormElement, id: string) {
   const observe = doc.createElement('label'), box = doc.createElement('input'); box.type = 'checkbox'; box.name = 'observe'; box.value = 'true'
   observe.append(box, '持续接收这个会话的新消息')
   const remove = doc.createElement('button'); remove.type = 'button'; remove.dataset.tacitFeishuRemove = ''; remove.textContent = '×'; remove.setAttribute('aria-label', '移除此委托的飞书来源')
-  chip.append(hidden, label, observe, remove); form.prepend(chip)
-  form.querySelector<HTMLDetailsElement>('.dt-composer-tools>details')?.removeAttribute('open')
+  chip.append(hidden, label, observe, remove)
+  form.insertBefore(chip, form.querySelector('.dt-composer-tools'))
+  form.querySelector('[data-tacit-composer-sources]')?.removeAttribute('open')
   form.dispatchEvent(new doc.defaultView!.Event('input', { bubbles: true }))
 }
 

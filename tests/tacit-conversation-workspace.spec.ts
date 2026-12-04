@@ -650,6 +650,36 @@ function inlinePage() {
 }
 const messageReceipt = () => Response.json({ caseId: 'a', caseRevision: 3, messageRevisionId: 'message-revision', target: '/tacit/workbench?case=a&view=overview#delegation-conversation' })
 const liveMessage = () => new Response('<main data-tacit-poll-url="/tacit/workbench/status?case=a" data-tacit-revision="new"><div class="wb-conversation"><article class="wb-message user">已保存的消息</article></div><div class="dt-results"><p>已有成果</p></div></main>', { headers: { 'content-type': 'text/html' } })
+test('sources stay visible as a pending count, go in the send payload, and clear only after confirmation', async () => {
+  const form = inlinePage(), message = form.querySelector<HTMLTextAreaElement>('[name=message]')!
+  const source = form.querySelector<HTMLTextAreaElement>('[name=source]')!, button = form.querySelector('button')!
+  source.insertAdjacentHTML('beforebegin', '<details open data-tacit-composer-sources><summary>附上信息来源<span data-tacit-source-count hidden></span></summary></details>')
+  const panel = form.querySelector('details')!, count = panel.querySelector<HTMLElement>('[data-tacit-source-count]')!
+  panel.append(source)
+  button.setAttribute('aria-label', '发送并继续')
+  release = attachDelegationComposer(document)
+  message.value = '业务补充'
+  source.value = '来源甲\n\n来源乙'
+  source.dispatchEvent(new Event('input', { bubbles: true }))
+  expect(count.hidden).toBe(false)
+  expect(count.textContent).toContain('2 条')
+  expect(button.getAttribute('aria-label')).toBe('发送并继续（含 2 条信息源）')
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error: '请核对来源' }, { status: 400 }))
+  form.requestSubmit(button); await flush()
+  expect(source.value).toBe('来源甲\n\n来源乙')
+  expect(panel.open).toBe(true)
+  const payload = new URLSearchParams(vi.mocked(fetch).mock.calls[0]![1]!.body as string)
+  expect(payload.get('source')).toBe(source.value)
+  panel.open = false
+  vi.mocked(fetch).mockResolvedValueOnce(messageReceipt()).mockResolvedValueOnce(liveMessage())
+  form.requestSubmit(button); await flush(); await flush()
+  expect(source.value).toBe('')
+  expect(count.hidden).toBe(true)
+  expect(button.getAttribute('aria-label')).toBe('发送并继续')
+  expect(vi.mocked(fetch).mock.calls[1]![1]!.body).toContain('source=')
+  expect(new URLSearchParams(vi.mocked(fetch).mock.calls[1]![1]!.body as string).get('source')).toBe(payload.get('source'))
+})
+
 test('existing-case send uses an idempotent asynchronous POST and merges messages without navigation, focus loss or clearing new typing', async () => {
   const form = inlinePage(), field = form.querySelector<HTMLTextAreaElement>('[name=message]')!, notice = vi.fn(), onSent = vi.fn()
   const deferred = Promise.withResolvers<Response>()

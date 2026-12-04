@@ -158,6 +158,26 @@ export function attachDelegationComposer(document: Document, options: { notice?:
   const pending = new WeakMap<HTMLFormElement, string>(), busy = new WeakSet<HTMLFormElement>()
   let alive = true
   const notice = (text: string) => { if (alive) options.notice?.(text) }
+  const showSources = (form: HTMLFormElement) => {
+    const indicator = form.querySelector<HTMLElement>('[data-tacit-source-count]')
+    const button = form.querySelector<HTMLButtonElement>('button[type="submit"]')
+    if (!indicator || !button) return 0
+    const source = form.querySelector<HTMLTextAreaElement>('textarea[name="source"]')
+    const lines = new Set(source?.value.split('\n').map(line => line.trim()).filter(Boolean))
+    const count = lines.size + Number(!!form.querySelector<HTMLInputElement>('[data-tacit-feishu-chip] [name=connection]')?.value)
+    const label = button.dataset.tacitSendLabel ??= button.getAttribute('aria-label') ?? ''
+    indicator.hidden = count === 0
+    indicator.textContent = count ? `待发送 · ${count} 条` : ''
+    button.setAttribute('aria-label', count ? `${label}（含 ${count} 条信息源）` : label)
+    return count
+  }
+  const sourcesChanged = (event: Event) => {
+    const target = event.target
+    if (!(target instanceof child.Element)) return
+    const form = target.matches('textarea[name="source"], form.wb-delegation-form')
+      ? target.closest<HTMLFormElement>('form.wb-delegation-form') : null
+    if (form) showSources(form)
+  }
   const messageField = (target: EventTarget | null) => target instanceof child.HTMLTextAreaElement
     && target.matches('form.wb-delegation-form textarea[name="message"]') ? target : undefined
   const start = (event: Event) => { const field = messageField(event.target); if (field) composing.add(field) }
@@ -197,7 +217,12 @@ export function attachDelegationComposer(document: Document, options: { notice?:
       if (!alive || !form.isConnected) return
       if (field.value === sent.get('message')) field.value = ''
       if (source && source.value === sent.get('source')) source.value = ''
-      for (const chip of form.querySelectorAll('[data-tacit-feishu-chip]')) if (chip.querySelector<HTMLInputElement>('[name=connection]')?.value === sent.get('connection')) chip.remove()
+      for (const chip of form.querySelectorAll('[data-tacit-feishu-chip]')) {
+        const connection = chip.querySelector<HTMLInputElement>('[name=connection]')
+        const observe = chip.querySelector<HTMLInputElement>('[name=observe]')
+        if (connection?.value === sent.get('connection') && (observe?.checked ? observe.value : null) === sent.get('observe')) chip.remove()
+      }
+      if (!showSources(form)) form.querySelector('[data-tacit-composer-sources]')?.removeAttribute('open')
       form.querySelector<HTMLInputElement>('[name=key]')!.value = child.crypto.randomUUID()
       form.querySelector<HTMLInputElement>('[name=expectedRevision]')!.value = String(value.caseRevision)
       try { await syncWorkbenchContent(document, target!, new AbortController().signal, () => alive && form.isConnected) }
@@ -222,8 +247,10 @@ export function attachDelegationComposer(document: Document, options: { notice?:
     if (busy.has(form) || !form.checkValidity()) return
     void send(form, caseId)
   }
+  document.querySelectorAll<HTMLFormElement>('form.wb-delegation-form').forEach(showSources)
+  document.addEventListener('input', sourcesChanged)
   document.addEventListener('submit', submitted); document.addEventListener('keydown', keys); document.addEventListener('compositionstart', start); document.addEventListener('compositionend', end)
-  return () => { alive = false; document.removeEventListener('submit', submitted); document.removeEventListener('keydown', keys); document.removeEventListener('compositionstart', start); document.removeEventListener('compositionend', end) }
+  return () => { alive = false; document.removeEventListener('input', sourcesChanged); document.removeEventListener('submit', submitted); document.removeEventListener('keydown', keys); document.removeEventListener('compositionstart', start); document.removeEventListener('compositionend', end) }
 }
 
 /** Local presentation state only. Live snapshots can replace cards without replacing filters or message drafts. */

@@ -25,6 +25,22 @@ const item: WorkCase = { id: 'case', project: 'local', title: '生产', objectiv
 const state = (patch: Partial<WorkbenchState> = {}): WorkbenchState => ({ revision: 'hash', paused: false, readOnly: false, configured: true, materials: 0, activeCalls: 0, tasks: 0, failed: false, unresolvedUnknown: false, results: 0, questions: 0, published: 0, needsRevalidation: false, ...patch })
 const doc = (html: string) => new JSDOM(html).window.document
 
+test('the composer renders a visible send action and keeps source editing in the same form', () => {
+  const page = doc(guidedWorkbench({ cases: [item], current: item, token: 'csrf', view: 'overview', state: state() }))
+  const form = page.querySelector<HTMLFormElement>('#delegation-conversation form')!
+  const send = form.querySelector('button[type=submit]')!
+  const sources = form.querySelector<HTMLDetailsElement>('[data-tacit-composer-sources]')!
+  expect(sources.open).toBe(false)
+  const source = sources.querySelector<HTMLTextAreaElement>('[name=source]')!
+  const feishu = sources.querySelector('.dt-source-heading [data-tacit-feishu-connect]')!
+  expect(source.form).toBe(form)
+  expect(source.labels?.[0]?.textContent).toBe('文件、文件夹或链接')
+  expect(feishu.getAttribute('href')).toBe('/tacit/connections/feishu?case=case')
+  expect(feishu.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
+  expect(send.getAttribute('aria-label')).toBe('发送并继续')
+  expect(send.querySelector('.dt-send-text')?.textContent).toBe('发送')
+})
+
 test('message bell sits immediately before information sources and opens an overlay outside normal layout', () => {
   const page = doc(guidedWorkbench({ cases: [item], current: item, token: 'csrf', view: 'overview', state: state({ materials: 181 }) }))
   const bell = page.querySelector('[data-tacit-notification-center]')!

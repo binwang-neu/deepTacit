@@ -8,19 +8,32 @@ import type { WorkCase } from '../model.ts'
 import type { DomainRepository } from './repository.ts'
 import { currentDelegation } from './delegation.ts'
 const hidden = (name: string, value: unknown) => `<input type="hidden" name="${name}" value="${e(value)}">`
-export function feishuConnectionEntry(caseId?: string) {
-  return '<a class="button secondary" data-tacit-feishu-connect href="/tacit/connections/feishu' + (caseId ? '?' + e(new URLSearchParams({ case: caseId })) : '') + '">连接飞书 →</a>'
+export function feishuConnectionEntry(caseId?: string, variant: 'button' | 'composer' = 'button') {
+  const href = '/tacit/connections/feishu' + (caseId ? '?' + e(new URLSearchParams({ case: caseId })) : '')
+  const style = variant === 'composer' ? 'dt-source-feishu' : 'button secondary'
+  const label = variant === 'composer' ? uiIcon('feishu') + '连接飞书' : '连接飞书 →'
+  return '<a class="' + style + '" data-tacit-feishu-connect href="' + href + '">' + label + '</a>'
 }
 export function feishuConnectionChip(id: string, observe = false) {
   return '<div class="dt-feishu-chip" data-tacit-feishu-chip>' + hidden('connection', id) + '<span>飞书会话 · 已验证收件</span><label><input type="checkbox" name="observe" value="true"' + (observe ? ' checked' : '') + '>持续接收这个会话的新消息</label><button type="button" data-tacit-feishu-remove aria-label="移除此委托的飞书来源">×</button></div>'
 }
 export function delegationForm(token: string, current?: WorkCase, draft?: { message: string; source: string; observe: boolean; sourceIssue?: string; connection?: string }): string {
+  const sendLabel = current ? '发送并继续' : '委托 DeepTacit'
+  const sourceIssue = draft?.sourceIssue
   return '<form method="post" action="/tacit/delegation/submit" class="wb-delegation-form dt-composer">' + hidden('token', token) + hidden('key', randomUUID()) +
     hidden('caseId', current?.id ?? '') + hidden('expectedRevision', current?.revision ?? 0) +
+    '<label class="dt-message-label"><span class="dt-sr-only">' + (current ? '补充信息、纠正理解，或调整目标' : '你希望解决什么问题？') + '</span>' +
+    '<textarea name="message" required maxlength="8000" rows="2" placeholder="和DeepTacit一起工作">' + e(safeText(draft?.message ?? '')) + '</textarea></label>' +
     (draft?.connection && /^[a-f0-9]{24}$/.test(draft.connection) ? feishuConnectionChip(draft.connection, draft.observe) : '') +
-    '<label class="dt-message-label"><span class="dt-sr-only">' + (current ? '补充信息、纠正理解，或调整目标' : '你希望解决什么问题？') + '</span><textarea name="message" required maxlength="8000" rows="2" placeholder="和DeepTacit一起工作">' + e(safeText(draft?.message ?? '')) + '</textarea></label>' +
-    '<div class="dt-composer-tools"><details' + (draft?.sourceIssue ? ' open' : '') + '><summary>' + uiIcon('plus') + '附上信息来源</summary><div class="dt-source-input"><label>文件、文件夹或网页/视频链接<textarea name="source" maxlength="4000" rows="2" aria-describedby="dt-source-help' + (draft?.sourceIssue ? ' dt-source-error' : '') + '"' + (draft?.sourceIssue ? ' aria-invalid="true"' : '') + ' placeholder="文件路径或链接，多个来源每行一个">' + e(safeText(draft?.source ?? '')) + '</textarea></label>' + (draft?.sourceIssue ? '<p id="dt-source-error" class="dt-field-error">' + e(draft.sourceIssue) + '</p>' : '') + '<p id="dt-source-help" class="muted">已有事项资料无需重复添加。</p><p>' + feishuConnectionEntry(current?.id) + '</p></div></details>' +
-    '<button type="submit" class="dt-send" aria-label="' + (current ? '发送并继续' : '委托 DeepTacit') + '">' + uiIcon('up') + '<span class="dt-sr-only">' + (current ? '发送并继续' : '委托 DeepTacit') + '</span></button></div><div class="dt-composer-foot"><span>材料可以不完整，先说出目标。</span></div></form>'
+    '<div class="dt-composer-tools"><details data-tacit-composer-sources' + (sourceIssue ? ' open' : '') + '>' +
+    '<summary>' + uiIcon('paperclip') + '<span>附上信息来源</span><span data-tacit-source-count hidden></span></summary>' +
+    '<div class="dt-source-input"><div class="dt-source-heading"><label for="dt-composer-source">文件、文件夹或链接</label>' + feishuConnectionEntry(current?.id, 'composer') + '</div>' +
+    '<textarea id="dt-composer-source" name="source" maxlength="4000" rows="2" aria-describedby="dt-source-help' + (sourceIssue ? ' dt-source-error' : '') + '"' +
+    (sourceIssue ? ' aria-invalid="true"' : '') + ' placeholder="粘贴路径或链接，每行一条">' + e(safeText(draft?.source ?? '')) + '</textarea>' +
+    '<span id="dt-source-help" class="dt-sr-only">来源随本条消息一起发送。</span>' +
+    (sourceIssue ? '<p id="dt-source-error" class="dt-field-error">' + e(sourceIssue) + '</p>' : '') +
+    '</div></details>' +
+    '<button type="submit" class="dt-send" aria-label="' + sendLabel + '"><span class="dt-send-text">' + (current ? '发送' : sendLabel) + '</span>' + uiIcon('up') + '</button></div></form>'
 }
 export function delegationConversation(repository: DomainRepository, caseId: string, token: string, current: WorkCase, readOnly = false,
   capability?: (chatId: string) => { ready: boolean; reason: string }, receipts?: ReturnType<typeof import('./observations.ts').sourceSubscriptionStatus>): string {
