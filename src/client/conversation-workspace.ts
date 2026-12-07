@@ -120,6 +120,7 @@ function drawerLabel(url: URL, label?: string | null): string {
   const params = url.searchParams, view = params.get('view')!
   if (params.has('session')) return '会话详情'
   if (params.has('fromReview')) return '原结果与依据'
+  if (params.get('skillAction') === 'trial') return '技能试用'
   if (view === 'progress' && !url.hash) return '当前工作'
   if (view === 'results' && url.hash === '#change-impact') return '成果复核'
   if (view === 'questions') return '待补充问题'

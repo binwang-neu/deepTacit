@@ -6,6 +6,7 @@ import type { DomainRepository } from '../domain/repository.ts'
 import { revisionChanges } from '../domain/impact.ts'
 import { currentDelegation } from '../domain/delegation.ts'
 import { escape as e } from '../page.ts'
+import { workbenchSkillTrialTarget } from '../platform-navigation.ts'
 import { readSkillBundle, readSkillOutput } from './service.ts'
 import { skillEvaluationReport } from './evaluation.ts'
 import type { SkillSpec, SkillCandidate } from './contracts.ts'
@@ -22,6 +23,23 @@ export function skillPreview(repository: DomainRepository, stateDir: string, cas
   if (params.get('skillScope') === 'all' || !requested && !params.has('package') && !params.has('file') && params.get('skillScope') !== 'single')
     return allSkillGraphView(repository, stateDir, caseId, params)
   const value = candidate.value as SkillCandidate, router = readSkillBundle(repository, stateDir, caseId, candidate.id)
+  const base = { candidate: candidate.id }
+  const spec = (repository.revision(value.specRevisionId)?.value as { spec?: SkillSpec })?.spec
+  const qualification = spec?.schema === 'deeptacit.skill-spec.v3' ? skillQualification(repository, caseId, candidate.id) : undefined
+  const latest = repository.latest(caseId, candidate.objectId)
+  const current = latest?.id === candidate.id
+  const stale = revisionChanges(repository, caseId, candidate.id).length > 0
+  if (params.get('skillAction') === 'trial') {
+    const unavailable = !current ? '这是历史版本，请打开该 Skill 的当前版本试用。'
+      : stale ? '此版本的依据已变化，请先复核。'
+      : repository.readOnly() ? '当前工作台为只读，无法提交试用。'
+      : !token ? '当前账号没有提交试用的权限。'
+      : !spec ? '该版本缺少技能规格，无法提交试用。' : ''
+    return '<article id="skill-trial"><h2>' + e(router.manifest.title) + '</h2><p class="meta">第 ' + candidate.revision + ' 版</p>' +
+      (unavailable ? '<p class="notice">' + e(unavailable) + '</p><a class="button secondary" data-tacit-drawer="技能与依据" href="' +
+        e(url({ candidate: latest?.id ?? candidate.id })) + '">' + (current ? '查看内容与依据' : '查看当前版本') + '</a>'
+        : skillTrialForms(repository, caseId, candidate, token!, qualification, spec, true)) + '</article>'
+  }
   const modern = value.schema === 'deeptacit.skill-candidate.v2' && !!value.outputDigest
   const output = modern ? readSkillOutput(repository, stateDir, caseId, candidate.id) : undefined
   const packages = [{ bundle: router, role: output?.mode === 'pack' ? '路由 Skill' : '主 Skill' },
@@ -31,11 +49,7 @@ export function skillPreview(repository: DomainRepository, stateDir: string, cas
   if (!selected) throw new Error('该技能包中没有指定的 Skill')
   const filePath = params.get('file') ?? 'SKILL.md', file = selected.bundle.files.find(item => item.path === filePath)
   if (!file) throw new Error('该 Skill 的文件清单中没有指定文件')
-  const base = { candidate: candidate.id }, resourceBase = { ...base, package: selected.bundle.manifest.name }
-  const spec = (repository.revision(value.specRevisionId)?.value as { spec?: SkillSpec })?.spec
-  const qualification = spec?.schema === 'deeptacit.skill-spec.v3' ? skillQualification(repository, caseId, candidate.id) : undefined
-  const current = repository.latest(caseId, candidate.objectId)?.id === candidate.id
-  const stale = revisionChanges(repository, caseId, candidate.id).length > 0
+  const resourceBase = { ...base, package: selected.bundle.manifest.name }
   const check = revisions.filter(item => item.kind === 'skill_check' && (item.value as { candidateRevisionId: string }).candidateRevisionId === candidate.id).at(-1)
   const checkValue = check?.value as { status: string; bundleDigest: string; checks: { ruleId: string; verdict: string; rationale: string; gaps: string[] }[];
     procedureChecks?: { targetId: string; verdict: string; rationale: string; gaps: string[] }[];
@@ -69,6 +83,6 @@ export function skillPreview(repository: DomainRepository, stateDir: string, cas
     (gaps.length ? '<details><summary>查看逐项核验缺口（' + gaps.length + ' 项）</summary><div class="coverage-gap-scroll">' + gaps.map(item => '<section><b>' + e(item.label) + '</b><p>' + e(item.verdict === 'contradicted' ? '存在反证' : '证据不足') + '：' + e(item.rationale) + '</p>' + item.gaps.map(gap => '<p class="meta">需核对：' + e(gap) + '</p>').join('') + '</section>').join('') + '</div></details>' : '') +
     (evaluation ? '<details><summary>查看行为评测阻断项</summary>' + evaluation.blockers.map(reason => '<p>' + e(reason) + '</p>').join('') + '</details>' : '') + '</section>' +
     fileSection + '</article>'
-  if (params.get('panel') === '1') return '<article id="skill-reader"><h2>' + e(selected.bundle.manifest.title) + '</h2><p class="meta">第 ' + candidate.revision + ' 版 · ' + (stale ? '依据已变化，待复核' : active ? '系统记录已发布；业务批准另行核对' : '草案，核验和发布分别记录') + '</p><div class="wb-actions"><a class="button secondary" href="#skill-files">阅读文件</a><a class="button secondary" href="#skill-trial">查看试用资格与输入 →</a></div>' + fileSection + '<details><summary>技能图谱、试用资格与核验记录</summary>' + html.replace(/^<article[^>]*>/, '').replace(/<\/article>$/, '').replace(fileSection, '') + '</details></article>'
+  if (params.get('panel') === '1') return '<article id="skill-reader"><h2>' + e(selected.bundle.manifest.title) + '</h2><p class="meta">第 ' + candidate.revision + ' 版 · ' + (stale ? '依据已变化，待复核' : active ? '系统记录已发布；业务批准另行核对' : '草案，核验和发布分别记录') + '</p><div class="wb-actions"><a class="button secondary" href="#skill-files">阅读文件</a><a class="button secondary" data-tacit-drawer="技能试用" href="' + e(workbenchSkillTrialTarget(caseId, candidate.id)) + '">前往试用 →</a></div>' + fileSection + '<details><summary>技能图谱、试用资格与核验记录</summary>' + html.replace(/^<article[^>]*>/, '').replace(/<\/article>$/, '').replace(fileSection, '') + '</details></article>'
   return html
 }

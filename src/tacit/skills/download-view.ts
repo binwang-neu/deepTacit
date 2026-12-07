@@ -5,6 +5,7 @@ import { skillQualification } from './qualification.ts'
 import type { DomainRepository } from '../domain/repository.ts'
 import { revisionChanges } from '../domain/impact.ts'
 import { escape as e } from '../page.ts'
+import { workbenchSkillTrialTarget } from '../platform-navigation.ts'
 import type { SkillCandidate, SkillSpec } from './contracts.ts'
 
 export function skillDownloads(repository: DomainRepository, caseId: string): string {
@@ -49,7 +50,7 @@ export function skillResultCards(repository: DomainRepository, caseId: string): 
       (spec?.steps.length ? '<div class="capability-list">' + spec.steps.slice(0, 6).map((step, index) => '<div class="capability-item"><span>' + String(index + 1).padStart(2, '0') + '</span>' + e(step.instruction.slice(0, 60)) + (step.instruction.length > 60 ? '…' : '') + '</div>').join('') + '</div>' : '') +
       (spec ? '<div class="skill-use"><strong>适用：</strong>' + e(spec.appliesTo.join('；').slice(0, 160)) + '</div>' : '') +
       '<div class="skill-validation"><span>' + (trial ? '部分能力具备试用资格' : '核验与试用分别记录') + '</span></div><div class="dt-result-actions skill-actions">' +
-      '<a class="button primary" data-tacit-drawer="技能试用" href="' + e(read) + '">' + uiIcon('play') + '试用</a><a class="button" data-tacit-drawer="技能内容与试用" href="' + e(read) + '">查看内容</a><a class="button" download href="' + e(url) + '" aria-label="' + e('下载 ' + title + ' 第 ' + item.revision + ' 版 Skill 包') + '">' + uiIcon('download') + '下载</a></div>' +
+      '<a class="button primary" data-tacit-drawer="技能试用" href="' + e(workbenchSkillTrialTarget(caseId, item.id)) + '">' + uiIcon('play') + '试用</a><a class="button" data-tacit-drawer="技能内容与试用" href="' + e(read) + '">查看内容</a><a class="button" download href="' + e(url) + '" aria-label="' + e('下载 ' + title + ' 第 ' + item.revision + ' 版 Skill 包') + '">' + uiIcon('download') + '下载</a></div>' +
       '<div class="skill-bottom-actions"><a class="button secondary" data-tacit-drawer="核验与历史版本" href="' + e(history) + '">依据与版本' + uiIcon('chevron') + '</a><a class="button secondary" data-tacit-drawer="审阅并发布 Skill" href="' + e(history) + '">审阅并发布' + uiIcon('arrow') + '</a></div></div></article>'
 
   })

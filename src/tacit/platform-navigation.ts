@@ -21,7 +21,14 @@ export function validSourceCategory(params: URLSearchParams): boolean {
   return category === null || params.get('view') === 'materials' && Object.hasOwn(sourceCategories, category)
 }
 const queryKeys = new Set(['case', 'result', 'run', 'database', 'project', 'kind', 'status', 'task', 'q', 'view', 'source', 'region', 'page',
-  'trace', 'asOf', 'graphView', 'graphRecord', 'selected', 'scale', 'recheck', 'candidate', 'package', 'file', 'skillScope', 'panel', 'connection', 'sourceCategory', 'sourceChat', 'sourceConnection', 'sourceDetail', 'session', 'fromReview'])
+  'trace', 'asOf', 'graphView', 'graphRecord', 'selected', 'scale', 'recheck', 'candidate', 'package', 'file', 'skillScope', 'skillAction', 'panel', 'connection', 'sourceCategory', 'sourceChat', 'sourceConnection', 'sourceDetail', 'session', 'fromReview'])
+export function validWorkbenchSkillAction(params: URLSearchParams): boolean {
+  return !params.has('skillAction') || params.get('skillAction') === 'trial' && params.get('view') === 'skills'
+    && !!params.get('case') && !!params.get('candidate') && !params.has('skillScope') && !params.has('package') && !params.has('file')
+}
+export function workbenchSkillTrialTarget(caseId: string, candidateId: string): string {
+  return WORKBENCH + '?' + new URLSearchParams({ case: caseId, view: 'skills', candidate: candidateId, skillAction: 'trial' }) + '#skill-trial'
+}
 export function validWorkbenchGraphRecord(params: URLSearchParams): boolean {
   return !params.has('graphRecord') || params.get('graphRecord') === '1' && params.get('view') === 'work'
     && !!params.get('case') && !!params.get('selected') && !params.has('recheck') && !params.has('fromReview')
@@ -48,6 +55,7 @@ export function workspaceTarget(value: string): string | undefined {
     if (url.searchParams.has('connection') && (url.pathname !== WORKBENCH || !/^[a-f0-9]{24}$/.test(url.searchParams.get('connection')!))) return
     if (url.searchParams.has('panel') && (url.pathname !== WORKBENCH || url.searchParams.get('panel') !== '1' || !url.searchParams.get('case') || !['materials', 'progress', 'results', 'questions', 'work', 'skills', 'advanced'].includes(url.searchParams.get('view') ?? ''))) return
     if (!validSourceCategory(url.searchParams)) return
+    if (!validWorkbenchSkillAction(url.searchParams) || url.searchParams.has('skillAction') && url.pathname !== WORKBENCH) return
     if (url.searchParams.has('graphRecord') && (url.pathname !== WORKBENCH || !validWorkbenchGraphRecord(url.searchParams))) return
     if (url.searchParams.has('session') && (url.pathname !== WORKBENCH || !validWorkbenchSession(url.searchParams))) return
     if (url.searchParams.has('fromReview') && (url.pathname !== WORKBENCH || !validWorkbenchReviewOrigin(url.searchParams))) return

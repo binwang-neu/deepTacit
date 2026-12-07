@@ -3,6 +3,8 @@ import { JSDOM } from 'jsdom'
 import { skillFixture } from './fixtures/tacit/skill-runtime.ts'
 import { prepareDiscovery, assessmentFixture } from './fixtures/tacit/discovery.ts'
 import { skillPreview } from '../src/tacit/skills/preview.ts'
+import { skillResultCards } from '../src/tacit/skills/download-view.ts'
+import { workspaceTarget } from '../src/tacit/platform-navigation.ts'
 import { skillSection } from '../src/tacit/skills/view.ts'
 import { skillTrialFormCommand } from '../src/tacit/skills/qualification-view.ts'
 import { procedureDigest, procedureReviewTargets } from '../src/tacit/skills/procedure.ts'
@@ -17,6 +19,21 @@ test('v3 presents unresolved abilities as diagnostic and submits only explicitly
     f.spec.procedure!.flows.push({ ...structuredClone(f.spec.procedure!.flows[0]!), id: 'another' })
     const author = await f.start(); await author.read(); const candidate = await author.propose()
     const before = f.store.db.prepare('SELECT total_changes() n').get()!.n
+    const cards = new JSDOM(skillResultCards(f.repository, 'case')).window.document
+    const trialLink = cards.querySelector('[data-tacit-drawer="技能试用"]')!.getAttribute('href')!
+    const readerLink = cards.querySelector('a[href$="#skill-reader"]:not([data-tacit-drawer="技能试用"])')!.getAttribute('href')
+    expect(trialLink).not.toBe(readerLink)
+    expect(workspaceTarget(trialLink)).toBe(trialLink)
+    expect(workspaceTarget(trialLink.replace('view=skills', 'view=work'))).toBeUndefined()
+    const trialParams = new URL(trialLink, 'http://localhost').searchParams
+    trialParams.set('panel', '1')
+    const direct = new JSDOM(skillPreview(f.repository, f.root, 'case', trialParams, 'csrf')).window
+    const directForm = direct.document.querySelector<HTMLFormElement>('form[aria-label="诊断试用"]')!
+    expect(Boolean(directForm.closest('details:not([open])'))).toBe(false)
+    expect(Boolean(directForm.querySelector('[name=input]')!.closest('details'))).toBe(false)
+    expect(directForm.querySelector('button[type=submit]')!.textContent).toBe('开始试用（调用 AI）')
+    expect(directForm.querySelector('[name=capabilityKeys]')!.closest('details')!.open).toBe(false)
+    expect(new direct.FormData(directForm).getAll('capabilityKeys')).toEqual(['check', 'another'])
     const page = new JSDOM(skillPreview(f.repository, f.root, 'case', new URLSearchParams({ skillScope: 'single' }), 'csrf')).window.document
     expect(page.querySelector('[aria-label="逐能力试用资格"]')!.textContent).toContain('0/2 项具备受限试用资格')
     expect(page.querySelector('[aria-label="受限试用"]')).toBeNull()
@@ -36,6 +53,7 @@ test('v3 presents unresolved abilities as diagnostic and submits only explicitly
     expect(f.ledger.calls('case')).toHaveLength(0)
     f.store.db.prepare("INSERT INTO tacit_domain_meta VALUES('read_only','1')").run()
     expect(new JSDOM(skillPreview(f.repository, f.root, 'case', new URLSearchParams({ skillScope: 'single' }), 'csrf')).window.document.querySelector('form')).toBeNull()
+    expect(skillPreview(f.repository, f.root, 'case', trialParams, 'csrf')).toContain('当前工作台为只读')
     expect(skillSection(f.repository, 'case', 'csrf')).not.toContain('<form')
     expect(candidate.id).toBeDefined()
   } finally { f.close() }
@@ -83,6 +101,11 @@ test('supported inference remains an inference; injected checks cannot enable re
     expect(page.querySelector('[aria-label="逐能力试用资格"]')!.textContent).toContain('推导规则 · 独立核验支持')
     const restricted = page.querySelector('[aria-label="受限试用"]')!
     expect([...restricted.querySelectorAll<HTMLInputElement>('[name=capabilityKeys]')].map(input => input.value)).toEqual(['check'])
+    const trialParams = new URLSearchParams({ candidate: candidate.id, skillAction: 'trial', panel: '1' })
+    const direct = new JSDOM(skillPreview(f.repository, f.root, 'case', trialParams, 'csrf')).window.document
+    expect(Boolean(direct.querySelector('form[aria-label="受限试用"]'))).toBe(true)
+    expect(Boolean(direct.querySelector('form[aria-label="受限试用"]')?.closest('details'))).toBe(false)
+    expect(direct.querySelector('form[aria-label="诊断试用"]')?.closest('details')?.open).toBe(false)
     const command = { key: 'subset', caseId: 'case', candidateRevisionId: candidate.id, expectedDigest: candidate.digest, purpose: 'restricted',
       capabilityKeys: ['check'], input: '合成场景', mode: 'loaded', actor: 'human' }
     expect(f.commands.requestSkillTrial(command).value).toMatchObject({ eligibility: { purpose: 'restricted', capabilityKeys: ['check'] } })
@@ -91,6 +114,9 @@ test('supported inference remains an inference; injected checks cannot enable re
     f.write('source', 'material', { ...f.source.value as object, hash: 'changed' })
     page = new JSDOM(skillPreview(f.repository, f.root, 'case', new URLSearchParams({ skillScope: 'single' }), 'csrf')).window.document
     expect(page.querySelector('form')).toBeNull()
+    const stale = new JSDOM(skillPreview(f.repository, f.root, 'case', trialParams, 'csrf')).window.document
+    expect(stale.querySelector('form')).toBeNull()
+    expect(stale.body.textContent).toContain('依据已变化，请先复核')
     expect(f.ledger.calls('case')).toHaveLength(before)
   } finally { f.close() }
 })

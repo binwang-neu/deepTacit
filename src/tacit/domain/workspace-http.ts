@@ -55,7 +55,7 @@ import { domainDigest, type DomainRepository } from './repository.ts'
 import type { BudgetLedger } from './budget.ts'
 import type { DomainCommands } from './commands.ts'
 import { executionPack, executionMarkdown } from '../execution/export.ts'
-import { validSourceCategory, validWorkbenchGraphRecord, validWorkbenchReviewOrigin, validWorkbenchSession, platformLink, workspaceTarget, workspaceDocumentEntry, REVALIDATION_HANDOFF, WORKBENCH, workContinuationActions } from '../platform-navigation.ts'
+import { validSourceCategory, validWorkbenchGraphRecord, validWorkbenchReviewOrigin, validWorkbenchSession, validWorkbenchSkillAction, platformLink, workspaceTarget, workspaceDocumentEntry, REVALIDATION_HANDOFF, WORKBENCH, workContinuationActions } from '../platform-navigation.ts'
 import { styleWorkbench, workbenchDocument } from '../workbench-style.ts'
 import { caseQuestions } from './questions.ts'
 import { workbenchQuestion } from './workbench-questions.ts'
@@ -490,7 +490,7 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
       }
       if (!['/tacit/workbench', '/tacit/workbench/', '/tacit/workbench/investigation', '/tacit/workbench/status'].includes(url.pathname)) { response.writeHead(404); response.end(); return }
       for (const key of url.searchParams.keys()) {
-        if (!['case', 'result', 'view', 'q', 'source', 'region', 'page', 'trace', 'asOf', 'graphView', 'graphRecord', 'selected', 'scale', 'recheck', 'candidate', 'package', 'file', 'skillScope', 'panel', 'sourceCategory', 'sourceChat', 'sourceConnection', 'sourceDetail', 'session', 'fromReview'].includes(key) || url.searchParams.getAll(key).length !== 1) throw new Error('工作台链接参数无效')
+        if (!['case', 'result', 'view', 'q', 'source', 'region', 'page', 'trace', 'asOf', 'graphView', 'graphRecord', 'selected', 'scale', 'recheck', 'candidate', 'package', 'file', 'skillScope', 'skillAction', 'panel', 'sourceCategory', 'sourceChat', 'sourceConnection', 'sourceDetail', 'session', 'fromReview'].includes(key) || url.searchParams.getAll(key).length !== 1) throw new Error('工作台链接参数无效')
       }
       if (url.searchParams.has('view') && !WORKBENCH_VIEWS.includes(url.searchParams.get('view') as WorkbenchView)) throw new Error('未知的工作台页面')
       if (url.searchParams.has('page') && !/^\d{1,6}$/.test(url.searchParams.get('page')!)) throw new Error('材料页码无效')
@@ -499,6 +499,7 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
         if (url.searchParams.has(key) && (url.searchParams.get('view') !== 'skills' || !url.searchParams.get(key) || url.searchParams.get(key)!.length > 200)) throw new Error('技能阅读参数无效')
       }
       if (!validSourceCategory(url.searchParams)) throw new Error('未知的信息源类别')
+      if (!validWorkbenchSkillAction(url.searchParams) || url.searchParams.has('skillAction') && url.pathname !== WORKBENCH) throw new Error('技能试用链接无效')
       if (url.searchParams.has('graphRecord') && (url.pathname !== WORKBENCH || !validWorkbenchGraphRecord(url.searchParams))) throw new Error('图谱记录链接无效')
       if (url.searchParams.has('session') && (url.pathname !== WORKBENCH || !validWorkbenchSession(url.searchParams))) throw new Error('会话链接无效')
       if (url.searchParams.has('fromReview') && (url.pathname !== WORKBENCH || !validWorkbenchReviewOrigin(url.searchParams))) throw new Error('复核来源链接无效')
@@ -675,7 +676,7 @@ export function workspaceHttp(ctx: Context, runtime: Runtime, repository: Domain
         const manual = '<article><details><summary>手动登记已有结论（不调用 AI）</summary><form method="post" action="/tacit/results/save">' + hidden('token', token) + hidden('key', randomUUID()) + hidden('action', 'result') + hidden('caseId', current.id) + hidden('expectedRevision', current.revision) + hidden('note', '人工登记已有结果') +
           '<label>已有结论<textarea name="content" required maxlength="20000" rows="5"></textarea></label><label>限制和待核实内容<textarea name="limitations" required maxlength="5000"></textarea></label><button>登记人工结果</button></form></details></article>'
         const renderers: Partial<Record<WorkbenchView, () => string>> = {
-          skills: () => skillPreview(repository, runtime.machine.stateDir, current.id, params, token),
+          skills: () => skillPreview(repository, runtime.machine.stateDir, current.id, params, canOperate ? token : undefined),
           work: () => {
             if (params.has('graphRecord')) return workbenchGraphRecord(repository, current.id, params.get('selected')!)
             const knowledge = params.get('selected')
